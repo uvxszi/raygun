@@ -11,7 +11,7 @@ import userEvent from '@testing-library/user-event';
 import { AppShellWrapper } from '../shell/AppShell.test-wrapper';
 import { bindingsMock, DEFAULT_SETTINGS } from '../test/bindingsMock';
 import { sourceExtension } from '../test/sourceExtension';
-import { pickChart } from './useDiscovery';
+import { chartsOfGroup, mixCharts } from './useDiscovery';
 
 vi.mock('@raygun/bindings', async () => (await import('../test/bindingsMock')).bindingsMock);
 
@@ -95,11 +95,51 @@ describe('Music discovery', () => {
     withCharts();
   });
 
-  it("picks Home's charts by their kind, whichever source has them", () => {
-    expect(pickChart(CHARTS, 'popular')?.id).toBe('most-played');
-    expect(pickChart(CHARTS, 'trending')?.id).toBe('week');
-    expect(pickChart([CHARTS[2] as MusicChart], 'popular')).toBeNull();
-    expect(pickChart([], 'trending')).toBeNull();
+  it("picks Home's charts by their kind, one from each source that has them", () => {
+    const second = chart('dev.example.charts', 'Top songs: US', 'us');
+    const other = chart('dev.example.archive', 'Most played', 'played');
+    expect(chartsOfGroup([...CHARTS, second, other], 'top').map((each) => each.id)).toEqual([
+      'most-played',
+      'played',
+    ]);
+    expect(chartsOfGroup(CHARTS, 'trending').map((each) => each.id)).toEqual(['week']);
+    expect(chartsOfGroup([CHARTS[2] as MusicChart], 'top')).toEqual([]);
+    expect(chartsOfGroup([], 'trending')).toEqual([]);
+  });
+
+  it('mixes charts in turn and keeps a song two sources list once', () => {
+    const mixed = mixCharts([
+      [song('One', 'A'), song('Two', 'A'), song('Three', 'A')],
+      [song('Uno', 'B'), song('two', 'a')],
+      [],
+    ]);
+    expect(mixed.map((each) => each.title)).toEqual(['One', 'Uno', 'Two', 'Three']);
+  });
+
+  it("mixes every source's top chart into Popular now", async () => {
+    commands.musicCharts.mockResolvedValue(
+      ok({
+        charts: [...CHARTS, chart('dev.example.archive', 'Archive: Most played', 'played')],
+        errors: [],
+      }),
+    );
+    const plain = commands.musicChart.getMockImplementation();
+    commands.musicChart.mockImplementation(async (provider: string, id: string, region) =>
+      id === 'played' ? ok([song('Maple Leaf Rag', 'Scott Joplin')]) : plain!(provider, id, region),
+    );
+    await AppShellWrapper.mount('/');
+    const popular = await screen.findByRole('region', { name: 'Popular now' });
+    await within(popular).findByRole('button', { name: 'Play Maple Leaf Rag' });
+    expect(
+      within(popular)
+        .getAllByTestId('chart-song')
+        .map((card) => card.getAttribute('aria-label')),
+    ).toEqual(['Play Babydoll', 'Play Maple Leaf Rag', 'Play Housewife']);
+    expect(within(popular).getByText('Top songs, Archive')).toBeInTheDocument();
+    expect(within(popular).getByRole('link', { name: 'Popular now' })).toHaveAttribute(
+      'href',
+      expect.stringContaining('/music/charts'),
+    );
   });
 
   it('points Browse all to the extensions without a chart source', async () => {

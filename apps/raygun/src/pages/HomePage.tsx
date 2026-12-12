@@ -12,7 +12,7 @@ import { useMixCardMenu } from '../music/cardMenus';
 import { HomeChartRow } from '../music/ChartRow';
 import { pageKey, useHidden } from '../music/hidden';
 import { MixCard } from '../music/MixCard';
-import { pickChart, useMusicCharts } from '../music/useDiscovery';
+import { chartsOfGroup, useMusicCharts } from '../music/useDiscovery';
 import { useMadeForYou } from '../music/useMadeForYou';
 import { useOfflineItem } from '../network/useNetworkMode';
 import { useIncognitoItem } from '../privacy/useIncognito';
@@ -138,11 +138,11 @@ const GetStarted: FC = () => {
 const ChartSection: FC<SectionProps & { which: 'popular' | 'trending' }> = ({ id, which }) => {
   const { t } = useTranslation();
   const charts = useMusicCharts();
-  const chart = pickChart(charts.data?.charts ?? [], which);
-  if (!chart && !charts.isPending) return null;
+  const picked = chartsOfGroup(charts.data?.charts ?? [], which === 'popular' ? 'top' : 'trending');
+  if (picked.length === 0 && !charts.isPending) return null;
   return (
     <HomeChartRow
-      chart={chart}
+      charts={charts.isPending ? null : picked}
       title={t(which === 'popular' ? 'discover.popularNow' : 'discover.trending')}
       homeId={id}
     />

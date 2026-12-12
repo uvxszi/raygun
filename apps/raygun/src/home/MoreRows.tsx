@@ -16,7 +16,13 @@ import { BrowseTile } from '../music/BrowseAll';
 import { titlePage, useBookMenuItems, useTitleMenuItems } from '../music/cardMenus';
 import { HomeChartRow } from '../music/ChartRow';
 import { feedKey, pageKey, useHidden } from '../music/hidden';
-import { chartKey, useMusicCharts, useTagSummary, useTagVocabulary } from '../music/useDiscovery';
+import {
+  chartKey,
+  chartsOfGroup,
+  useMusicCharts,
+  useTagSummary,
+  useTagVocabulary,
+} from '../music/useDiscovery';
 import { useSourceHealth } from '../search/sourceHealth';
 import { sourceSearchOptions } from '../search/useCatalogSearch';
 import { SkeletonSwap } from '../shell/SkeletonSwap';
@@ -35,13 +41,13 @@ const HOME_SOURCES = 4;
 
 const TILE_CLASS = 'w-40 shrink-0 sm:w-48';
 
-/** The first chart of a kind (new releases, viral, underground) as a row of songs (M46.47). */
+/** Every source's chart of a kind (new releases, viral, underground) as one row of songs. */
 export const ChartGroupSection: FC<{ id: string; group: ChartGroup }> = ({ id, group }) => {
   const { t } = useTranslation();
   const charts = useMusicCharts();
-  const chart = (charts.data?.charts ?? []).find((each) => each.group === group);
-  if (!chart) return null;
-  return <HomeChartRow chart={chart} title={t(`discover.groups.${group}`)} homeId={id} />;
+  const picked = chartsOfGroup(charts.data?.charts ?? [], group);
+  if (picked.length === 0) return null;
+  return <HomeChartRow charts={picked} title={t(`discover.groups.${group}`)} homeId={id} />;
 };
 
 /** Genres and moods as Browse all's tiles (M46.47): the user's own first, then the charts'. */

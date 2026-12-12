@@ -1,4 +1,4 @@
-// dev.raygun.listenbrainz 1.1.0. Built by raygun-ext from src/index.ts; do not edit.
+// dev.raygun.listenbrainz 1.2.0. Built by raygun-ext from src/index.ts; do not edit.
 "use strict";
 (() => {
   // ../../packages/sdk/src/index.ts
@@ -33,13 +33,29 @@
   var HOUR = 60 * 60 * 1e3;
   var MONTH = 30 * 24 * HOUR;
   var RANGES = [
-    { id: "week", name: "Top songs this week", description: "Most listened to on ListenBrainz" },
-    { id: "month", name: "Top songs this month", description: "Most listened to on ListenBrainz" },
-    { id: "year", name: "Top songs this year", description: "Most listened to on ListenBrainz" },
+    {
+      id: "week",
+      name: "Top songs this week",
+      description: "Most listened to on ListenBrainz",
+      group: "trending"
+    },
+    {
+      id: "month",
+      name: "Top songs this month",
+      description: "Most listened to on ListenBrainz",
+      group: "top"
+    },
+    {
+      id: "year",
+      name: "Top songs this year",
+      description: "Most listened to on ListenBrainz",
+      group: "top"
+    },
     {
       id: "all_time",
       name: "Top songs of all time",
-      description: "Most listened to on ListenBrainz"
+      description: "Most listened to on ListenBrainz",
+      group: "top"
     }
   ];
   var coverArt = (caaId, release) => caaId && release ? `https://coverartarchive.org/release/${release}/${caaId}-250.jpg` : null;
@@ -233,7 +249,7 @@
       id: "charts",
       name: "ListenBrainz",
       async charts() {
-        const charts = RANGES.map((range) => ({ ...range, group: "top" }));
+        const charts = RANGES.map((range) => ({ ...range }));
         return { charts };
       },
       async chart({ id, limit }) {

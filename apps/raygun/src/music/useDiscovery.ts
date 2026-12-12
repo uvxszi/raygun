@@ -1,9 +1,10 @@
 import { commands } from '@raygun/bindings';
-import type { MusicChart, MusicTag, TrackTags } from '@raygun/bindings';
+import type { ChartGroup, MusicChart, MusicTag, OnlineTrack, TrackTags } from '@raygun/bindings';
 import { useQuery } from '@tanstack/react-query';
 
 import { unwrapResult } from '../lib/commandResult';
 import { useSettings } from '../settings/useSettings';
+import { keysOf, sameSong } from './trackKey';
 
 /** The country the app language points at ("en-GB" → "gb"), for charts by country (M46.9). */
 export const autoRegion = (): string => {
@@ -35,20 +36,58 @@ export const useMusicCharts = () => {
 export const chartKey = (chart: Pick<MusicChart, 'id'> & { provider: { id: string } }) =>
   `${chart.provider.id}:${chart.id}`;
 
+/** The query for a chart's songs, shared by single rows and mixed ones. */
+export const chartSongsQuery = (
+  providerId: string,
+  chartId: string,
+  region: string,
+  enabled = true,
+) => ({
+  queryKey: ['music', 'chart', providerId, chartId, region],
+  queryFn: () => unwrapResult(commands.musicChart(providerId, chartId, region)),
+  enabled: enabled && providerId !== '' && chartId !== '',
+  staleTime: 20 * 60_000,
+});
+
 /** A chart's songs; `enabled` holds the request until the row is near the window. */
 export const useChartSongs = (providerId: string, chartId: string, enabled = true) => {
   const region = useChartRegion();
-  return useQuery({
-    queryKey: ['music', 'chart', providerId, chartId, region],
-    queryFn: () => unwrapResult(commands.musicChart(providerId, chartId, region)),
-    enabled: enabled && providerId !== '' && chartId !== '',
-    staleTime: 20 * 60_000,
+  return useQuery(chartSongsQuery(providerId, chartId, region, enabled));
+};
+
+/**
+ * Home's rows of a kind (Popular now, Trending, New releases…): each source's first chart of
+ * that kind, so a row mixes every source that has one rather than showing the first source's.
+ */
+export const chartsOfGroup = (charts: MusicChart[], group: ChartGroup): MusicChart[] => {
+  const seen = new Set<string>();
+  return charts.filter((chart) => {
+    if (chart.group !== group || seen.has(chart.provider.id)) return false;
+    seen.add(chart.provider.id);
+    return true;
   });
 };
 
-/** Home's Popular now and Trending rows: the first chart of the sources' top or trending kind. */
-export const pickChart = (charts: MusicChart[], which: 'popular' | 'trending') =>
-  charts.find((chart) => chart.group === (which === 'popular' ? 'top' : 'trending')) ?? null;
+/**
+ * Songs from several charts taken in turn (each chart's first, then each one's second…), a song
+ * two sources both list kept once, where it first came.
+ */
+export const mixCharts = (lists: OnlineTrack[][]): OnlineTrack[] => {
+  const mixed: OnlineTrack[] = [];
+  const keys: string[] = [];
+  const longest = Math.max(0, ...lists.map((list) => list.length));
+  for (let index = 0; index < longest; index += 1) {
+    for (const list of lists) {
+      const song = list[index];
+      if (!song) continue;
+      const key = keysOf(song.title, song.artist)[0] ?? '';
+      if (keys.some((known) => sameSong(known, key))) continue;
+      keys.push(key);
+      mixed.push(song);
+    }
+  }
+  return mixed;
+};
 
 /** The tags across the user's songs, the most common first. */
 export const useTagSummary = () =>

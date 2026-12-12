@@ -1,6 +1,8 @@
 import type { MusicChart, OnlineTrack } from '@raygun/bindings';
 import { Link } from '@tanstack/react-router';
 import { Play } from 'lucide-react';
+import { useQueries } from '@tanstack/react-query';
+import { useEffect, useState } from 'react';
 import type { FC } from 'react';
 import { useTranslation } from 'react-i18next';
 
@@ -10,7 +12,7 @@ import { Artwork } from '../library/Artwork';
 import { songCover } from '../library/coverTargets';
 import { playResults } from '../search/useOnlineSearch';
 import { useInView } from '../shell/useInView';
-import { useChartSongs } from './useDiscovery';
+import { chartSongsQuery, mixCharts, useChartRegion, useChartSongs } from './useDiscovery';
 import { Carousel } from '../shell/Carousel';
 import { NowPlayingBars } from '../player/NowPlayingBars';
 import { usePlayingMatch } from '../player/usePlayingMatch';
@@ -31,7 +33,8 @@ const CARD = 'w-36 shrink-0 sm:w-40';
 
 const SongCard: FC<{
   song: OnlineTrack;
-  rank: number;
+  /** The song's place in its chart; a row mixing sources numbers nothing. */
+  rank: number | null;
   playing: 'playing' | 'paused' | null;
   onPlay: () => void;
   menu: TrackMenuExtras;
@@ -59,10 +62,12 @@ const SongCard: FC<{
             className="w-full rounded-lg shadow-lg"
             iconSize={40}
           />
-          <span className="bg-background/80 absolute top-1.5 left-1.5 flex items-center gap-1 rounded-md px-1.5 text-xs font-bold tabular-nums">
-            {playing && <NowPlayingBars playing={playing === 'playing'} />}
-            {rank}
-          </span>
+          {(rank !== null || playing) && (
+            <span className="bg-background/80 absolute top-1.5 left-1.5 flex items-center gap-1 rounded-md px-1.5 text-xs font-bold tabular-nums">
+              {playing && <NowPlayingBars playing={playing === 'playing'} />}
+              {rank}
+            </span>
+          )}
           <span className="bg-primary text-background absolute right-2 bottom-2 grid size-10 translate-y-1 place-items-center rounded-full opacity-0 shadow-lg transition group-hover:translate-y-0 group-hover:opacity-100 group-focus-visible:opacity-100">
             <Play aria-hidden size={18} fill="currentColor" />
           </span>
@@ -85,11 +90,13 @@ const SongCard: FC<{
  * are worked out once for the row, not per card. On Home (`home`), songs marked Not interested
  * or by hidden artists stay out, and the menu offers Not interested.
  */
-const SongCards: FC<{ songs: OnlineTrack[]; home?: boolean; limit?: number }> = ({
-  songs,
-  home = false,
-  limit,
-}) => {
+const SongCards: FC<{
+  songs: OnlineTrack[];
+  home?: boolean;
+  limit?: number;
+  /** Number the cards as the chart places them (not when a row mixes sources). */
+  ranked?: boolean;
+}> = ({ songs, home = false, limit, ranked = true }) => {
   const playing = usePlayingMatch();
   const hidden = useHidden();
   const shown = home ? songs.filter((song) => !hidden.hidesSong(song)) : songs;
@@ -101,7 +108,7 @@ const SongCards: FC<{ songs: OnlineTrack[]; home?: boolean; limit?: number }> = 
           <SongCard
             key={`${song.title}-${index}`}
             song={song}
-            rank={index + 1}
+            rank={ranked ? index + 1 : null}
             playing={playing(song)}
             onPlay={play}
             menu={{ onPlay: play, notInterested: home }}
@@ -112,38 +119,67 @@ const SongCards: FC<{ songs: OnlineTrack[]; home?: boolean; limit?: number }> = 
   );
 };
 
+/** How long a mixed row waits for its slower sources once one has answered. */
+const MIX_WAIT_MS = 3_000;
+
 /**
- * A chart as one of Home's rows (Popular now, Trending, New releases…): placeholders while the
- * chart list or its songs load (`chart` is null until the list comes), so the row keeps its place;
- * a chart that fails or has nothing left to show is quietly left out.
+ * Charts of one kind as one of Home's rows (Popular now, Trending, New releases…): every source's
+ * songs taken in turn (`mixCharts`), so no one source fills the row. Placeholders show while the
+ * chart list or the songs load (`charts` is null until the list comes), so the row keeps its
+ * place; the row waits up to `MIX_WAIT_MS` after the first answer for the rest, and leaves out a
+ * source that fails. With nothing to show it is quietly left out.
  */
-export const HomeChartRow: FC<{ chart: MusicChart | null; title: string; homeId: string }> = ({
-  chart,
+export const HomeChartRow: FC<{ charts: MusicChart[] | null; title: string; homeId: string }> = ({
+  charts,
   title,
   homeId,
 }) => {
   const [ref, seen] = useInView<HTMLDivElement>();
-  const songs = useChartSongs(chart?.provider.id ?? '', chart?.id ?? '', seen);
+  const region = useChartRegion();
+  const asked = charts ?? [];
+  const answers = useQueries({
+    queries: asked.map((chart) => chartSongsQuery(chart.provider.id, chart.id, region, seen)),
+  });
+  const firstAnswered = answers.some((answer) => answer.isSuccess);
+  const allSettled = answers.every((answer) => answer.isSuccess || answer.isError);
+  const [waited, setWaited] = useState(false);
+  useEffect(() => {
+    if (!firstAnswered || allSettled) return;
+    const timer = window.setTimeout(() => setWaited(true), MIX_WAIT_MS);
+    return () => window.clearTimeout(timer);
+  }, [firstAnswered, allSettled]);
+  const list = mixCharts(answers.map((answer) => answer.data ?? []));
   const hidden = useHidden();
-  const list = songs.data ?? [];
   const left = list.filter((song) => !hidden.hidesSong(song));
-  if (songs.error || (songs.isSuccess && left.length === 0)) return <div ref={ref} />;
+  const ready = charts !== null && (allSettled || waited) && left.length > 0;
+  if (charts !== null && (charts.length === 0 || (allSettled && left.length === 0))) {
+    return <div ref={ref} />;
+  }
+  const answered = asked.filter((_, index) => (answers[index]?.data?.length ?? 0) > 0);
+  const named = answered.length > 0 ? answered : asked;
+  const single = asked.length === 1 ? asked[0] : undefined;
   return (
     <div ref={ref}>
       <HomeSection
         id={homeId}
         title={title}
         all={
-          chart
-            ? { to: '/music/chart', search: { provider: chart.provider.id, id: chart.id } }
-            : undefined
+          single
+            ? { to: '/music/chart', search: { provider: single.provider.id, id: single.id } }
+            : charts
+              ? { to: '/music/charts' }
+              : undefined
         }
-        source={chart?.provider.name}
+        source={
+          named.length > 0
+            ? [...new Set(named.map((chart) => chart.provider.name))].join(', ')
+            : null
+        }
         testId="chart-row"
       >
-        <SkeletonSwap ready={left.length > 0} skeleton={<RowSkeleton card={CARD} />}>
+        <SkeletonSwap ready={ready} skeleton={<RowSkeleton card={CARD} />}>
           <HomeCarousel tight>
-            <SongCards songs={list} home limit={ROW_SONGS} />
+            <SongCards songs={list} home limit={ROW_SONGS} ranked={single !== undefined} />
           </HomeCarousel>
         </SkeletonSwap>
       </HomeSection>

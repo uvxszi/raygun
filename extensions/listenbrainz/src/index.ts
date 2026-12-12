@@ -31,15 +31,34 @@ const SIMILAR_RECORDINGS =
 const HOUR = 60 * 60 * 1000;
 const MONTH = 30 * 24 * HOUR;
 
-/** The periods ListenBrainz counts over, as charts. */
-const RANGES: { id: string; name: string; description: string }[] = [
-  { id: 'week', name: 'Top songs this week', description: 'Most listened to on ListenBrainz' },
-  { id: 'month', name: 'Top songs this month', description: 'Most listened to on ListenBrainz' },
-  { id: 'year', name: 'Top songs this year', description: 'Most listened to on ListenBrainz' },
+/**
+ * The periods ListenBrainz counts over, as charts: this week's top songs are what's trending,
+ * the longer ranges the top charts.
+ */
+const RANGES: { id: string; name: string; description: string; group: 'top' | 'trending' }[] = [
+  {
+    id: 'week',
+    name: 'Top songs this week',
+    description: 'Most listened to on ListenBrainz',
+    group: 'trending',
+  },
+  {
+    id: 'month',
+    name: 'Top songs this month',
+    description: 'Most listened to on ListenBrainz',
+    group: 'top',
+  },
+  {
+    id: 'year',
+    name: 'Top songs this year',
+    description: 'Most listened to on ListenBrainz',
+    group: 'top',
+  },
   {
     id: 'all_time',
     name: 'Top songs of all time',
     description: 'Most listened to on ListenBrainz',
+    group: 'top',
   },
 ];
 
@@ -375,7 +394,7 @@ registerProvider(
     id: 'charts',
     name: 'ListenBrainz',
     async charts() {
-      const charts: Chart[] = RANGES.map((range) => ({ ...range, group: 'top' }));
+      const charts: Chart[] = RANGES.map((range) => ({ ...range }));
       return { charts };
     },
     async chart({ id, limit }) {
