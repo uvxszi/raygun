@@ -1,0 +1,13 @@
+{
+  "name": "@raygun/web-relay",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "license": "AGPL-3.0-only",
+  "description": "An optional relay that lets Raygun on the web read first-party sources whose sites send no CORS headers.",
+  "scripts": {
+    "allowlist": "node build_allowlist.mjs",
+    "lint": "eslint src test build_allowlist.mjs",
+    "test": "node build_allowlist.mjs --check && node --test"
+  }
+}

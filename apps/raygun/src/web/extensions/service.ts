@@ -1,6 +1,7 @@
 // Sources in the browser (docs/WEB.md): Raygun's own JavaScript extensions, installed from a
 // repository (Paraline by default) and run in sandboxed iframes (sandbox.ts). The browser fetches
-// for them, so only sources whose sites allow web pages to read them (CORS) work; others say so.
+// for them, so only sources whose sites allow web pages to read them (CORS) work; others say so,
+// unless a web relay is set (relay.ts), through which they work too.
 // Other formats (Nuclear, Shosetsu, Kodi, Mihon, Stremio) need the app.
 import type {
   CatalogEntry,
@@ -25,7 +26,8 @@ import { uuidV7Of } from '../core/context';
 import type { CoreContext } from '../core/context';
 import { Sandbox } from './sandbox';
 import type { RegisteredProvider } from './sandbox';
-import { WEB_STARTER_SOURCES, webRefusal } from './webSources';
+import { THROUGH_RELAY, refusedHosts, relayAddress } from './relay';
+import { APP_ONLY_SOURCES, WEB_STARTER_SOURCES, webRefusal } from './webSources';
 import { readZip } from './zip';
 
 export const PARALINE_URL =
@@ -205,6 +207,9 @@ export class ExtensionsService {
         settings: this.values(extension),
         storage,
         showNsfw: this.settings().showNsfw,
+        relay: relayAddress() !== null,
+        viaRelay: APP_ONLY_SOURCES.has(id),
+        refusedHosts: refusedHosts(),
       },
       (key, value, removed) => {
         const kept = {
@@ -246,6 +251,12 @@ export class ExtensionsService {
     return values;
   }
 
+  /** A description, saying so when the source works here only through the relay. */
+  private described(id: string, description: string | null): string | null {
+    if (!APP_ONLY_SOURCES.has(id) || relayAddress() === null) return description;
+    return description ? `${description} ${THROUGH_RELAY}` : THROUGH_RELAY;
+  }
+
   private adult(manifest: Manifest) {
     return manifest.contentRating === 'nsfw' || manifest.contentRating === 'adult';
   }
@@ -278,7 +289,7 @@ export class ExtensionsService {
         id: manifest.id,
         name: manifest.name,
         version: manifest.version,
-        description: manifest.description ?? null,
+        description: this.described(manifest.id, manifest.description ?? null),
         contentRating: manifest.contentRating ?? 'safe',
         adult: this.adult(manifest),
         origin: 'installed',
@@ -393,7 +404,7 @@ export class ExtensionsService {
     const format = entry.format ?? 'raygun';
     if (format !== 'raygun' || !entry.package) return NOT_HERE;
     if (entry.runtime && entry.runtime !== 'js') return NOT_HERE;
-    return webRefusal(entry.id, entry.provides);
+    return webRefusal(entry.id, entry.provides, relayAddress() !== null);
   }
 
   /**
@@ -458,7 +469,9 @@ export class ExtensionsService {
               id: entry.id,
               name: entry.name ?? entry.id,
               version,
-              description: entry.description ?? null,
+              description: unsupported
+                ? (entry.description ?? null)
+                : this.described(entry.id, entry.description ?? null),
               author: entry.author ?? null,
               provides: entry.provides ?? [],
               net: entry.permissions?.net ?? [],

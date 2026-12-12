@@ -2,7 +2,11 @@
 // `allow-same-origin`: an opaque origin with no access to Raygun's storage, cookies or page, and
 // whose requests go out as a page's do (CORS applies). Inside, the `raygun` host API is built as
 // the app's QuickJS prelude builds it (crates/raygun-ext-host/src/prelude.js), over the browser's
-// fetch, DOMParser and timers; the page talks to it by postMessage.
+// fetch, DOMParser and timers; the page talks to it by postMessage. With a web relay set
+// (relay.ts), requests to hosts that refuse web pages, and every request of a source known to need
+// it, go through the relay: the sandbox asks the page, which sends them (Raygun's own origin).
+import { netAllows, noteRefusedHost, relayAddress, relayFetch } from './relay';
+import type { RawAnswer, RelayInit } from './relay';
 
 /** What the page tells a sandbox when it loads an extension. */
 export type LoadRequest = {
@@ -13,6 +17,12 @@ export type LoadRequest = {
   settings: Record<string, unknown>;
   storage: Record<string, unknown>;
   showNsfw: boolean;
+  /** Whether a web relay is set. */
+  relay: boolean;
+  /** The source is known to need the relay: every request goes through it. */
+  viaRelay: boolean;
+  /** Hosts already found refusing web pages this session. */
+  refusedHosts: string[];
 };
 
 export type RegisteredProvider = {
@@ -29,6 +39,16 @@ export const SANDBOX_PAGE = `<!doctype html><meta charset="utf-8"><script>
   const send = (message) => parent.postMessage(Object.assign({ raygunSandbox: true }, message), '*');
   const providers = new Map();
   let state = null;
+  const refusedHosts = new Set();
+  const relayCalls = new Map();
+  let nextRelay = 1;
+
+  // The page sends it through the relay and answers with the raw response.
+  const viaRelay = (address, init) => new Promise((resolve, reject) => {
+    const id = nextRelay++;
+    relayCalls.set(id, { resolve, reject });
+    send({ type: 'relay', id, url: address, init });
+  });
 
   const allowed = (url) => {
     let host;
@@ -85,8 +105,10 @@ export const SANDBOX_PAGE = `<!doctype html><meta charset="utf-8"><script>
     // The browser names itself: a User-Agent of the source's own would only make the browser ask
     // the site first (a preflight), which many sites never answer.
     const sent = {};
+    let userAgent = null;
     for (const [name, value] of Object.entries(init.headers || {})) {
       if (String(name).toLowerCase() !== 'user-agent') sent[name] = value;
+      else userAgent = String(value);
     }
     const options = {
       method: init.method || 'GET',
@@ -96,11 +118,26 @@ export const SANDBOX_PAGE = `<!doctype html><meta charset="utf-8"><script>
     };
     if (init.bodyBase64 != null) options.body = fromBase64(String(init.bodyBase64));
     else if (init.body != null) options.body = init.body;
+    const host = new URL(address).hostname.toLowerCase();
+    const relayed = () => viaRelay(address, {
+      method: options.method,
+      headers: sent,
+      body: options.body == null ? null : options.body,
+      binary: init.binary === true,
+      redirect: options.redirect,
+      userAgent,
+    });
+    if (state.relay && (state.viaRelay || refusedHosts.has(host))) return relayed();
     let response;
     try {
       response = await fetch(address, options);
     } catch (error) {
-      const host = new URL(address).hostname;
+      if (state.relay) {
+        // Refused (no CORS), or unreachable: the relay is asked from now on this session.
+        refusedHosts.add(host);
+        send({ type: 'refused', host });
+        return relayed();
+      }
       throw new Error(host + " doesn't let web pages read it, so this source can't work in a browser");
     }
     const headers = {};
@@ -200,8 +237,17 @@ export const SANDBOX_PAGE = `<!doctype html><meta charset="utf-8"><script>
   window.addEventListener('message', async (event) => {
     if (event.source !== parent) return;
     const message = event.data || {};
+    if (message.type === 'relayAnswer') {
+      const call = relayCalls.get(message.id);
+      relayCalls.delete(message.id);
+      if (!call) return;
+      if (message.error !== undefined) call.reject(new Error(message.error));
+      else call.resolve(toResponse(message.raw));
+      return;
+    }
     if (message.type === 'load' && state === null) {
       state = message.request;
+      for (const host of state.refusedHosts || []) refusedHosts.add(String(host));
       try {
         install();
         (0, eval)(state.source);
@@ -235,6 +281,8 @@ type SandboxMessage =
   | { raygunSandbox: true; type: 'provider'; provider: RegisteredProvider }
   | { raygunSandbox: true; type: 'storage'; key: string; value: unknown; removed?: boolean }
   | { raygunSandbox: true; type: 'log'; level: string; text: string }
+  | { raygunSandbox: true; type: 'relay'; id: number; url: string; init: RelayInit }
+  | { raygunSandbox: true; type: 'refused'; host: string }
   | { raygunSandbox: true; type: 'answer'; id: number; result?: unknown; error?: string };
 
 /** How long one provider call may take. */
@@ -254,7 +302,7 @@ export class Sandbox {
   private loaded: Promise<void>;
 
   constructor(
-    request: LoadRequest,
+    private readonly request: LoadRequest,
     /** A storage change the extension made (kept by the page). */
     onStorage: (key: string, value: unknown, removed: boolean) => void,
   ) {
@@ -292,6 +340,12 @@ export class Sandbox {
         case 'log':
           console.debug(`[${request.id}] ${message.text}`);
           break;
+        case 'refused':
+          noteRefusedHost(String(message.host));
+          break;
+        case 'relay':
+          void this.relay(message.id, String(message.url), message.init ?? {});
+          break;
         case 'answer': {
           const call = this.calls.get(message.id);
           this.calls.delete(message.id);
@@ -306,6 +360,26 @@ export class Sandbox {
     this.frame.srcdoc = SANDBOX_PAGE;
     document.body.appendChild(this.frame);
     void readyNow.then(() => this.frame.contentWindow?.postMessage({ type: 'load', request }, '*'));
+  }
+
+  /** Sends a sandbox's request through the relay, checked against its permissions again. */
+  private async relay(id: number, address: string, init: RelayInit) {
+    const reply = (answer: { raw?: RawAnswer; error?: string }) =>
+      this.frame.contentWindow?.postMessage({ type: 'relayAnswer', id, ...answer }, '*');
+    const relay = relayAddress();
+    if (!relay) {
+      reply({ error: "no relay is set, so this source can't work in a browser" });
+      return;
+    }
+    if (!netAllows(this.request.net, address)) {
+      reply({ error: `this extension may not reach ${address} (its permissions)` });
+      return;
+    }
+    try {
+      reply({ raw: await relayFetch(relay, address, init) });
+    } catch (error) {
+      reply({ error: error instanceof Error ? error.message : String(error) });
+    }
   }
 
   /** Resolves once the extension ran and registered its providers. */

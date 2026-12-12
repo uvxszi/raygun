@@ -15,6 +15,7 @@ import { ManualBrowserChecks } from '../ManualBrowserChecks';
 import { RunSourceCode } from '../RunSourceCode';
 import { PrefChoice, PrefGroup, PrefLink, PrefSlider, PrefSwitch, PrefText } from '../prefs';
 import { useSettings, useUpdateSetting } from '../useSettings';
+import { WebRelay } from '../WebRelay';
 
 /** A User-Agent must be printable ASCII (what an HTTP header can carry), up to 512 characters. */
 const isHeaderText = (text: string) =>
@@ -237,6 +238,7 @@ export const BrowseSettings: FC = () => {
           check={(text) => (isHeaderText(text) ? null : t('sources.userAgentInvalid'))}
           onChange={(value) => update.mutate({ key: 'userAgent', value })}
         />
+        <WebRelay />
         <ManualBrowserChecks />
         <RunSourceCode />
       </PrefGroup>

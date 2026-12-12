@@ -38,4 +38,9 @@ export default tseslint.config(
     files: ['packages/sdk/{lib,bin}/**/*.mjs', 'packages/*/scripts/**/*.mjs'],
     languageOptions: { globals: globals.node },
   },
+  {
+    // The web relay: a Cloudflare Worker, its build script and Node tests.
+    files: ['tools/web-relay/**/*.mjs'],
+    languageOptions: { globals: { ...globals.node, ...globals.worker } },
+  },
 );
