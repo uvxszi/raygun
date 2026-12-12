@@ -3,6 +3,9 @@
 // implementation get an empty answer or a clear "not on the web" error (fallback.ts).
 import type {
   AppInfo,
+  EpisodeOrder,
+  MediaSource,
+  PodcastPicks,
   CollectionPlayRequest,
   DeviceState,
   EngineReport,
@@ -41,6 +44,7 @@ import type { CoreContext } from './context';
 import { fallbackAnswer } from './fallback';
 import type { CommandAnswers } from './fallback';
 import { PlaybackService, queueInputOf } from './playback';
+import { PodcastsService } from './podcasts';
 import type { Found } from './playback';
 import { SETTINGS_DEFAULTS, SettingsService } from './settings';
 import { WebSources } from './sources';
@@ -196,6 +200,14 @@ export const createWebCore = async (options: WebCoreOptions): Promise<WebCore> =
       });
     },
     youTubeEmbed: () => options.youTubeEmbed,
+    changed: (state, item) => podcasts.onPlayback(state, item),
+  });
+
+  const podcasts = new PodcastsService(context, extensions, {
+    replaceFrom: (items, startMs) => playback.replace(items, 0, false, startMs),
+    enqueue: (items, next) => (next ? playback.enqueueNext(items) : playback.enqueue(items, false)),
+    setRate: (rate) => playback.control({ type: 'setRate', rate }),
+    incognito: () => incognito().on,
   });
 
   const quickAccess = (names: QuickAccessNames): QuickAccessList => {
@@ -522,9 +534,18 @@ export const createWebCore = async (options: WebCoreOptions): Promise<WebCore> =
       window.open(String(website), '_blank', 'noopener');
       return null;
     },
-    online_search: async ({ query }) => {
+    online_search: async ({ query, filtered }) => {
       const trimmed = String(query).trim();
-      const providers = trimmed ? await extensions.searchMusic(trimmed) : [];
+      // Each source's answer shows as it comes (`SearchProgressEvent`), as in the apps.
+      const providers = trimmed
+        ? await extensions.searchMusic(trimmed, (result, total) =>
+            context.emit('searchProgressEvent', {
+              query: trimmed,
+              total,
+              part: { kind: 'songs', unfiltered: filtered === false, result },
+            }),
+          )
+        : [];
       // The best of each source first: one with a stream of its own leads.
       const top = providers
         .flatMap((result) => result.tracks.slice(0, 2))
@@ -532,6 +553,70 @@ export const createWebCore = async (options: WebCoreOptions): Promise<WebCore> =
         .slice(0, 5);
       return { library: [], top, providers };
     },
+    // ---- Podcasts and audiobooks ----
+    podcast_search: ({ query }) => podcasts.directory(String(query ?? '')),
+    podcast_top: () => podcasts.directory(null),
+    podcast_open_feed: ({ feedUrl }) => podcasts.openFeed(String(feedUrl)),
+    podcast_get: ({ id, refresh }) => podcasts.podcast(String(id), refresh === true),
+    podcast_set_subscribed: ({ id, subscribed }) => {
+      podcasts.setSubscribed(String(id), subscribed === true);
+      return null;
+    },
+    podcast_set_subscribed_many: ({ ids, subscribed }) =>
+      podcasts.setSubscribedMany(ids as string[], subscribed === true),
+    podcast_subscriptions: () => podcasts.subscriptions(),
+    podcast_latest: ({ limit }) => podcasts.latest(Number(limit) || 50),
+    podcast_refresh_all: () => podcasts.refreshAll(),
+    podcast_play: ({ episodeId }) => {
+      podcasts.play(String(episodeId));
+      return null;
+    },
+    podcast_queue: ({ episodeId, next }) => {
+      podcasts.queue(String(episodeId), next === true);
+      return null;
+    },
+    podcast_queue_picks: ({ picks, next }) =>
+      podcasts.queuePicks(picks as PodcastPicks, next === true),
+    podcast_set_played: ({ episodeId, played }) => {
+      podcasts.setPlayed(String(episodeId), played === true);
+      return null;
+    },
+    podcast_set_all_played: ({ id, played }) => {
+      podcasts.setAllPlayed(String(id), played === true);
+      return null;
+    },
+    podcast_set_earlier_played: ({ episodeId }) => podcasts.setEarlierPlayed(String(episodeId)),
+    podcast_set_played_picks: ({ picks, played }) =>
+      podcasts.setPlayedPicks(picks as PodcastPicks, played === true),
+    podcast_forget_position: ({ episodeId }) => {
+      podcasts.forgetPosition(String(episodeId));
+      return null;
+    },
+    podcast_set_episode_order: ({ id, order }) => {
+      podcasts.setOrder(String(id), order as EpisodeOrder);
+      return null;
+    },
+    podcast_set_speed: ({ id, speed }) => {
+      podcasts.setSpeed(String(id), typeof speed === 'number' ? speed : null);
+      return null;
+    },
+    podcast_continue_listening: ({ limit }) => podcasts.continueListening(Number(limit) || 20),
+    podcast_open_page: ({ url }) => {
+      const address = String(url);
+      if (/^https?:\/\//i.test(address)) window.open(address, '_blank', 'noopener');
+      return null;
+    },
+    spoken_item: ({ source }) => podcasts.spokenItem(source as MediaSource),
+    audiobooks: () => podcasts.audiobooks(),
+    audiobook: ({ id }) => podcasts.audiobook(String(id)),
+    audiobook_open: ({ feedUrl }) => podcasts.openBook(String(feedUrl)),
+    audiobook_play: ({ id, chapterId }) => {
+      podcasts.playBook(String(id), (chapterId as string | null) ?? null);
+      return null;
+    },
+    audiobook_directory: ({ list, query, page }) =>
+      podcasts.bookDirectory(String(list ?? 'popular'), String(query ?? ''), Number(page) || 1),
+
     music_charts: ({ region }) => charts.charts((region as string | null) ?? null),
     music_chart: ({ providerId, chartId, region }) =>
       charts.chart(String(providerId), String(chartId), (region as string | null) ?? null),
@@ -758,6 +843,7 @@ export const createWebCore = async (options: WebCoreOptions): Promise<WebCore> =
     sync,
     start: () => {
       playback.start();
+      podcasts.tidy();
       autoSync();
       void extensions.start().then(() => extensions.installStarters());
     },

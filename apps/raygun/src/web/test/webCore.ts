@@ -13,6 +13,7 @@ export const TEST_ANSWERS: CommandAnswers = {
   library_status: { result: true, empty: { roots: [], trackCount: 0, scanning: false } },
   extensions_list: { result: true, empty: [] },
   podcast_set_subscribed: { result: true, empty: null },
+  podcast_download: { result: true, empty: null },
   tts_set_available: { result: false, empty: null },
 };
 

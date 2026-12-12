@@ -245,7 +245,9 @@ describe('book text in the browser', () => {
 describe('which sources run in a browser', () => {
   it('marks sources whose sites refuse web pages, and kinds the web doesn’t use', () => {
     expect(webRefusal('dev.raygun.xkcd', ['manga.source'])).toMatch(/Raygun app/);
-    expect(webRefusal('dev.raygun.fyyd', ['podcast.directory'])).toMatch(/kind of source/);
+    expect(webRefusal('dev.raygun.wolfram-alpha', ['answers'])).toMatch(/kind of source/);
+    expect(webRefusal('dev.raygun.fyyd', ['podcast.directory'])).toBe(null);
+    expect(webRefusal('dev.raygun.loyalbooks', ['audiobook.directory'])).toMatch(/Raygun app/);
     expect(webRefusal('dev.raygun.internet-archive', ['music.metadata', 'video.source'])).toBe(
       null,
     );

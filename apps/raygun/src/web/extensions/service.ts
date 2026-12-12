@@ -25,7 +25,7 @@ import { uuidV7Of } from '../core/context';
 import type { CoreContext } from '../core/context';
 import { Sandbox } from './sandbox';
 import type { RegisteredProvider } from './sandbox';
-import { WEB_STARTER_SOURCES, webRefusal } from './webSources';
+import { LATER_STARTERS, WEB_STARTER_SOURCES, webRefusal } from './webSources';
 import { readZip } from './zip';
 
 export const PARALINE_URL =
@@ -38,6 +38,8 @@ const PARALINE: SuggestedRepo = {
 };
 const REPOS = 'ext.repos';
 const STARTERS = 'ext.startersInstalled';
+/** The starters offered so far: ones added to the list later reach browsers that started before. */
+const STARTERS_OFFERED = 'ext.startersOffered';
 const NOT_HERE = "Only Raygun's own sources run in the browser; this one needs the app.";
 
 type ManifestSetting = {
@@ -398,10 +400,18 @@ export class ExtensionsService {
 
   /**
    * A browser's first start installs the first-party sources that work in browsers from Paraline,
-   * as the apps start with Paraline's. Once: removing one later keeps it removed.
+   * as the apps start with Paraline's; starters added to the list later are installed at the next
+   * start. Each once: removing one later keeps it removed.
    */
   async installStarters(): Promise<void> {
-    if (this.context.meta<boolean>(STARTERS) || typeof document === 'undefined') return;
+    if (typeof document === 'undefined') return;
+    const started = this.context.meta<boolean>(STARTERS) === true;
+    const offered = new Set(
+      this.context.meta<string[]>(STARTERS_OFFERED) ??
+        (started ? WEB_STARTER_SOURCES.filter((id) => !LATER_STARTERS.has(id)) : []),
+    );
+    const due = WEB_STARTER_SOURCES.filter((id) => !offered.has(id));
+    if (due.length === 0) return;
     const paraline = this.repos().find((repo) => repo.url === PARALINE_URL);
     if (!paraline) return;
     let index: RepoIndex;
@@ -411,10 +421,10 @@ export class ExtensionsService {
       return; // Offline: the next start tries again.
     }
     this.context.setMeta(STARTERS, true);
+    this.context.setMeta(STARTERS_OFFERED, [...offered, ...due]);
     const have = new Set(this.installed().map((extension) => extension.manifest.id));
     const wanted = (index.extensions ?? []).filter(
-      (entry) =>
-        WEB_STARTER_SOURCES.includes(entry.id) && !have.has(entry.id) && !this.unsupported(entry),
+      (entry) => due.includes(entry.id) && !have.has(entry.id) && !this.unsupported(entry),
     );
     if (wanted.length === 0) return;
     this.enqueue(
@@ -702,8 +712,14 @@ export class ExtensionsService {
     });
   }
 
-  /** Song search through every `music.metadata` source (Search → Music). */
-  async searchMusic(query: string): Promise<ProviderSearchResult_Serialize[]> {
+  /**
+   * Song search through every `music.metadata` source (Search → Music); `each` hears every
+   * source's answer as it comes, so the slowest doesn't hold the rest back.
+   */
+  async searchMusic(
+    query: string,
+    each?: (result: ProviderSearchResult_Serialize, total: number) => void,
+  ): Promise<ProviderSearchResult_Serialize[]> {
     const explicitOk = this.settings().explicitMusic;
     const sources = await this.providersOf('music.metadata');
     return Promise.all(
@@ -725,14 +741,18 @@ export class ExtensionsService {
             .map(trackOf)
             .filter((track): track is OnlineTrack => track !== null)
             .filter((track) => explicitOk || !track.explicit);
-          return { provider: info, tracks, error: null, fromListings: false };
+          const result = { provider: info, tracks, error: null, fromListings: false };
+          each?.(result, sources.length);
+          return result;
         } catch (error) {
-          return {
+          const result = {
             provider: info,
             tracks: [],
             error: error instanceof Error ? error.message : String(error),
             fromListings: false,
           };
+          each?.(result, sources.length);
+          return result;
         }
       }),
     );

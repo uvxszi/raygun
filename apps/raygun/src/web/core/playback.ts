@@ -5,6 +5,7 @@ import type {
   EngineReport,
   PlayContext,
   PlaybackControl,
+  PlaybackState,
   QueueItem,
   QueueItemInput,
   RepeatMode,
@@ -124,6 +125,8 @@ export type PlaybackDeps = {
   played: (item: QueueItem) => void;
   /** The YouTube embed host page's address. */
   youTubeEmbed: () => string;
+  /** Every state change, with the item playing (podcasts follow where listening got to). */
+  changed?: (state: PlaybackState, item: QueueItem | null) => void;
 };
 
 export class PlaybackService {
@@ -170,10 +173,10 @@ export class PlaybackService {
     this.apply(this.core.enqueueNext(items));
   }
 
-  replace(items: QueueItemInput[], startIndex: number | null, shuffle = false) {
+  replace(items: QueueItemInput[], startIndex: number | null, shuffle = false, startMs = 0) {
     const context = this.armed;
     this.armed = null;
-    this.apply(this.core.replace(items, startIndex, shuffle));
+    this.apply(this.core.replace(items, startIndex, shuffle, startMs));
     this.apply(this.core.setContext(context));
   }
 
@@ -298,7 +301,11 @@ export class PlaybackService {
       }
     }
     if (queue) this.context.emit('queueEvent', this.core.queue());
-    if (state) this.context.emit('playbackStateEvent', this.core.state());
+    if (state) {
+      const current = this.core.state();
+      this.context.emit('playbackStateEvent', current);
+      this.deps.changed?.(current, this.core.currentItem());
+    }
     if (queue || state) this.save(queue);
   }
 

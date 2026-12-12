@@ -180,15 +180,19 @@ formats (Nuclear, Shosetsu, Kodi, Mihon, Stremio addons) need the app.
   Paraline, the first-party sources measured to work in browsers (`WEB_STARTER_SOURCES`:
   Internet Archive, MusicBrainz, ListenBrainz, Wikimedia Commons, Live Music Archive, Great 78,
   Blender movies, ESA/Hubble, ESO, NASA, Library of Congress, PeerTube, Green Tea Press, Saylor,
-  Standard Ebooks, Wikisource), once (`ext.startersInstalled`), so a removed one stays removed.
+  Standard Ebooks, Wikisource, Wikibooks, fyyd, LibriVox, Gutenberg audiobooks), each once
+  (`ext.startersOffered`), so a removed one stays removed; starters added to the list later
+  (`LATER_STARTERS`) are installed at the next start of browsers set up before.
 - **Needs the app**: Paraline sources whose sites refuse web pages (`APP_ONLY_SOURCES`:
   archive-books (PDF chapters), archive-comics (the Archive's page servers), bccampus,
-  gnu-manuals, gutenberg, incompetech, nasa-svs, open-webcomics, openstax, peppercarrot,
-  ucsb-cylinders, wikibooks, xkcd) and sources of kinds the web core doesn't call (podcast and
-  audiobook directories, answers) are listed in the catalogue with "Needs the app" and their
-  reason instead of Install. The lists were measured by installing every Paraline source in the
+  gnu-manuals, gutenberg, incompetech, loyalbooks, nasa-svs, open-webcomics, openstax,
+  peppercarrot, ucsb-cylinders, xkcd) and sources of kinds the web core doesn't call (answers,
+  recommendations, artist info) are listed in the catalogue with "Needs the app" and their
+  reason instead of Install. Wikibooks searches and reads; its Popular list asks Wikimedia's
+  pageviews API with a header that API's preflight refuses. The lists were measured by installing every Paraline source in the
   web build and asking each for a listing, a title and a chapter or video.
-- **Music**: Search → Music (`online_search`), playback (`music.stream` candidates for songs
+- **Music**: Search → Music (`online_search`; each source's answer is sent as a
+  `SearchProgressEvent` as it comes, so the slowest doesn't hold Search back), playback (`music.stream` candidates for songs
   found elsewhere) and charts (`core/charts.ts`: `music_charts`, `music_chart`; Home's chart rows).
 - **Comics, books and videos** (`core/catalog.ts`): `manga.source`, `novel.source` and
   `video.source` answer the catalogue commands the UI uses (`*_sources`, `*_browse`,
@@ -201,6 +205,21 @@ formats (Nuclear, Shosetsu, Kodi, Mihon, Stremio addons) need the app.
   from the source's HTML is put on the page); videos open the page's own player
   (`videoPlayerEvent`, as on desktop) with the link's address, reporting where they got to for
   Continue watching. PDF chapters and torrents need the app.
+- **Podcasts and audiobooks** (`core/podcasts.ts`, `PodcastsService`): `podcast.directory`
+  sources search and list top shows (`podcast_search`, `podcast_top`, merged by feed); the page
+  reads each feed itself (`core/feed.ts`, as `podcast_feed.rs` reads RSS and Atom: descriptions
+  as plain text, episodes with an audio or video enclosure). `audiobook.directory` sources list
+  and search books (`audiobook_directory`: every source at once, late answers announced by
+  `AudiobooksFoundEvent`); a book without a feed is `audiobook:<provider>#<id>` and its source's
+  `chapters` are asked; a book whose feed refuses web pages but whose source lists it in the
+  Internet Archive (LibriVox) is read from that item's MP3s (`archive.org/metadata/<id>`). Names
+  are tidied as the app tidies them (`core/bookTitles.ts`, ported from `podcasts/titles.rs`).
+  Shows, episodes, played marks, where listening stopped (followed from playback every 10 s and
+  on pause, played near the end), episode order and speed are kept in the `podcasts` table
+  (device-local); subscriptions, the library's books, latest episodes, Continue listening and
+  `spoken_item` (captions aside, the player shows the show or book) work from it. A feed whose
+  site refuses web pages says so and points to Devices. The page's decks ask for audio with CORS
+  (Web Audio), so an episode on a host that refuses it doesn't play in the browser.
 
 Sessions and cookies: a sandboxed source sends no cookies and keeps none (the browser doesn't let
 a page set other sites' cookies), so sources that need a sign-in work only with keys set in their
@@ -218,7 +237,9 @@ fragment, so Pages needs no fallback page.
 Works: the interface, settings, favorites, playlists, history and what was played from (kept and
 synced); linking and syncing with the apps; Search → Music and playback through Raygun's sources
 that allow web pages; charts on Home; books and videos from those sources (Browse, Search, title
-pages, the book reader, the video player, the library, Continue watching); songs with a stream
+pages, the book reader, the video player, the library, Continue watching); podcasts (search, top
+shows, subscriptions, episodes, playback, progress) and audiobooks (LibriVox, Gutenberg
+audiobooks: search, a book's page, chapters, playback, resuming); songs with a stream
 address or a YouTube id; the queue and its restore; YouTube's player; installing as a web app.
 With a linked app reachable, also its sources in every format, catalogues, searches, readers'
 pages and downloads to that device.
@@ -228,9 +249,10 @@ Not in the browser, and why:
 - Files on this computer: not yet (the next step: File System Access for folders, files copied
   into IndexedDB elsewhere). Files on other devices can't be reached.
 - Comics: every first-party comics source's pictures or lists come from servers that refuse web
-  pages, so none runs in a browser yet (the catalogue says so).
-- Podcasts and audiobooks: their directories aren't wired into the web core, and most feeds aren't
-  readable by web pages (CORS).
+  pages, so none runs in a browser yet (the catalogue says so, and Search's sections without a
+  source here say that the app has them, with the way to link one: `search/NoSources.tsx`).
+- Podcast feeds whose sites refuse web pages (about a third of a typical search: Spreaker,
+  Feedburner, Podomatic, many personal sites) and Loyal Books' audiobooks; downloading episodes.
 - PDF books (their pages are drawn by the app's renderer) and torrents.
 - Downloads, exports, recordings, yt-dlp, torrents, casting, the LAN remote, Connect (playing on
   another device), on-device AI (transcription, translation, OCR) and the apps' system integrations:
