@@ -259,12 +259,67 @@
     }
   }
 
-  // The tab left the screen (another tab shown): everything in this frame stops playing.
-  function hide() {
-    var all = document.querySelectorAll('video, audio');
+  // ---- Quiet while the tab is hidden (M46.59) ----
+  // A tab leaving the screen (another tab shown) goes quiet in every frame: media elements and
+  // plugin media pause, the page's Web Audio contexts are suspended, animations pause and, if the
+  // page still counts as shown, animated pictures it may read are swapped for a still frame.
+  // Shown again, animations and pictures come back; sound never starts again by itself.
+
+  // Every audio context the page makes, from document start (the constructors wrapped).
+  var contexts = [];
+  ['AudioContext', 'webkitAudioContext', 'OfflineAudioContext'].forEach(function (name) {
+    var Original = window[name];
+    if (typeof Original !== 'function' || typeof Proxy !== 'function') return;
+    try {
+      var wrapped = new Proxy(Original, {
+        construct: function (target, args, newTarget) {
+          var made = Reflect.construct(target, args, newTarget);
+          contexts.push(typeof WeakRef === 'function' ? new WeakRef(made) : made);
+          return made;
+        },
+      });
+      Object.defineProperty(window, name, {
+        value: wrapped,
+        configurable: true,
+        writable: true,
+      });
+    } catch (error) {
+      /* left alone */
+    }
+  });
+
+  var hidden = false;
+  var pausedAnimations = [];
+  var stills = [];
+  var STILL_TYPES = /\.(gif|webp|apng|png)([?#]|$)/i;
+  var MOST_STILLS = 40;
+  var MOST_PIXELS = 4000000;
+
+  function suspendAudio() {
+    var kept = [];
+    contexts.forEach(function (entry) {
+      var context = typeof entry.deref === 'function' ? entry.deref() : entry;
+      if (!context || context.state === 'closed') return;
+      kept.push(entry);
+      // Offline contexts render to a buffer, never to the speakers.
+      if (typeof context.startRendering === 'function') return;
+      if (context.state === 'running' && typeof context.suspend === 'function') {
+        try {
+          var done = context.suspend();
+          if (done && typeof done.catch === 'function') done.catch(function () {});
+        } catch (error) {
+          /* already going */
+        }
+      }
+    });
+    contexts = kept;
+  }
+
+  function pauseElements() {
+    var all = document.querySelectorAll('video, audio, embed, object');
     for (var index = 0; index < all.length; index++) {
       try {
-        all[index].pause();
+        if (typeof all[index].pause === 'function') all[index].pause();
       } catch (error) {
         /* a detached or odd element */
       }
@@ -278,11 +333,98 @@
     }
   }
 
+  function pauseAnimations() {
+    if (typeof document.getAnimations !== 'function') return;
+    document.getAnimations().forEach(function (animation) {
+      if (animation.playState !== 'running') return;
+      try {
+        animation.pause();
+        pausedAnimations.push(animation);
+      } catch (error) {
+        /* finished meanwhile */
+      }
+    });
+  }
+
+  // Animated pictures stop on their own once the page is hidden; when it still counts as shown,
+  // the ones it may read (not other sites' without CORS) become a still frame until it's back.
+  function freezePictures() {
+    if (!hidden || document.visibilityState === 'hidden') return;
+    var pictures = document.querySelectorAll('img');
+    for (var index = 0; index < pictures.length && stills.length < MOST_STILLS; index++) {
+      var picture = pictures[index];
+      var address = picture.currentSrc || picture.src || '';
+      if (!STILL_TYPES.test(address) || !picture.complete || !picture.naturalWidth) continue;
+      if (picture.naturalWidth * picture.naturalHeight > MOST_PIXELS) continue;
+      try {
+        var canvas = document.createElement('canvas');
+        canvas.width = picture.naturalWidth;
+        canvas.height = picture.naturalHeight;
+        canvas.getContext('2d').drawImage(picture, 0, 0);
+        var still = canvas.toDataURL('image/png');
+        stills.push({
+          picture: picture,
+          src: picture.getAttribute('src'),
+          srcset: picture.getAttribute('srcset'),
+          still: still,
+        });
+        picture.removeAttribute('srcset');
+        picture.src = still;
+      } catch (error) {
+        /* another site's picture: the canvas can't be read */
+      }
+    }
+  }
+
+  function thawPictures() {
+    stills.forEach(function (kept) {
+      // The page changed it meanwhile: its own wins.
+      if (kept.picture.getAttribute('src') !== kept.still) return;
+      if (kept.srcset !== null) kept.picture.setAttribute('srcset', kept.srcset);
+      if (kept.src === null) kept.picture.removeAttribute('src');
+      else kept.picture.setAttribute('src', kept.src);
+    });
+    stills = [];
+  }
+
+  function hide() {
+    pauseElements();
+    suspendAudio();
+    if (hidden) return;
+    hidden = true;
+    pauseAnimations();
+    setTimeout(freezePictures, 500);
+  }
+
+  function show() {
+    if (!hidden) return;
+    hidden = false;
+    pausedAnimations.forEach(function (animation) {
+      try {
+        if (animation.playState === 'paused') animation.play();
+      } catch (error) {
+        /* gone */
+      }
+    });
+    pausedAnimations = [];
+    thawPictures();
+  }
+
+  // For the browser's own scripts in frames it reaches (no bridge message needed).
+  try {
+    Object.defineProperty(window, Symbol.for('raygun.quiet'), {
+      value: Object.freeze({ hide: hide, show: show }),
+    });
+  } catch (error) {
+    /* the bridge's messages still reach it */
+  }
+
   function receive(message) {
     if (!message || typeof message !== 'object') return;
     if (message.type === 'state') setState(message);
     else if (message.type === 'control') control(message);
     else if (message.type === 'hide') hide();
+    else if (message.type === 'show') show();
   }
 
   if (android) {

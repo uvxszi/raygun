@@ -138,11 +138,10 @@ class WebsiteActivity : AppCompatActivity() {
         private const val LIVE_TABS_LOW_RAM = 2
         /** The loading screen goes by now even when the first page hasn't painted, ms. */
         private const val LOADING_MOST_MS = 8_000L
-        /** To every frame of a tab leaving the screen: its media pauses (the page bridge). */
+        /** To every frame of a tab leaving the screen: it goes quiet (the page bridge's `hide`). */
         private const val HIDE_MESSAGE = "{\"type\":\"hide\"}"
-        /** The same in the main frame's document and same-origin frames, without the bridge. */
-        private const val PAUSE_MEDIA = "(function(){function q(d){try{d.querySelectorAll('video,audio').forEach(function(m){try{m.pause()}catch(e){}});" +
-            "d.querySelectorAll('iframe').forEach(function(f){try{if(f.contentDocument)q(f.contentDocument)}catch(e){}})}catch(e){}}q(document)})()"
+        /** To every frame of a tab shown again: animations and pictures come back, sound doesn't. */
+        private const val SHOW_MESSAGE = "{\"type\":\"show\"}"
         /**
          * Tabs whose history is kept when the browser is made again; the others keep their page.
          * Few, as all of it goes through one Binder call when the browser leaves the screen.
@@ -571,21 +570,40 @@ class WebsiteActivity : AppCompatActivity() {
     }
 
     /**
-     * A tab leaving the screen goes quiet: every frame's media pauses (the bridge's `hide`, and a
-     * script for the main frame and same-origin frames), then the WebView rests. Nothing plays
-     * again on its own when it's shown.
+     * A tab leaving the screen goes quiet in every frame (the bridge's `hide`, and [quietScript]
+     * for the main frame and same-origin frames): media and plugin media pause, Web Audio is
+     * suspended, animations pause. Its WebView is already out of sight (`GONE`) and rests
+     * (`onPause`), so Chromium counts the page hidden: rAF and animated pictures stop (the bridge
+     * freezes pictures it can read if the page still counts as shown). Nothing plays again on its
+     * own when it's shown ([wakeTab]).
      */
     private fun quietTab(owner: BrowserTab) {
         if (!owner.live) return
         val page = owner.page
         page.frames.forEach { it.tell(HIDE_MESSAGE) }
-        runCatching { owner.webView.evaluateJavascript(PAUSE_MEDIA, null) }
+        runCatching { owner.webView.evaluateJavascript(quietScript(Quiet.HIDE), null) }
         setKeep(owner, false)
         if (page.media != null) {
             page.media = null
             mediaChanged(owner)
         }
         owner.webView.onPause()
+        // What the page thinks of itself, for the log: `hidden` is what it should say.
+        val view = owner.webView
+        main.postDelayed({
+            if (owner.live && owner.webView === view && owner !== tab) {
+                view.evaluateJavascript("document.visibilityState") { state ->
+                    Log.i("RaygunAudio", "a hidden tab's page says it's $state")
+                }
+            }
+        }, 1_000)
+    }
+
+    /** A tab shown again: animations and frozen pictures come back; sound and media don't. */
+    private fun wakeTab(owner: BrowserTab) {
+        if (!owner.live) return
+        owner.page.frames.forEach { it.tell(SHOW_MESSAGE) }
+        runCatching { owner.webView.evaluateJavascript(quietScript(Quiet.SHOW), null) }
     }
 
     @SuppressLint("SetJavaScriptEnabled")
@@ -648,6 +666,7 @@ class WebsiteActivity : AppCompatActivity() {
         }
         next.webView.visibility = View.VISIBLE
         if (lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)) next.webView.onResume()
+        if (previous != null && previous !== next) wakeTab(next)
         if (previous != null && previous !== next && customView != null) hideCustomView()
         titleView.text = next.title
         hostView.text = Uri.parse(next.shownAddress).host ?: next.shownAddress
