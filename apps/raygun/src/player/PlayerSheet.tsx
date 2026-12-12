@@ -467,7 +467,10 @@ const TextToggle: FC<{
   setView: (view: SheetView) => void;
 }> = ({ view, spoken, setView }) => {
   const { t } = useTranslation();
+  const live = usePlayerSelect((state) => state?.live === true);
   const covered = view !== 'artwork';
+  // A station has no lyrics: from its cover there's nothing to show (the queue still comes back).
+  if (live && !covered) return null;
   return (
     <button
       type="button"
@@ -536,6 +539,7 @@ const StackedText: FC<LayoutParts & { item: QueueItem }> = ({
 
 const StackedCover: FC<LayoutParts> = ({ item, spoken, view, setView, onScrub }) => {
   const { t } = useTranslation();
+  const live = usePlayerSelect((state) => state?.live === true);
   const upNext = useUpNext();
   const { containerRef, contentRef, coverRef } = useCoverFit();
   return (
@@ -549,7 +553,8 @@ const StackedCover: FC<LayoutParts> = ({ item, spoken, view, setView, onScrub })
           <div ref={coverRef} className="flex w-full justify-center">
             <Media
               item={item}
-              onTap={() => setView('lyrics')}
+              // A station has no lyrics to switch to.
+              onTap={live ? undefined : () => setView('lyrics')}
               tapLabel={t(spoken ? 'player.coverToCaptions' : 'player.coverToLyrics')}
             />
           </div>
@@ -574,6 +579,7 @@ const StackedCover: FC<LayoutParts> = ({ item, spoken, view, setView, onScrub })
 
 const Landscape: FC<LayoutParts> = ({ item, spoken, view, setView, onScrub }) => {
   const { t } = useTranslation();
+  const live = usePlayerSelect((state) => state?.live === true);
   const covered = item !== undefined && view !== 'artwork';
   return (
     <div className={`flex min-h-0 flex-1 gap-[min(2rem,4vw)] pt-2 ${GUTTER}`}>
@@ -596,7 +602,8 @@ const Landscape: FC<LayoutParts> = ({ item, spoken, view, setView, onScrub }) =>
             <Media
               item={item}
               fill
-              onTap={() => setView('lyrics')}
+              // A station has no lyrics to switch to.
+              onTap={live ? undefined : () => setView('lyrics')}
               tapLabel={t(spoken ? 'player.coverToCaptions' : 'player.coverToLyrics')}
             />
           </Swap>
