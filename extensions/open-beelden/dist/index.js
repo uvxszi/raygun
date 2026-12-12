@@ -199,6 +199,7 @@
   var AGENT = "Raygun/1.0 ( https://github.com/uvxszi/raygun )";
   var NAME = "Open Beelden";
   var WAIT_MS = 28e3;
+  var FURTHER_PAGE_MS = 6e3;
   var HOUR_MS = 60 * 60 * 1e3;
   var KEEP_MS = 12 * HOUR_MS;
   var STALE_MS = 7 * 24 * HOUR_MS;
@@ -257,12 +258,12 @@ ${text}`
     }
     return error instanceof Error ? error : new Error(text);
   };
-  var get = async (path) => {
+  var get = async (path, waitMs = WAIT_MS) => {
     let response;
     try {
       response = await raygun.http.fetch(`${BASE}${path}`, {
         headers: { "User-Agent": AGENT, Accept: "application/xml, application/atom+xml" },
-        timeoutMs: WAIT_MS
+        timeoutMs: waitMs
       });
     } catch (error) {
       throw failure(error);
@@ -330,8 +331,17 @@ ${text}`
     let cursor = starts[page - 1] ?? (page - 1) * 100 * OAI_PAGES_PER_PAGE;
     const found = [];
     let more = true;
+    const started = Date.now();
     for (let read = 0; read < OAI_PAGES_PER_PAGE && more && found.length < ENOUGH; read += 1) {
-      const xml = await get(oaiPath(set, cursor));
+      const left = WAIT_MS - (Date.now() - started);
+      if (read > 0 && left < FURTHER_PAGE_MS) break;
+      let xml;
+      try {
+        xml = await get(oaiPath(set, cursor), read === 0 ? WAIT_MS : left);
+      } catch (error2) {
+        if (read > 0 && found.length > 0) break;
+        throw error2;
+      }
       const error = oaiError(xml);
       if (error) {
         if (error.code === "noRecordsMatch") break;

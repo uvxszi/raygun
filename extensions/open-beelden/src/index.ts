@@ -23,6 +23,8 @@ const NAME = 'Open Beelden';
  * given (lists read lately answer when it runs out).
  */
 const WAIT_MS = 28_000;
+/** Least time left worth asking for a list's further OAI page. */
+const FURTHER_PAGE_MS = 6_000;
 const HOUR_MS = 60 * 60 * 1000;
 /** Lists and searches kept this long before they're asked again. */
 const KEEP_MS = 12 * HOUR_MS;
@@ -95,12 +97,12 @@ const failure = (error: unknown): Error => {
   return error instanceof Error ? error : new Error(text);
 };
 
-const get = async (path: string): Promise<string> => {
+const get = async (path: string, waitMs = WAIT_MS): Promise<string> => {
   let response;
   try {
     response = await raygun.http.fetch(`${BASE}${path}`, {
       headers: { 'User-Agent': AGENT, Accept: 'application/xml, application/atom+xml' },
-      timeoutMs: WAIT_MS,
+      timeoutMs: waitMs,
     });
   } catch (error) {
     throw failure(error);
@@ -196,8 +198,19 @@ const collectionPage = async (set: string, page: number): Promise<MangaPage> => 
   let cursor = starts[page - 1] ?? (page - 1) * 100 * OAI_PAGES_PER_PAGE;
   const found: Item[] = [];
   let more = true;
+  const started = Date.now();
   for (let read = 0; read < OAI_PAGES_PER_PAGE && more && found.length < ENOUGH; read += 1) {
-    const xml = await get(oaiPath(set, cursor));
+    // A further page only in the time the call has left; one that doesn't come in time leaves
+    // the page with what was found (the next page starts there).
+    const left = WAIT_MS - (Date.now() - started);
+    if (read > 0 && left < FURTHER_PAGE_MS) break;
+    let xml: string;
+    try {
+      xml = await get(oaiPath(set, cursor), read === 0 ? WAIT_MS : left);
+    } catch (error) {
+      if (read > 0 && found.length > 0) break;
+      throw error;
+    }
     const error = oaiError(xml);
     if (error) {
       if (error.code === 'noRecordsMatch') break;

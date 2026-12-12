@@ -624,8 +624,8 @@
       },
       "contentRating": "safe",
       "package": "packages/dev.raygun.open-beelden-1.0.1.zip",
-      "sha256": "6e9b705078ac63ae13ea54fa7f8bdb0a071117062a39f60513340fbeb961df97",
-      "size": 7431
+      "sha256": "4e998c7fe2649ff6346072bda4b6b1762b11411cea8b96545f4d5d77ffe48e7f",
+      "size": 7530
     },
     {
       "id": "dev.raygun.open-webcomics",
