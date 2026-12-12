@@ -33,6 +33,7 @@ import { useNetworkSync } from '../network/useNetworkMode';
 import { useIncognitoSync } from '../privacy/useIncognito';
 import { useApplyColors, useApplyFeel, useApplyTheme } from '../settings/useApplyTheme';
 import { useSettings, useSettingsEvents } from '../settings/useSettings';
+import { CastBar } from '../video/CastBar';
 import { VideoPlayer } from '../video/VideoPlayer';
 import { useVideoPlayerEvents } from '../video/videoPlayerStore';
 import { useYouTubeVideoEvents } from '../video/trailerStore';
@@ -234,6 +235,8 @@ export const AppShell: FC = () => {
             </div>
             {/* The recording bar, or its round button, above the player bar: it covers nothing. */}
             {!immersive && <DownloadDock />}
+            {/* While a TV plays a video and its player is closed. */}
+            {!immersive && <CastBar />}
             {!immersive && <MiniPlayer />}
             {!immersive && <BottomTabs />}
           </div>

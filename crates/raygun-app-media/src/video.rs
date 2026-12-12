@@ -902,14 +902,29 @@ fn with_cast(app: &AppHandle, payload: &Value) -> Value {
 
 /// A video loaded into the player goes to the TV while one is connected (Play on TV).
 fn follow_load(app: &AppHandle, update: &Value) {
-    if update.get("type").and_then(Value::as_str) != Some("load") {
-        return;
+    let cast = app.try_state::<std::sync::Arc<crate::cast::CastService>>();
+    match update.get("type").and_then(Value::as_str) {
+        Some("load") => {}
+        // The TV's remote and notification offer the episodes; late subtitle files go there too.
+        Some("episodes") => {
+            if let Some(cast) = cast {
+                cast.note_episodes(update);
+            }
+            return;
+        }
+        Some("subtitlesAdded") => {
+            if let Some(cast) = cast {
+                cast.note_subtitles_added(update);
+            }
+            return;
+        }
+        _ => return,
     }
     let Some(request) = update.get("request") else {
         return;
     };
     note_loaded(app, request);
-    if let Some(cast) = app.try_state::<std::sync::Arc<crate::cast::CastService>>() {
+    if let Some(cast) = cast {
         cast.follow(request);
     }
 }
@@ -1072,16 +1087,14 @@ async fn handle_report(app: &AppHandle, json: &str) {
         return;
     }
     // While a TV plays (Play on TV) its position is the one saved: the player's own reports are
-    // about a paused copy. Its closing still ends a session.
+    // about a paused copy. Closing the player leaves the session to the TV (its next episode
+    // follows there); Stop casting ends it (`CastService::disconnect`).
     let from_cast = raw.get("cast").and_then(Value::as_bool) == Some(true);
     if !from_cast
         && app
             .try_state::<std::sync::Arc<crate::cast::CastService>>()
             .is_some_and(|cast| cast.connected())
     {
-        if raw.get("state").and_then(Value::as_str) == Some("closed") {
-            app.state::<VideoSessions>().on_report(&raw).await;
-        }
         return;
     }
     let Ok(report) = serde_json::from_value::<PlayerReport>(raw.clone()) else {
@@ -1495,6 +1508,10 @@ pub struct CastPlayer(pub AppHandle);
 impl raygun_app_net::cast::player::PlayerLink for CastPlayer {
     fn update(&self, update: &serde_json::Value) -> Result<(), String> {
         update_player(&self.0, update)
+    }
+
+    fn open(&self, request: &serde_json::Value) -> Result<(), String> {
+        open_player(&self.0, request)
     }
 
     fn report(&self, report: String) {

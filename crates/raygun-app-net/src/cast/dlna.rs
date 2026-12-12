@@ -15,6 +15,14 @@ const RENDERING_CONTROL: &str = "urn:schemas-upnp-org:service:RenderingControl:1
 /// What a TV is told it may do with a stream: seek by byte range, stream it.
 const DLNA_FEATURES: &str =
     "DLNA.ORG_OP=01;DLNA.ORG_CI=0;DLNA.ORG_FLAGS=01700000000000000000000000000000";
+/// A playlist or a live stream has no byte ranges to seek by.
+const DLNA_STREAMED: &str =
+    "DLNA.ORG_OP=00;DLNA.ORG_CI=0;DLNA.ORG_FLAGS=01700000000000000000000000000000";
+/// A TV still opening the address refuses Play (`701`) for a moment: asked again this often.
+const PLAY_TRIES: usize = 6;
+const PLAY_RETRY: Duration = Duration::from_millis(700);
+/// Tries at moving a TV that just started to where the video was.
+const SEEK_TRIES: u32 = 4;
 const CALL_TIMEOUT: Duration = Duration::from_secs(6);
 const POLL_EVERY: Duration = Duration::from_secs(1);
 /// A TV that hasn't started the video by then can't play it.
@@ -69,8 +77,15 @@ pub fn didl(media: &CastMedia) -> String {
             )
         })
         .unwrap_or_default();
+    let streamed =
+        media.live || media.content_type.contains("mpegurl") || media.content_type.contains("dash");
+    let features = if streamed {
+        DLNA_STREAMED
+    } else {
+        DLNA_FEATURES
+    };
     item.push_str(&format!(
-        "<res protocolInfo=\"http-get:*:{}:{DLNA_FEATURES}\"{subtitle_attribute}>{}</res>",
+        "<res protocolInfo=\"http-get:*:{}:{features}\"{subtitle_attribute}>{}</res>",
         escape(&media.content_type),
         escape(&media.url)
     ));
@@ -247,7 +262,19 @@ impl Client {
             ],
         )
         .await?;
-        self.play().await
+        // Some TVs refuse Play until they've read the address's first bytes.
+        let mut tries = 0;
+        loop {
+            match self.play().await {
+                Ok(()) => return Ok(()),
+                Err(error) if tries + 1 < PLAY_TRIES => {
+                    tracing::debug!(%error, "the TV isn't ready to play; asking again");
+                    tries += 1;
+                    tokio::time::sleep(PLAY_RETRY).await;
+                }
+                Err(error) => return Err(error),
+            }
+        }
     }
 
     pub async fn play(&self) -> Result<(), String> {
@@ -335,7 +362,9 @@ pub async fn run(
         ..Report::default()
     });
     // A renderer starts at the beginning: it's moved once it plays.
-    let mut pending_seek = (current.start_ms > 1_000.0).then_some(current.start_ms);
+    let mut pending_seek =
+        (current.start_ms > 1_000.0 && !current.live).then_some(current.start_ms);
+    let mut seek_tries = 0u32;
     let mut loaded_at = tokio::time::Instant::now();
     let mut played = false;
     let mut finished = false;
@@ -344,6 +373,8 @@ pub async fn run(
     let mut failures = 0u32;
     let mut ticks = 0u64;
     let mut poll = tokio::time::interval(POLL_EVERY);
+    // A slow TV's answers mustn't pile polls up behind them.
+    poll.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
     loop {
         tokio::select! {
             command = commands.recv() => {
@@ -358,7 +389,8 @@ pub async fn run(
                         finished = false;
                         duration = None;
                         last_position = current.start_ms;
-                        pending_seek = (current.start_ms > 1_000.0).then_some(current.start_ms);
+                        pending_seek = (current.start_ms > 1_000.0 && !current.live).then_some(current.start_ms);
+                        seek_tries = 0;
                         loaded_at = tokio::time::Instant::now();
                         report(Report { state: Some(CastState::Loading), key: Some(current.key.clone()), position_ms: Some(last_position), ..Report::default() });
                         client.load(&current).await
@@ -377,6 +409,7 @@ pub async fn run(
                                 played = false;
                                 finished = false;
                                 pending_seek = (from > 1_000.0).then_some(from);
+                                seek_tries = 0;
                                 loaded_at = tokio::time::Instant::now();
                                 client.load(&current).await
                             } else {
@@ -404,7 +437,17 @@ pub async fn run(
                             }
                             done
                         }
+                        CastControl::Rate { .. } | CastControl::AudioTrack { .. } => {
+                            Err("This TV can't change that from here".to_owned())
+                        }
+                        // The service answers these itself (by loading the video again).
+                        CastControl::Subtitles { .. }
+                        | CastControl::SubtitleDelay { .. }
+                        | CastControl::Next
+                        | CastControl::Previous => Ok(()),
                     },
+                    // Subtitles change by loading the video again with its description.
+                    Some(Command::Tracks(_)) => Ok(()),
                 };
                 if let Err(error) = result {
                     report(Report { error: Some(error), ..Report::default() });
@@ -432,8 +475,12 @@ pub async fn run(
                 let playing = state == "PLAYING";
                 if playing {
                     played = true;
-                    if let Some(target) = pending_seek.take() {
-                        let _ = client.seek(target).await;
+                    if let Some(target) = pending_seek {
+                        // A TV that only just started may refuse to seek yet: asked again.
+                        seek_tries += 1;
+                        if client.seek(target).await.is_ok() || seek_tries >= SEEK_TRIES {
+                            pending_seek = None;
+                        }
                         last_position = target;
                     } else if let Some(position) = position {
                         last_position = position;
@@ -460,6 +507,7 @@ pub async fn run(
                     muted: volume.map(|(_, muted)| muted),
                     error,
                     key: Some(current.key.clone()),
+                    ..Report::default()
                 });
             }
         }
@@ -482,9 +530,13 @@ mod tests {
                 url: "http://192.168.1.5:50000/cast/t/subtitle/0.srt".into(),
                 language: Some("en".into()),
                 label: "English".into(),
+                index: 0,
             }],
             active_track: Some(0),
+            delay_ms: 0.0,
             start_ms: 0.0,
+            live: false,
+            fallback: None,
         }
     }
 
@@ -562,13 +614,23 @@ mod tests {
 
     /// A renderer that plays once asked to, and answers where it is.
     async fn fake_renderer(actions: std::sync::Arc<std::sync::Mutex<Vec<String>>>) -> String {
+        fake_renderer_refusing(actions, false).await
+    }
+
+    /// With `refuse_first_play`, the first Play is refused as a TV still opening the address does.
+    async fn fake_renderer_refusing(
+        actions: std::sync::Arc<std::sync::Mutex<Vec<String>>>,
+        refuse_first_play: bool,
+    ) -> String {
         use axum::extract::State;
         use axum::http::HeaderMap;
+        use axum::response::IntoResponse;
+        type Shared = (std::sync::Arc<std::sync::Mutex<Vec<String>>>, bool);
         async fn control(
-            State(actions): State<std::sync::Arc<std::sync::Mutex<Vec<String>>>>,
+            State((actions, refuse)): State<Shared>,
             headers: HeaderMap,
             body: String,
-        ) -> String {
+        ) -> axum::response::Response {
             let action = headers["SOAPAction"]
                 .to_str()
                 .unwrap()
@@ -579,7 +641,15 @@ mod tests {
                 .to_owned();
             let mut actions = actions.lock().unwrap();
             let played = actions.iter().any(|done| done == "Play");
-            match action.as_str() {
+            if action == "Play" && refuse && !actions.iter().any(|done| done == "Play refused") {
+                actions.push("Play refused".into());
+                return (
+                    axum::http::StatusCode::INTERNAL_SERVER_ERROR,
+                    "<s:Envelope><s:Body><s:Fault><detail><UPnPError><errorCode>701</errorCode></UPnPError></detail></s:Fault></s:Body></s:Envelope>",
+                )
+                    .into_response();
+            }
+            let answer: String = match action.as_str() {
                 "GetTransportInfo" => {
                     let state = if played { "PLAYING" } else { "STOPPED" };
                     format!("<CurrentTransportState>{state}</CurrentTransportState>")
@@ -594,14 +664,15 @@ mod tests {
                     actions.push(format!("{action}{}", target.unwrap_or_default()));
                     String::new()
                 }
-            }
+            };
+            answer.into_response()
         }
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let address = listener.local_addr().unwrap();
         tokio::spawn(async move {
             let router = axum::Router::new()
                 .route("/control", axum::routing::post(control))
-                .with_state(actions);
+                .with_state((actions, refuse_first_play));
             axum::serve(listener, router).await.unwrap();
         });
         format!("http://{address}/control")
@@ -662,6 +733,34 @@ mod tests {
         assert_eq!(playing.key.as_deref(), Some(media().key.as_str()));
         assert!(reports.iter().any(|report| report.volume == Some(0.3)));
         assert!(reports.iter().any(|report| report.volume == Some(0.5)));
+    }
+
+    #[tokio::test]
+    async fn play_is_asked_again_while_the_tv_opens_the_address() {
+        let actions = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        let url = fake_renderer_refusing(actions.clone(), true).await;
+        let client = Client::new(
+            raygun_net::http_client().unwrap(),
+            Renderer {
+                av_transport: url,
+                rendering_control: None,
+            },
+        );
+        client.load(&media()).await.unwrap();
+        assert_eq!(
+            *actions.lock().unwrap(),
+            ["Stop", "SetAVTransportURI", "Play refused", "Play"]
+        );
+    }
+
+    #[test]
+    fn streams_without_ranges_say_so() {
+        let hls = CastMedia {
+            content_type: "application/x-mpegurl".into(),
+            ..media()
+        };
+        assert!(didl(&hls).contains("application/x-mpegurl:DLNA.ORG_OP=00;"));
+        assert!(didl(&media()).contains("video/mp4:DLNA.ORG_OP=01;"));
     }
 
     #[test]

@@ -44,6 +44,16 @@ const status = (change: Partial<CastStatus> = {}): CastStatus => ({
   muted: false,
   atMs: Date.now(),
   error: null,
+  poster: null,
+  subtitleTracks: [],
+  subtitleTrack: null,
+  subtitleDelayMs: 0,
+  audioTracks: [],
+  audioTrack: null,
+  rate: 1,
+  canRate: true,
+  hasNext: false,
+  hasPrevious: false,
   ...change,
 });
 
@@ -138,8 +148,6 @@ describe('Play on TV', () => {
 
     await user.click(within(remote).getByRole('button', { name: 'Pause' }));
     expect(commands.castControl).toHaveBeenCalledWith({ type: 'pause' });
-    await user.click(within(remote).getByRole('button', { name: 'Stop' }));
-    expect(commands.castControl).toHaveBeenCalledWith({ type: 'stop' });
     await user.click(within(remote).getByRole('button', { name: 'Mute the TV' }));
     expect(commands.castControl).toHaveBeenCalledWith({ type: 'mute', muted: true });
 
@@ -148,7 +156,7 @@ describe('Play on TV', () => {
     await user.click(within(remote).getByRole('button', { name: 'Play' }));
     expect(commands.castControl).toHaveBeenCalledWith({ type: 'play' });
 
-    await user.click(within(remote).getByRole('button', { name: 'Disconnect' }));
+    await user.click(within(remote).getByRole('button', { name: 'Play here' }));
     expect(commands.castDisconnect).toHaveBeenCalledWith(true);
     act(() => emitEvent('castStatusEvent', null));
     expect(await screen.findByTestId('desktop-video')).toBeInTheDocument();
@@ -167,21 +175,61 @@ describe('Play on TV', () => {
     expect(within(remote).getByRole('alert')).toHaveTextContent("The TV couldn't play this video");
   });
 
-  it('moves on to the next episode when one finishes on the TV', async () => {
+  it('offers episodes, subtitles and speed the TV can change, and stops casting', async () => {
+    const user = userEvent.setup();
     await openPlayer({ session: true });
     act(() =>
-      emitEvent('videoPlayerEvent', {
-        kind: 'update',
-        json: JSON.stringify({ type: 'episodes', items: [], hasNext: true, hasPrevious: false }),
-      }),
+      emitEvent(
+        'castStatusEvent',
+        status({
+          hasNext: true,
+          subtitleTracks: ['English', 'Français'],
+          subtitleTrack: 0,
+          subtitleDelayMs: 500,
+        }),
+      ),
     );
-    act(() => emitEvent('castStatusEvent', status({ state: 'finished', positionMs: 600_000 })));
-    await vi.waitFor(() =>
-      expect(
-        commands.videoPlayerReport.mock.calls.map(
-          ([json]) => JSON.parse(json as string) as unknown,
-        ),
-      ).toContainEqual(expect.objectContaining({ state: 'request', action: 'next', id: MOVIE.id })),
-    );
+    const remote = await screen.findByRole('dialog', { name: 'Video player' });
+    expect(within(remote).queryByRole('button', { name: 'Previous episode' })).toBeNull();
+    await user.click(within(remote).getByRole('button', { name: 'Next episode' }));
+    expect(commands.castControl).toHaveBeenCalledWith({ type: 'next' });
+
+    await user.click(within(remote).getByRole('button', { name: 'Subtitles · English' }));
+    await user.click(screen.getByRole('menuitemradio', { name: 'Français' }));
+    expect(commands.castControl).toHaveBeenCalledWith({ type: 'subtitles', track: 1 });
+    await user.click(screen.getByRole('menuitemradio', { name: 'Off' }));
+    expect(commands.castControl).toHaveBeenCalledWith({ type: 'subtitles', track: null });
+    expect(screen.getByRole('textbox', { name: 'Subtitle delay in seconds' })).toHaveValue('0.50');
+
+    await user.click(within(remote).getByRole('button', { name: 'Speed · 1×' }));
+    await user.click(screen.getByRole('menuitemradio', { name: '1.5×' }));
+    expect(commands.castControl).toHaveBeenCalledWith({ type: 'rate', rate: 1.5 });
+    // Only what the TV offers shows.
+    expect(within(remote).queryByRole('button', { name: 'Audio' })).toBeNull();
+
+    await user.click(within(remote).getByRole('button', { name: 'Stop casting' }));
+    expect(commands.castDisconnect).toHaveBeenCalledWith(false);
+  });
+
+  it('keeps a casting bar in the app once the player is closed', async () => {
+    const user = userEvent.setup();
+    await openPlayer();
+    act(() => emitEvent('castStatusEvent', status()));
+    const remote = await screen.findByRole('dialog', { name: 'Video player' });
+    await user.click(within(remote).getByRole('button', { name: 'Close the player' }));
+    act(() => emitEvent('videoPlayerEvent', { kind: 'update', json: '{"type":"close"}' }));
+
+    const bar = await screen.findByRole('region', { name: 'Play on TV' });
+    expect(within(bar).getByText('The Movie')).toBeInTheDocument();
+    expect(within(bar).getByText('Playing on Living Room')).toBeInTheDocument();
+    await user.click(within(bar).getByRole('button', { name: 'Pause' }));
+    expect(commands.castControl).toHaveBeenCalledWith({ type: 'pause' });
+    await user.click(within(bar).getByRole('button', { name: "Open the TV's remote" }));
+    expect(commands.castOpenPlayer).toHaveBeenCalled();
+    await user.click(within(bar).getByRole('button', { name: 'Stop casting' }));
+    expect(commands.castDisconnect).toHaveBeenCalledWith(false);
+
+    act(() => emitEvent('castStatusEvent', null));
+    expect(screen.queryByRole('region', { name: 'Play on TV' })).toBeNull();
   });
 });

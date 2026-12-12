@@ -532,13 +532,17 @@ impl<R: Runtime> NativeAudio<R> {
             .map_err(|error| error.to_string())
     }
 
-    /// Keeps the app running in the foreground while a TV plays from it (Play on TV), with a quiet
-    /// notification saying so; `on: false` stops it.
+    /// Keeps the app running in the foreground while a TV plays from it (Play on TV), its
+    /// notification and media session the TV's remote (`notice`: the cast's title, state,
+    /// position, poster, episodes and words); `None` stops it.
     #[cfg(target_os = "android")]
-    pub fn cast_keep_alive(&self, on: bool, title: &str, text: &str) -> Result<(), String> {
+    pub fn cast_keep_alive(&self, notice: Option<&serde_json::Value>) -> Result<(), String> {
         self.run::<serde_json::Value>(
             "setCastKeepAlive",
-            serde_json::json!({ "on": on, "title": title, "text": text }),
+            serde_json::json!({
+                "on": notice.is_some(),
+                "notice": notice.map(ToString::to_string).unwrap_or_default(),
+            }),
         )
         .map(|_| ())
         .map_err(|error| error.to_string())

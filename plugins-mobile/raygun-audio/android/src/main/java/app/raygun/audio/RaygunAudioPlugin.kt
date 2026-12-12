@@ -85,8 +85,8 @@ class OfflineGateArgs {
 @InvokeArg
 class CastKeepAliveArgs {
     var on: Boolean = false
-    var title: String = ""
-    var text: String = ""
+    /** The cast's status with its words, as JSON (`CastKeepAliveService`). */
+    var notice: String = ""
 }
 
 @InvokeArg
@@ -1130,7 +1130,7 @@ class RaygunAudioPlugin(firstActivity: Activity) : Plugin(firstActivity) {
     fun setCastKeepAlive(invoke: Invoke) {
         val args = invoke.parseArgs(CastKeepAliveArgs::class.java)
         val context = activity.applicationContext
-        if (args.on) CastKeepAliveService.start(context, args.title, args.text) else CastKeepAliveService.stop(context)
+        if (args.on) CastKeepAliveService.update(context, args.notice) else CastKeepAliveService.stop(context)
         invoke.resolve()
     }
 

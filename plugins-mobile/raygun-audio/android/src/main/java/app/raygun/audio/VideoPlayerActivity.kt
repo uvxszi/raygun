@@ -2183,11 +2183,6 @@ class VideoPlayerActivity : AppCompatActivity() {
         player.stop()
     }
 
-    /** Played to the end on the TV: the next episode follows there, as at the end here. */
-    internal fun castFinished() {
-        if (session && hasNext && autoplay && !nextCancelled) requestNext()
-    }
-
     /** The subtitle file on, by its index in the video's `subtitles`, for the TV. */
     internal fun chosenSubtitleIndex(): Int? {
         if (tracks.textOff()) return null

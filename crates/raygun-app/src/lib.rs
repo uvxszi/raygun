@@ -611,6 +611,7 @@ pub fn specta_builder() -> tauri_specta::Builder<tauri::Wry> {
             cast::commands::cast_control,
             cast::commands::cast_disconnect,
             cast::commands::cast_status,
+            cast::commands::cast_open_player,
             commands::video_find_subtitles,
             commands::youtube_embed_url,
             commands::playback_skip_segments,

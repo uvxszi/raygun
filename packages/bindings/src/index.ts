@@ -2014,7 +2014,26 @@ export const commands = {
 	/**  When `position_ms` was read (Unix ms): while playing, the position moves on from there. */
 	atMs: number | null,
 	error: string | null,
+	/**  A web address of the video's poster or backdrop, for the casting screen. */
+	poster?: string | null,
+	/**  The video's subtitle files by name, in the player's order. */
+	subtitleTracks?: string[],
+	/**  The one shown on the TV, by its index in `subtitle_tracks`. */
+	subtitleTrack?: number | null,
+	/**  Subtitles shown this much later (negative: earlier). */
+	subtitleDelayMs?: number | null,
+	/**  Sound tracks the TV's player offers (Google Cast with several in the stream). */
+	audioTracks?: CastAudioTrack[],
+	audioTrack?: number | null,
+	/**  The playing speed; only Google Cast devices change it (`can_rate`). */
+	rate?: number | null,
+	canRate?: boolean,
+	/**  The session's episodes: whether there's one after or before this one. */
+	hasNext?: boolean,
+	hasPrevious?: boolean,
 } | null>("cast_status"),
+	/**  Opens the video player again on what the TV plays (the app's casting bar). */
+	castOpenPlayer: () => typedError<null, string>(__TAURI_INVOKE("cast_open_player")),
 	/**
 	 *  Looks for subtitles for what plays under `key` (`stremio:<type>:<id>`) in every added addon
 	 *  (M46.33); offers OpenSubtitles when no addon serves subtitles.
@@ -2973,10 +2992,23 @@ export type Captions = {
  */
 export type CaptionsEvent = string;
 
+/**  A sound track a TV's player offers. */
+export type CastAudioTrack = {
+	/**  The receiver's own id for it. */
+	id: number,
+	label: string,
+};
+
 /**  A button of the device's remote control (Play on TV). */
 export type CastControl = { type: "play" } | { type: "pause" } | { type: "seek"; positionMs: number | null } | 
 /**  0–1. */
-{ type: "volume"; level: number | null } | { type: "mute"; muted: boolean } | { type: "stop" };
+{ type: "volume"; level: number | null } | { type: "mute"; muted: boolean } | { type: "stop" } | 
+/**  The subtitle file shown, by its index in the status's `subtitle_tracks`; `None` for none. */
+{ type: "subtitles"; track: number | null } | { type: "subtitleDelay"; delayMs: number | null } | 
+/**  One of the status's `audio_tracks`, by id. */
+{ type: "audioTrack"; id: number } | { type: "rate"; rate: number | null } | 
+/**  The session's next or previous episode, played on the TV. */
+{ type: "next" } | { type: "previous" };
 
 /**  A TV or other device a video can play on. */
 export type CastDevice = {
@@ -3038,6 +3070,23 @@ export type CastStatus = {
 	/**  When `position_ms` was read (Unix ms): while playing, the position moves on from there. */
 	atMs: number | null,
 	error: string | null,
+	/**  A web address of the video's poster or backdrop, for the casting screen. */
+	poster?: string | null,
+	/**  The video's subtitle files by name, in the player's order. */
+	subtitleTracks?: string[],
+	/**  The one shown on the TV, by its index in `subtitle_tracks`. */
+	subtitleTrack?: number | null,
+	/**  Subtitles shown this much later (negative: earlier). */
+	subtitleDelayMs?: number | null,
+	/**  Sound tracks the TV's player offers (Google Cast with several in the stream). */
+	audioTracks?: CastAudioTrack[],
+	audioTrack?: number | null,
+	/**  The playing speed; only Google Cast devices change it (`can_rate`). */
+	rate?: number | null,
+	canRate?: boolean,
+	/**  The session's episodes: whether there's one after or before this one. */
+	hasNext?: boolean,
+	hasPrevious?: boolean,
 };
 
 /**  What plays on a TV changed (Play on TV); `None` once nothing does. */

@@ -527,6 +527,7 @@ export const bindingsMock = {
     castControl: vi.fn(),
     castDisconnect: vi.fn(),
     castStatus: vi.fn(),
+    castOpenPlayer: vi.fn(),
     ttsReport: vi.fn(),
     ttsSetAvailable: vi.fn(),
     safeStartStatus: vi.fn(),
@@ -1149,6 +1150,7 @@ export const seedBindings = () => {
   commands.castControl.mockResolvedValue({ status: 'ok', data: null });
   commands.castDisconnect.mockResolvedValue({ status: 'ok', data: null });
   commands.castStatus.mockResolvedValue(null);
+  commands.castOpenPlayer.mockResolvedValue({ status: 'ok', data: null });
   commands.ttsReport.mockResolvedValue(null);
   commands.ttsSetAvailable.mockResolvedValue(null);
   commands.safeStartStatus.mockResolvedValue(NORMAL_START);

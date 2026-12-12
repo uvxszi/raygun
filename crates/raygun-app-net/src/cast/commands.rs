@@ -68,3 +68,10 @@ pub async fn cast_disconnect(cast: Casting<'_>, resume: bool) -> Result<(), Stri
 pub fn cast_status(cast: Casting<'_>) -> Option<raygun_model::CastStatus> {
     cast.inner().status()
 }
+
+/// Opens the video player again on what the TV plays (the app's casting bar).
+#[tauri::command]
+#[specta::specta]
+pub fn cast_open_player(cast: Casting<'_>) -> Result<(), String> {
+    cast.inner().reopen()
+}

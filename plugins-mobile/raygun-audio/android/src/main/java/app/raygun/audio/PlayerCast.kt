@@ -5,6 +5,7 @@ import android.content.pm.PackageManager
 import android.content.res.ColorStateList
 import android.graphics.Color
 import android.graphics.Typeface
+import android.graphics.drawable.GradientDrawable
 import android.os.Build
 import android.text.InputType
 import android.util.TypedValue
@@ -14,13 +15,16 @@ import android.view.View
 import android.view.inputmethod.EditorInfo
 import android.widget.EditText
 import android.widget.FrameLayout
+import android.widget.HorizontalScrollView
 import android.widget.ImageButton
+import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.SeekBar
 import android.widget.TextView
 import androidx.core.content.ContextCompat
 import org.json.JSONArray
 import org.json.JSONObject
+import kotlin.concurrent.thread
 
 /** The volume bar's steps: 5 % each. */
 private const val VOLUME_STEPS = 20
@@ -49,10 +53,16 @@ internal class PlayerCast(private val host: VideoPlayerActivity) {
         typeface = Typeface.DEFAULT_BOLD
         maxLines = 2
     }
-    private val device = TextView(host).apply {
+    private val headline = TextView(host).apply {
         setTextColor(Color.WHITE)
-        setTextSize(TypedValue.COMPLEX_UNIT_SP, 20f)
+        setTextSize(TypedValue.COMPLEX_UNIT_SP, 22f)
         typeface = Typeface.DEFAULT_BOLD
+        gravity = Gravity.CENTER
+        maxLines = 3
+    }
+    private val device = TextView(host).apply {
+        setTextColor(0xE6FFFFFF.toInt())
+        setTextSize(TypedValue.COMPLEX_UNIT_SP, 15f)
         gravity = Gravity.CENTER
     }
     private val state = TextView(host).apply {
@@ -66,17 +76,29 @@ internal class PlayerCast(private val host: VideoPlayerActivity) {
         gravity = Gravity.CENTER
         visibility = View.GONE
     }
-    private val time = TextView(host).apply {
+    private val position = TextView(host).apply {
         setTextColor(Color.WHITE)
         setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f)
     }
+    private val duration = TextView(host).apply {
+        setTextColor(0xB3FFFFFF.toInt())
+        setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f)
+        gravity = Gravity.END
+    }
+
+    /** The poster as the screen's backdrop, under a shade that keeps the controls readable. */
+    private val backdrop = ImageView(host).apply {
+        scaleType = ImageView.ScaleType.CENTER_CROP
+        alpha = 0f
+    }
+    private var backdropUrl: String? = null
     private val seekBar = SeekBar(host).apply {
         max = 1000
         progressTintList = ColorStateList.valueOf(playerAccent)
         thumbTintList = ColorStateList.valueOf(playerAccent)
         setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
             override fun onProgressChanged(bar: SeekBar, progress: Int, fromUser: Boolean) {
-                if (fromUser) time.text = timeText(progress * durationMs() / 1000)
+                if (fromUser) position.text = formatTime(progress * durationMs() / 1000)
             }
 
             override fun onStartTrackingTouch(bar: SeekBar) {
@@ -90,7 +112,27 @@ internal class PlayerCast(private val host: VideoPlayerActivity) {
             }
         })
     }
-    private val playButton: ImageButton = host.iconButton(R.drawable.raygun_ic_play, label("play", "Play"), 56) { toggle() }
+    private val timeRow = LinearLayout(host).apply {
+        orientation = LinearLayout.HORIZONTAL
+        setPadding(host.dp(16), 0, host.dp(16), 0)
+        addView(position, LinearLayout.LayoutParams(0, -2, 1f))
+        addView(duration, LinearLayout.LayoutParams(0, -2, 1f))
+    }
+    private val playButton: ImageButton = host.iconButton(R.drawable.raygun_ic_play, label("play", "Play"), 64) { toggle() }
+    private val previousButton: ImageButton = host.iconButton(R.drawable.raygun_ic_previous, label("castPrevious", "Previous episode"), 48) {
+        control(JSONObject().put("type", "previous"))
+    }
+    private val nextButton: ImageButton = host.iconButton(R.drawable.raygun_ic_next, label("castNext", "Next episode"), 48) {
+        control(JSONObject().put("type", "next"))
+    }
+    private val rewindButton: ImageButton =
+        host.iconButton(R.drawable.raygun_ic_rewind, label("seekBack", "Back {n} s", (host.seekStepMs / 1000).toString()), 52) {
+            seekTo(positionMs() - host.seekStepMs)
+        }
+    private val forwardButton: ImageButton =
+        host.iconButton(R.drawable.raygun_ic_forward, label("seekForward", "Forward {n} s", (host.seekStepMs / 1000).toString()), 52) {
+            seekTo(positionMs() + host.seekStepMs)
+        }
     private val muteButton: ImageButton = host.iconButton(R.drawable.raygun_ic_volume, label("castMute", "Mute the TV")) {
         val muted = status?.optBoolean("muted") == true
         control(JSONObject().put("type", "mute").put("muted", !muted))
@@ -116,9 +158,23 @@ internal class PlayerCast(private val host: VideoPlayerActivity) {
     private val volumeRow = LinearLayout(host).apply {
         orientation = LinearLayout.HORIZONTAL
         gravity = Gravity.CENTER_VERTICAL
+        setPadding(host.dp(8), 0, host.dp(16), 0)
         addView(muteButton)
         addView(volumeBar, LinearLayout.LayoutParams(0, -2, 1f))
         visibility = View.GONE
+    }
+
+    /** Subtitles, Audio and Speed: only what the TV can change. */
+    private val subtitlesChip = host.pill(label("castSubtitles", "Subtitles")) { showSubtitles() }
+    private val audioChip = host.pill(label("castAudio", "Audio")) { showAudio() }
+    private val speedChip = host.pill(label("castSpeed", "Speed")) { showSpeed() }
+    private val chipRow = LinearLayout(host).apply {
+        orientation = LinearLayout.HORIZONTAL
+        gravity = Gravity.CENTER
+        setPadding(0, host.dp(4), host.dp(8), host.dp(4))
+        addView(subtitlesChip)
+        addView(audioChip)
+        addView(speedChip)
     }
 
     /** The remote, over the whole player while a TV plays. */
@@ -126,6 +182,13 @@ internal class PlayerCast(private val host: VideoPlayerActivity) {
         setBackgroundColor(Color.BLACK)
         isClickable = true
         visibility = View.GONE
+        addView(backdrop, FrameLayout.LayoutParams(-1, -1))
+        addView(View(host).apply {
+            background = GradientDrawable(
+                GradientDrawable.Orientation.TOP_BOTTOM,
+                intArrayOf(0x99000000.toInt(), 0x66000000, 0xE6000000.toInt()),
+            )
+        }, FrameLayout.LayoutParams(-1, -1))
         addView(LinearLayout(host).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
@@ -136,35 +199,42 @@ internal class PlayerCast(private val host: VideoPlayerActivity) {
         addView(LinearLayout(host).apply {
             orientation = LinearLayout.VERTICAL
             gravity = Gravity.CENTER_HORIZONTAL
-            setPadding(host.dp(24), 0, host.dp(24), 0)
-            addView(device)
-            addView(state, LinearLayout.LayoutParams(-2, -2).apply { topMargin = host.dp(6) })
+            setPadding(host.dp(24), 0, host.dp(24), host.dp(120))
+            addView(headline)
+            addView(device, LinearLayout.LayoutParams(-2, -2).apply { topMargin = host.dp(10) })
+            addView(state, LinearLayout.LayoutParams(-2, -2).apply { topMargin = host.dp(4) })
             addView(note, LinearLayout.LayoutParams(-2, -2).apply { topMargin = host.dp(6) })
         }, FrameLayout.LayoutParams(-1, -2, Gravity.CENTER))
         addView(LinearLayout(host).apply {
             orientation = LinearLayout.VERTICAL
-            setPadding(host.dp(16), 0, host.dp(16), host.dp(16))
+            setPadding(host.dp(8), 0, host.dp(8), host.dp(16))
             addView(seekBar, LinearLayout.LayoutParams(-1, -2))
-            addView(time, LinearLayout.LayoutParams(-2, -2).apply { marginStart = host.dp(16) })
+            addView(timeRow, LinearLayout.LayoutParams(-1, -2))
             addView(LinearLayout(host).apply {
                 orientation = LinearLayout.HORIZONTAL
                 gravity = Gravity.CENTER
-                addView(host.iconButton(R.drawable.raygun_ic_rewind, label("seekBack", "Back {n} s", (host.seekStepMs / 1000).toString()), 52) {
-                    seekTo(positionMs() - host.seekStepMs)
-                })
+                addView(previousButton)
+                addView(rewindButton)
                 addView(playButton)
-                addView(host.iconButton(R.drawable.raygun_ic_forward, label("seekForward", "Forward {n} s", (host.seekStepMs / 1000).toString()), 52) {
-                    seekTo(positionMs() + host.seekStepMs)
-                })
+                addView(forwardButton)
+                addView(nextButton)
             }, LinearLayout.LayoutParams(-1, -2))
             addView(volumeRow, LinearLayout.LayoutParams(-1, -2))
+            addView(HorizontalScrollView(host).apply {
+                isHorizontalScrollBarEnabled = false
+                isFillViewport = true
+                addView(chipRow)
+            }, LinearLayout.LayoutParams(-1, -2))
             addView(LinearLayout(host).apply {
                 orientation = LinearLayout.HORIZONTAL
                 gravity = Gravity.CENTER
-                setPadding(0, host.dp(8), 0, 0)
-                addView(host.pill(label("castStop", "Stop")) { control(JSONObject().put("type", "stop")) })
-                addView(host.pill(label("castDisconnect", "Disconnect"), filled = true) {
+                setPadding(0, host.dp(8), host.dp(8), 0)
+                // Goes on here, from the TV's place.
+                addView(host.pill(label("castPlayHere", "Play here")) {
                     host.request("castDisconnect", JSONObject().put("resume", true))
+                })
+                addView(host.pill(label("castStopCasting", "Stop casting"), filled = true) {
+                    host.request("castDisconnect", JSONObject().put("resume", false))
                 })
             }, LinearLayout.LayoutParams(-1, -2))
         }, FrameLayout.LayoutParams(-1, -2, Gravity.BOTTOM))
@@ -311,14 +381,14 @@ internal class PlayerCast(private val host: VideoPlayerActivity) {
         }
         root.visibility = View.VISIBLE
         render()
-        if (next.optString("state") == "finished") host.castFinished()
     }
 
     private fun render() {
         val status = status ?: return
         val name = status.optJSONObject("device")?.optString("name").orEmpty()
-        val heading = status.text("subtitle")?.let { "${status.optString("title")}\n$it" } ?: status.optString("title")
-        title.show(heading)
+        val subtitle = status.text("subtitle")
+        title.show(subtitle ?: "")
+        headline.show(status.optString("title"))
         device.show(label("castPlayingOn", "Playing on {n}", name))
         val current = status.optString("state")
         state.show(
@@ -339,6 +409,14 @@ internal class PlayerCast(private val host: VideoPlayerActivity) {
         val playing = current == "playing" || current == "buffering"
         playButton.setImageResource(if (playing) R.drawable.raygun_ic_pause else R.drawable.raygun_ic_play)
         playButton.contentDescription = if (playing) label("pause", "Pause") else label("play", "Play")
+        previousButton.visibility = if (status.optBoolean("hasPrevious")) View.VISIBLE else View.GONE
+        nextButton.visibility = if (status.optBoolean("hasNext")) View.VISIBLE else View.GONE
+        val seekable = durationMs() > 0
+        seekBar.isEnabled = seekable
+        rewindButton.isEnabled = seekable
+        forwardButton.isEnabled = seekable
+        rewindButton.alpha = if (seekable) 1f else 0.4f
+        forwardButton.alpha = if (seekable) 1f else 0.4f
         val hasVolume = !status.isNull("volume") && status.has("volume")
         volumeRow.visibility = if (hasVolume) View.VISIBLE else View.GONE
         if (hasVolume && !volumeDragging) {
@@ -347,19 +425,102 @@ internal class PlayerCast(private val host: VideoPlayerActivity) {
         val muted = status.optBoolean("muted")
         muteButton.alpha = if (muted) 0.45f else 1f
         muteButton.contentDescription = if (muted) label("castUnmute", "Unmute the TV") else label("castMute", "Mute the TV")
+        val subtitleTracks = status.optJSONArray("subtitleTracks")?.length() ?: 0
+        subtitlesChip.visibility = if (subtitleTracks > 0) View.VISIBLE else View.GONE
+        subtitlesChip.text = subtitleTrack()?.let { status.optJSONArray("subtitleTracks")?.optString(it) }
+            ?.let { "${label("castSubtitles", "Subtitles")} · $it" } ?: label("castSubtitles", "Subtitles")
+        audioChip.visibility = if ((status.optJSONArray("audioTracks")?.length() ?: 0) > 1) View.VISIBLE else View.GONE
+        speedChip.visibility = if (status.optBoolean("canRate")) View.VISIBLE else View.GONE
+        speedChip.text = "${label("castSpeed", "Speed")} · ${formatSpeed(rate().toFloat())}"
+        chipRow.visibility = if (listOf(subtitlesChip, audioChip, speedChip).any { it.visibility == View.VISIBLE }) View.VISIBLE else View.GONE
+        showBackdrop(status.text("poster"))
         tick()
+    }
+
+    /** The poster behind the remote, fetched once per address. */
+    private fun showBackdrop(url: String?) {
+        if (url == backdropUrl) return
+        backdropUrl = url
+        backdrop.animate().cancel()
+        backdrop.alpha = 0f
+        backdrop.setImageDrawable(null)
+        if (url == null) return
+        thread(name = "cast-backdrop") {
+            val picture = fetchPicture(url, 1280) ?: return@thread
+            backdrop.post {
+                if (backdropUrl != url) return@post
+                backdrop.setImageBitmap(picture)
+                backdrop.animate().alpha(0.55f).setDuration(400).start()
+            }
+        }
+    }
+
+    private fun subtitleTrack(): Int? = status?.let { if (it.isNull("subtitleTrack") || !it.has("subtitleTrack")) null else it.optInt("subtitleTrack") }
+
+    private fun rate(): Double = status?.optDouble("rate", 1.0)?.takeIf { it > 0 } ?: 1.0
+
+    // ---- Subtitles, audio, speed ----
+
+    private fun showSubtitles() {
+        val status = status ?: return
+        val tracks = status.optJSONArray("subtitleTracks") ?: JSONArray()
+        val chosen = subtitleTrack()
+        val sheet = PlayerSheet(host, label("castSubtitles", "Subtitles"))
+        sheet.row(label("castSubtitlesOff", "Off"), selected = chosen == null) {
+            sheet.dismiss()
+            control(JSONObject().put("type", "subtitles").put("track", JSONObject.NULL))
+        }
+        for (index in 0 until tracks.length()) {
+            sheet.row(tracks.optString(index), selected = chosen == index) {
+                sheet.dismiss()
+                control(JSONObject().put("type", "subtitles").put("track", index))
+            }
+        }
+        if (chosen != null) {
+            sheet.header(label("castSubtitleDelay", "Delay"))
+            sheet.delayField(host, status.optDouble("subtitleDelayMs", 0.0).toLong()) { delay ->
+                control(JSONObject().put("type", "subtitleDelay").put("delayMs", delay))
+            }
+        }
+        sheet.show()
+    }
+
+    private fun showAudio() {
+        val status = status ?: return
+        val tracks = status.optJSONArray("audioTracks") ?: return
+        val chosen = if (status.isNull("audioTrack") || !status.has("audioTrack")) null else status.optInt("audioTrack")
+        val sheet = PlayerSheet(host, label("castAudio", "Audio"))
+        for (index in 0 until tracks.length()) {
+            val track = tracks.optJSONObject(index) ?: continue
+            val id = track.optInt("id")
+            sheet.row(track.optString("label"), selected = chosen == id) {
+                sheet.dismiss()
+                control(JSONObject().put("type", "audioTrack").put("id", id))
+            }
+        }
+        sheet.show()
+    }
+
+    private fun showSpeed() {
+        val speeds = listOf(0.5, 0.75, 1.0, 1.25, 1.5, 1.75, 2.0)
+        val sheet = PlayerSheet(host, label("castSpeed", "Speed"))
+        val current = speeds.indexOfFirst { kotlin.math.abs(it - rate()) < 0.01 }
+        sheet.chips(speeds.map { formatSpeed(it.toFloat()) }, current) { index ->
+            sheet.dismiss()
+            control(JSONObject().put("type", "rate").put("rate", speeds[index]))
+        }
+        sheet.show()
     }
 
     /** The moving position, each tick of the player. */
     fun tick() {
         if (!active || seeking) return
-        val position = positionMs()
-        val duration = durationMs()
-        time.show(timeText(position))
-        seekBar.progress = if (duration > 0) (position * 1000 / duration).toInt() else 0
+        val at = positionMs()
+        val total = durationMs()
+        position.show(formatTime(at))
+        duration.show(if (total > 0) formatTime(total) else "")
+        seekBar.progress = if (total > 0) (at * 1000 / total).toInt() else 0
     }
-
-    private fun timeText(position: Long): String = "${formatTime(position)} / ${formatTime(durationMs())}"
 
     private fun durationMs(): Long = status?.let { if (it.isNull("durationMs")) 0L else it.optDouble("durationMs", 0.0).toLong() } ?: 0L
 
