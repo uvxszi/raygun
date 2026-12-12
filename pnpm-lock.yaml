@@ -468,6 +468,12 @@ importers:
         specifier: workspace:*
         version: link:../../packages/sdk
 
+  extensions/open-beelden:
+    devDependencies:
+      '@raygun/sdk':
+        specifier: workspace:*
+        version: link:../../packages/sdk
+
   extensions/open-webcomics:
     devDependencies:
       '@raygun/sdk':

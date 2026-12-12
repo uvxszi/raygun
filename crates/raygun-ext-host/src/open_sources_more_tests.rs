@@ -22,7 +22,7 @@ use crate::novel::{Part, PassageBlock};
 use crate::{ExtensionHost, ExtensionSource, HostConfig};
 
 /// The requests a fixture server saw, as their paths and queries.
-type Asked = Arc<Mutex<Vec<String>>>;
+pub(crate) type Asked = Arc<Mutex<Vec<String>>>;
 
 /// A first-party extension with every address in `bases` pointed at `address` and its network
 /// access limited to it, loaded into a new host.
@@ -55,19 +55,21 @@ async fn local_host(name: &str, bases: &[&str], address: SocketAddr) -> Extensio
     host
 }
 
-fn filters(pairs: &[(&str, &str)]) -> BTreeMap<String, FilterValue> {
+pub(crate) fn filters(pairs: &[(&str, &str)]) -> BTreeMap<String, FilterValue> {
     pairs
         .iter()
         .map(|(key, value)| ((*key).to_owned(), FilterValue::Select((*value).to_owned())))
         .collect()
 }
 
-fn html(body: String) -> Response {
+pub(crate) fn html(body: String) -> Response {
     ([(header::CONTENT_TYPE, "text/html; charset=utf-8")], body).into_response()
 }
 
 /// A router that answers `answer(path and query)` and records every request.
-fn recording(answer: impl Fn(&str) -> Response + Clone + Send + Sync + 'static) -> (Router, Asked) {
+pub(crate) fn recording(
+    answer: impl Fn(&str) -> Response + Clone + Send + Sync + 'static,
+) -> (Router, Asked) {
     let asked: Asked = Arc::default();
     let requests = asked.clone();
     let app = Router::new().fallback(move |uri: Uri| {
@@ -86,7 +88,7 @@ fn recording(answer: impl Fn(&str) -> Response + Clone + Send + Sync + 'static) 
 }
 
 /// The decoded query of the last request whose path starts with `path`.
-fn last_query(asked: &Asked, path: &str) -> String {
+pub(crate) fn last_query(asked: &Asked, path: &str) -> String {
     let requests = asked.lock().unwrap();
     let address = requests
         .iter()

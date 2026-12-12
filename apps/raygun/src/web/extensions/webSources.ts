@@ -45,6 +45,7 @@ export const APP_ONLY_SOURCES = new Set([
   'dev.raygun.incompetech',
   'dev.raygun.loyalbooks',
   'dev.raygun.nasa-svs',
+  'dev.raygun.open-beelden', // its video files are sent without CORS
   'dev.raygun.open-webcomics',
   'dev.raygun.openstax',
   'dev.raygun.peppercarrot',
