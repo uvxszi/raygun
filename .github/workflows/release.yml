@@ -8,8 +8,9 @@ name: Release
 # Without a tag it builds the branch it runs on and keeps the files as the run's artifacts; nothing
 # is released. `only` picks jobs by name (e.g. `linux,macos`).
 #
-# The release waits for Windows x64 and Android (the platforms every earlier release had); the other
-# platforms add their files when they built and never hold a release back.
+# The release is published as soon as Windows x64 and Android are built (the platforms every earlier
+# release had); the other platforms' files are added by a last job once they're built, so the slower
+# ones never hold a release back.
 #
 # File names are what the in-app updater looks for (`updates.rs` `pick_asset`). Copies of 1.9.4 and
 # earlier take the first `-setup.exe` and the first `.msi` in GitHub's name order, so no other
@@ -782,8 +783,7 @@ jobs:
 
   release:
     name: Release
-    needs:
-      [meta, windows, windows-more, linux, linux-riscv64, macos, flatpak, arch, freebsd, android]
+    needs: [meta, windows, android]
     if: ${{ !cancelled() && needs.meta.outputs.release == 'true' && needs.windows.result == 'success' && needs.android.result == 'success' }}
     runs-on: ubuntu-24.04
     env:
@@ -814,3 +814,30 @@ jobs:
             gh release create "$TAG" files/* --draft --title "Raygun ${VERSION}" --notes-file "$notes" --verify-tag
           fi
           gh release edit "$TAG" --draft=false --latest
+
+  more-files:
+    name: Add the other platforms' files
+    needs:
+      [meta, windows, windows-more, linux, linux-riscv64, macos, flatpak, arch, freebsd, android, release]
+    if: ${{ !cancelled() && needs.release.result == 'success' }}
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/download-artifact@v7
+        with:
+          path: files
+          merge-multiple: true
+
+      - name: Upload the files the release doesn't have yet
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          find files -name '*.png' -delete
+          # Files already there stay as they are: replacing one would leave a moment without it.
+          have=$(gh release view "$TAG" --json assets -q '.assets[].name')
+          for file in files/*; do
+            if ! grep -qxF "$(basename "$file")" <<<"$have"; then
+              gh release upload "$TAG" "$file"
+            fi
+          done
+          gh release view "$TAG" --json assets -q '.assets[].name'

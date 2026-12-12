@@ -1,4 +1,8 @@
-/src/main/**/generated
+# tauri and wry write the Kotlin under src/main/java/app/raygun/player/generated from their build
+# scripts, only when it changed. Kept in git: a checkout without it writes it during a build, and
+# cargo then counts it as changed since that build, rebuilding every crate on top of tauri for the
+# next target (about 6 minutes of each Android release). Commit it again when a tauri or wry
+# update rewrites it.
 /src/main/jniLibs/**/*.so
 /src/main/assets/tauri.conf.json
 /tauri.build.gradle.kts
