@@ -73,6 +73,11 @@ jobs:
         with:
           distribution: temurin
           java-version: 21
+          cache: gradle
+          cache-dependency-path: |
+            apps/raygun/src-tauri/gen/android/**/*.gradle*
+            apps/raygun/src-tauri/gen/android/**/gradle-wrapper.properties
+            plugins-mobile/**/*.gradle*
 
       - uses: android-actions/setup-android@v4
       - name: Install Android platform and NDK
