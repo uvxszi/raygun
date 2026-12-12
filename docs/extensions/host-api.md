@@ -33,13 +33,14 @@ export const search = async (words: string) => {
 
 - **Hosts**: only those in the manifest's `permissions.net`, for the request and each redirect
   (10 at most).
-- **`init`**: `method` (`GET` by default), `headers`, and `body` as text (send JSON with
-  `JSON.stringify` and a `Content-Type`).
+- **`init`**: `method` (`GET` by default), `headers`, `body` as text (send JSON with
+  `JSON.stringify` and a `Content-Type`), and `timeoutMs` for a site known to be slow (20 s when
+  left out, 60 s at most).
 - **The answer**: `status`, `ok` (2xx), `url` after redirects, `headers` with lower-case names
   (repeated ones joined with `, `), and `text()` and `json()`. Bodies are read as UTF-8 text, up
   to 8 MB; binary bodies can't be read.
 - **Failures**: a request that can't be made (no network, an unknown host, a refused host, 20 s
-  without an answer) rejects. An HTTP error status resolves; check `ok`.
+  (or `timeoutMs`) without an answer) rejects. An HTTP error status resolves; check `ok`.
 - **User-Agent**: Raygun's own (people may change it in its settings) unless `headers` names one.
   After a browser check on a site was passed by hand (an experimental setting), requests to that
   site that name none go with the browser's, which the pass holds for, while its cookies last.

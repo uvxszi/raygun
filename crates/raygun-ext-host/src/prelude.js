@@ -73,6 +73,8 @@
         if (init.binary) options.binary = true;
         // `redirect: 'manual'`: a redirect comes back as it is (its status and `Location`).
         if (init.redirect === 'manual') options.redirect = 'manual';
+        // A longer wait for a slow site (capped by the host).
+        if (typeof init.timeoutMs === 'number') options.timeoutMs = init.timeoutMs;
         const raw = await native.fetch(String(url), JSON.stringify(options));
         if (raw.error !== undefined) {
           throw new Error(raw.error);

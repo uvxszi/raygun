@@ -1,4 +1,4 @@
-// dev.raygun.open-beelden 1.0.0. Built by raygun-ext from src/index.ts; do not edit.
+// dev.raygun.open-beelden 1.0.1. Built by raygun-ext from src/index.ts; do not edit.
 "use strict";
 (() => {
   // ../../packages/sdk/src/index.ts
@@ -198,6 +198,7 @@
   // src/index.ts
   var AGENT = "Raygun/1.0 ( https://github.com/uvxszi/raygun )";
   var NAME = "Open Beelden";
+  var WAIT_MS = 6e4;
   var HOUR_MS = 60 * 60 * 1e3;
   var KEEP_MS = 12 * HOUR_MS;
   var STALE_MS = 7 * 24 * HOUR_MS;
@@ -250,7 +251,7 @@
     const text = String(error instanceof Error ? error.message : error);
     if (/time(?:d)?\s*out|timeout|deadline|in time/i.test(text)) {
       return new Error(
-        `${NAME} didn't answer within 20 seconds; its feeds are often slow, so try again in a minute
+        `${NAME} didn't answer within a minute; its feeds are often slow, so try again in a minute
 ${text}`
       );
     }
@@ -260,7 +261,8 @@ ${text}`
     let response;
     try {
       response = await raygun.http.fetch(`${BASE}${path}`, {
-        headers: { "User-Agent": AGENT, Accept: "application/xml, application/atom+xml" }
+        headers: { "User-Agent": AGENT, Accept: "application/xml, application/atom+xml" },
+        timeoutMs: WAIT_MS
       });
     } catch (error) {
       throw failure(error);

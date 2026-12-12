@@ -1127,6 +1127,19 @@ struct FetchOptions {
     /// `manual`: a redirect is answered as it came instead of followed.
     #[serde(default)]
     redirect: Option<String>,
+    /// How long to wait for this answer, ms (`REQUEST_TIMEOUT` unless given; at most
+    /// `LONGEST_REQUEST_TIMEOUT`), for sites known to be slow.
+    #[serde(default, rename = "timeoutMs")]
+    timeout_ms: Option<u64>,
+}
+
+/// The longest wait a source may ask for one answer.
+const LONGEST_REQUEST_TIMEOUT: Duration = Duration::from_secs(60);
+
+/// A request's own wait: longer than the client's only when asked, never past the longest.
+fn request_timeout(asked_ms: Option<u64>) -> Option<Duration> {
+    asked_ms
+        .map(|ms| Duration::from_millis(ms).clamp(Duration::from_secs(1), LONGEST_REQUEST_TIMEOUT))
 }
 
 struct FetchResponse {
@@ -1338,6 +1351,9 @@ async fn fetch(shared: &Shared, url: &str, options: &str) -> Result<FetchRespons
         &shared.client
     };
     let mut request = client.request(method.clone(), url);
+    if let Some(timeout) = request_timeout(options.timeout_ms) {
+        request = request.timeout(timeout);
+    }
     for (name, value) in &options.headers {
         // Compression is the client's to ask for: an extension asking for some (`br, gzip`, as a
         // browser does) gets what Raygun can read (gzip and deflate), unpacked before it reads it.
@@ -1683,5 +1699,21 @@ mod hold_tests {
         };
         assert_eq!(asked_wait(&resting), Some(Duration::from_secs(25)));
         assert_eq!(asked_wait(&crate::CallError::Cancelled), None);
+    }
+}
+
+#[cfg(test)]
+mod request_timeout_tests {
+    use super::*;
+
+    #[test]
+    fn a_source_may_wait_longer_but_never_past_a_minute() {
+        assert_eq!(request_timeout(None), None);
+        assert_eq!(request_timeout(Some(45_000)), Some(Duration::from_secs(45)));
+        assert_eq!(
+            request_timeout(Some(600_000)),
+            Some(LONGEST_REQUEST_TIMEOUT)
+        );
+        assert_eq!(request_timeout(Some(0)), Some(Duration::from_secs(1)));
     }
 }

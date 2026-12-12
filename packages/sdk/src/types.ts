@@ -1027,6 +1027,11 @@ export type FetchInit = {
   headers?: Record<string, string>;
   /** Text only, e.g. `JSON.stringify(...)` with a `Content-Type` header. */
   body?: string | null;
+  /**
+   * How long to wait for the answer, ms: 20 s when left out, at most 60 s. For sites known to be
+   * slow; the call someone waits on still moves on after its own limit and answers later.
+   */
+  timeoutMs?: number;
 };
 
 export type FetchResponse = {
