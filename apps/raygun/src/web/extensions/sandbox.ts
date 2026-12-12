@@ -104,11 +104,15 @@ export const SANDBOX_PAGE = `<!doctype html><meta charset="utf-8"><script>
     }
     // The browser names itself: a User-Agent of the source's own would only make the browser ask
     // the site first (a preflight), which many sites never answer.
+    // Api-User-Agent is welcome at MediaWiki's api.php only; Wikimedia's REST APIs (pageviews)
+    // refuse it in their preflight.
     const sent = {};
     let userAgent = null;
+    const apiPhp = /\\/api\\.php(\\?|$)/.test(address);
     for (const [name, value] of Object.entries(init.headers || {})) {
-      if (String(name).toLowerCase() !== 'user-agent') sent[name] = value;
-      else userAgent = String(value);
+      const lower = String(name).toLowerCase();
+      if (lower === 'user-agent') userAgent = String(value);
+      else if (lower !== 'api-user-agent' || apiPhp) sent[name] = value;
     }
     const options = {
       method: init.method || 'GET',
