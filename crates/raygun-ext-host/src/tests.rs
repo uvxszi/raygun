@@ -157,6 +157,13 @@ fn start_server() -> SocketAddr {
                 }))
                 .route("/redirect-in", get(|| async { Redirect::temporary("/json") }))
                 .route(
+                    "/slow",
+                    get(|| async {
+                        tokio::time::sleep(Duration::from_millis(1500)).await;
+                        "late"
+                    }),
+                )
+                .route(
                     "/cookie",
                     get(|| async { [(header::SET_COOKIE, "site=chosen; Max-Age=3600; Path=/")] }),
                 )
@@ -599,6 +606,25 @@ async fn fetches_allowed_hosts_concurrently() {
             "echo": "t0k:hi",
             "type": "text/plain",
         })
+    );
+}
+
+#[tokio::test]
+async fn a_request_waits_as_long_as_the_source_asks() {
+    let address = start_server();
+    let host = provider_host(&format!(
+        r#"
+        const slow = 'http://{address}/slow';
+        const waited = await (await raygun.http.fetch(slow, {{ timeoutMs: 5000 }})).text();
+        let short = 'answered';
+        try {{ await raygun.http.fetch(slow, {{ timeoutMs: 1000 }}); }} catch (error) {{ short = 'timed out'; }}
+        return {{ waited, short }};
+        "#
+    ))
+    .await;
+    assert_eq!(
+        run(&host, json!({})).await.unwrap(),
+        json!({ "waited": "late", "short": "timed out" })
     );
 }
 

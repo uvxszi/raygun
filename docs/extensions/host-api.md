@@ -35,7 +35,7 @@ export const search = async (words: string) => {
   (10 at most).
 - **`init`**: `method` (`GET` by default), `headers`, `body` as text (send JSON with
   `JSON.stringify` and a `Content-Type`), and `timeoutMs` for a site known to be slow (20 s when
-  left out, 60 s at most).
+  left out, 60 s at most; the provider call still ends at its own limit, 30 s for most calls).
 - **The answer**: `status`, `ok` (2xx), `url` after redirects, `headers` with lower-case names
   (repeated ones joined with `, `), and `text()` and `json()`. Bodies are read as UTF-8 text, up
   to 8 MB; binary bodies can't be read.

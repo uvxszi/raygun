@@ -198,7 +198,7 @@
   // src/index.ts
   var AGENT = "Raygun/1.0 ( https://github.com/uvxszi/raygun )";
   var NAME = "Open Beelden";
-  var WAIT_MS = 6e4;
+  var WAIT_MS = 28e3;
   var HOUR_MS = 60 * 60 * 1e3;
   var KEEP_MS = 12 * HOUR_MS;
   var STALE_MS = 7 * 24 * HOUR_MS;
@@ -251,7 +251,7 @@
     const text = String(error instanceof Error ? error.message : error);
     if (/time(?:d)?\s*out|timeout|deadline|in time/i.test(text)) {
       return new Error(
-        `${NAME} didn't answer within a minute; its feeds are often slow, so try again in a minute
+        `${NAME} didn't answer within half a minute; its feeds are often slow, so try again in a minute
 ${text}`
       );
     }

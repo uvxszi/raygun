@@ -8,7 +8,7 @@
 // The platform has two keyless feeds: OAI-PMH (`/feeds/oai/`, 100 records a page with every file
 // and the licence; lists and a title's record) and Atom (`/feeds/atom/?search=`, its Lucene search,
 // 25 results). Both can take a minute to answer when the platform is busy, and a request waits
-// up to a minute (`timeoutMs`): answers are kept (lists and searches in storage, for hours), a list read lately is
+// 28 s (`timeoutMs`, inside a call's 30 s): answers are kept (lists and searches in storage, for hours), a list read lately is
 // shown when the platform doesn't answer, and the error says the platform was slow.
 import { defineProvider, registerProvider, selectValue } from '@raygun/sdk';
 import type { MangaPage, SelectFilter, Video } from '@raygun/sdk';
@@ -18,8 +18,11 @@ import type { Item } from './records';
 
 const AGENT = 'Raygun/1.0 ( https://github.com/uvxszi/raygun )';
 const NAME = 'Open Beelden';
-/** Its feeds take 10–60 s when busy: a request waits this long (the host's most). */
-const WAIT_MS = 60_000;
+/**
+ * Its feeds take 10–60 s when busy: a request waits this long, just inside the 30 s a call is
+ * given (lists read lately answer when it runs out).
+ */
+const WAIT_MS = 28_000;
 const HOUR_MS = 60 * 60 * 1000;
 /** Lists and searches kept this long before they're asked again. */
 const KEEP_MS = 12 * HOUR_MS;
@@ -86,7 +89,7 @@ const failure = (error: unknown): Error => {
   const text = String(error instanceof Error ? error.message : error);
   if (/time(?:d)?\s*out|timeout|deadline|in time/i.test(text)) {
     return new Error(
-      `${NAME} didn't answer within a minute; its feeds are often slow, so try again in a minute\n${text}`,
+      `${NAME} didn't answer within half a minute; its feeds are often slow, so try again in a minute\n${text}`,
     );
   }
   return error instanceof Error ? error : new Error(text);
