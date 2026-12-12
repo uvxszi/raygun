@@ -1,6 +1,7 @@
 import { commands, events } from '@raygun/bindings';
 import type { EngineCommand, PlaybackState, TrackInput } from '@raygun/bindings';
 
+import { ExtensionsService } from '../extensions/service';
 import { NOT_ON_THE_WEB } from './fallback';
 import { setRemoteHandler } from './index';
 import { openCore } from '../test/webCore';
@@ -116,7 +117,7 @@ describe('the web core behind the bindings', () => {
       trackCount: 0,
       scanning: false,
     });
-    const refused = await commands.podcastSetSubscribed('feed', true);
+    const refused = await commands.podcastDownload('episode');
     expect(refused).toEqual({ status: 'error', error: NOT_ON_THE_WEB });
     await expect(commands.ttsSetAvailable(true)).resolves.toBeNull();
   });
@@ -189,5 +190,35 @@ describe('the web core behind the bindings', () => {
     await vi.waitFor(() => expect(states.at(-1)?.status).toBe('error'));
     expect(states.at(-1)?.error).toMatch(/No source in this browser/);
     stop();
+  });
+
+  it('sends each music source’s answer as it comes', async () => {
+    await start();
+    const provider = {
+      id: 'dev.test/songs',
+      extensionId: 'dev.test',
+      kind: 'music.metadata',
+      name: 'Test songs',
+      searchPill: null,
+      adult: false,
+    };
+    const answer = { provider, tracks: [], error: null, fromListings: false };
+    vi.spyOn(ExtensionsService.prototype, 'searchMusic').mockImplementation(
+      async (_query, each) => {
+        each?.(answer, 2);
+        return [answer];
+      },
+    );
+    const parts: unknown[] = [];
+    const stop = await events.searchProgressEvent.listen(({ payload }) => parts.push(payload));
+    const results = ok(await commands.onlineSearch(' moon ', true));
+    expect(results.providers).toHaveLength(1);
+    await vi.waitFor(() =>
+      expect(parts).toEqual([
+        { query: 'moon', total: 2, part: { kind: 'songs', unfiltered: false, result: answer } },
+      ]),
+    );
+    stop();
+    vi.restoreAllMocks();
   });
 });

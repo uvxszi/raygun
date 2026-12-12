@@ -157,6 +157,8 @@ const SearchRows: FC<Props> = ({ query, limit, kind, onKind }) => {
       ).size,
     [catalogs.data, kind, shown],
   );
+  // No addon searches (none added, as on the web): the video sources below say what they found.
+  if (rows.length === 0 && catalogs.data && addons === 0 && !search.pending) return null;
   if (rows.length === 0) {
     return (
       <p className="text-muted text-sm">

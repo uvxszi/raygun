@@ -6187,7 +6187,8 @@
   },
   "web": {
     "needsApp": "This needs the Raygun app on a phone or computer; a browser can't do it.",
-    "linkApp": "Link a device in Devices"
+    "linkApp": "Link a device in Devices",
+    "moreInApp": "Most sources of this kind only work in the Raygun app, as their sites don't let web pages read them."
   },
   "notices": {
     "news": {

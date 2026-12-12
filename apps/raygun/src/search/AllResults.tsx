@@ -68,11 +68,13 @@ const PREVIEW_ROWS = 2;
 const FIRST_SECTIONS = 3;
 /** Search → All's ranked comics and books: from this many sources, this many titles (M46.35). */
 const PREVIEW_SOURCES = 6;
+/** Videos' sources answer more alike (a few each), so more of them are ranked together. */
+const PREVIEW_VIDEO_SOURCES = 12;
 const PREVIEW_ITEMS = 12;
 
 /**
- * The first two sources with results (or popular titles), as short rows. Sources are asked in
- * order until two have something (M46.7), not all at once.
+ * The sources' best answers ranked as one list; with only a couple of video sources, their first
+ * two with results (or popular titles) as short rows, asked in order (M46.7).
  */
 const CatalogPreview: FC<{ medium: Medium; query: string }> = ({ medium, query }) => {
   const { t } = useTranslation();
@@ -87,9 +89,12 @@ const CatalogPreview: FC<{ medium: Medium; query: string }> = ({ medium, query }
   const asked = sources.data.filter(
     (source) => keepSource(filter, source) && !waiting.has(source.extensionId),
   );
-  // Comics and books: one list ranked across the first sources (M46.35), not a few per source.
-  if (medium !== 'video') {
-    const enabled = asked.filter((source) => source.enabled).slice(0, PREVIEW_SOURCES);
+  // One list ranked across the first sources (M46.35), not a few per source; videos too, so
+  // the first sources by name don't fill the preview with their own rows.
+  if (medium !== 'video' || asked.length > PREVIEW_ROWS) {
+    const enabled = asked
+      .filter((source) => source.enabled)
+      .slice(0, medium === 'video' ? PREVIEW_VIDEO_SOURCES : PREVIEW_SOURCES);
     return (
       <RankedResults
         key={query.trim()}

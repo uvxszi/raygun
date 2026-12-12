@@ -1,9 +1,14 @@
 import { Link } from '@tanstack/react-router';
-import { Package } from 'lucide-react';
+import { MonitorSmartphone, Package } from 'lucide-react';
 import type { FC } from 'react';
 import { useTranslation } from 'react-i18next';
 
-/** Search with nothing to ask: what's missing, and the way to the extensions that bring it. */
+import { isWebBuild } from '../lib/webBuild';
+
+/**
+ * Search with nothing to ask: what's missing, and the way to the extensions that bring it. On the
+ * web, also that the app has sources a browser can't run, and the way to link one.
+ */
 export const NoSources: FC<{ label: string }> = ({ label }) => {
   const { t } = useTranslation();
   return (
@@ -17,6 +22,17 @@ export const NoSources: FC<{ label: string }> = ({ label }) => {
         <Package aria-hidden size={16} />
         {t('search.findExtensions')}
       </Link>
+      {isWebBuild() && (
+        <p className="text-muted flex items-start gap-2 text-sm">
+          <MonitorSmartphone aria-hidden size={16} className="mt-0.5 shrink-0" />
+          <span>
+            {t('web.moreInApp')}{' '}
+            <Link to="/settings/devices" className="text-primary font-medium">
+              {t('web.linkApp')}
+            </Link>
+          </span>
+        </p>
+      )}
     </div>
   );
 };

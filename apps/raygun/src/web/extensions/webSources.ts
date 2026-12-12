@@ -21,7 +21,19 @@ export const WEB_STARTER_SOURCES = [
   'dev.raygun.saylor',
   'dev.raygun.standard-ebooks',
   'dev.raygun.wikisource',
+  'dev.raygun.wikibooks', // search and reading; its Popular list needs the app
+  'dev.raygun.fyyd',
+  'dev.raygun.librivox', // chapters read from the Internet Archive, as its feeds refuse pages
+  'dev.raygun.gutenberg-audiobooks',
 ];
+
+/** Starters added after the first list, installed at the next start of browsers set up before. */
+export const LATER_STARTERS = new Set([
+  'dev.raygun.wikibooks',
+  'dev.raygun.fyyd',
+  'dev.raygun.librivox',
+  'dev.raygun.gutenberg-audiobooks',
+]);
 
 /** First-party sources whose sites don't let web pages read what they need. */
 export const APP_ONLY_SOURCES = new Set([
@@ -31,12 +43,12 @@ export const APP_ONLY_SOURCES = new Set([
   'dev.raygun.gnu-manuals',
   'dev.raygun.gutenberg',
   'dev.raygun.incompetech',
+  'dev.raygun.loyalbooks',
   'dev.raygun.nasa-svs',
   'dev.raygun.open-webcomics',
   'dev.raygun.openstax',
   'dev.raygun.peppercarrot',
   'dev.raygun.ucsb-cylinders',
-  'dev.raygun.wikibooks',
   'dev.raygun.xkcd',
 ]);
 
@@ -48,6 +60,8 @@ export const WEB_KINDS = new Set([
   'manga.source',
   'novel.source',
   'video.source',
+  'podcast.directory',
+  'audiobook.directory',
 ]);
 
 export const NEEDS_APP_SITE =

@@ -18,6 +18,7 @@ export const TABLES = [
   'extensions',
   'ext_storage',
   'titles',
+  'podcasts',
 ] as const;
 
 export type TableName = (typeof TABLES)[number];
