@@ -62,6 +62,7 @@ const CALLS = {
     required: ['search', 'popular'],
     optional: ['latest', 'subject', 'chapters'],
   },
+  'radio.directory': { required: ['search', 'top'], optional: ['browse', 'facets', 'played'] },
 } as const satisfies {
   [K in ProviderKind]: {
     required: readonly RequiredMethods<K>[];

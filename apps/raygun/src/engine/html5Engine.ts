@@ -121,6 +121,8 @@ type Deck = {
   rampIn: boolean;
   /** The HLS reader feeding it, while its song comes in pieces. */
   stream: StreamAttachment | null;
+  /** A live station: no seeking, no end trim, no length. */
+  live: boolean;
 };
 
 /**
@@ -185,6 +187,7 @@ export class Html5Engine {
       finished: false,
       rampIn: false,
       stream: null,
+      live: false,
     };
     const listeners: [string, () => void][] = [
       ['loadedmetadata', () => this.onLoadedMetadata(deck)],
@@ -245,7 +248,7 @@ export class Html5Engine {
         this.deck.media.pause();
         break;
       case 'seek':
-        this.deck.media.currentTime = (command.positionMs ?? 0) / 1000;
+        if (!this.deck.live) this.deck.media.currentTime = (command.positionMs ?? 0) / 1000;
         break;
       case 'setVolume':
         this.backend.setVolume(command.volume ?? 1);
@@ -271,7 +274,7 @@ export class Html5Engine {
         this.deck.audio.setGain(this.deck.gainDb + this.deck.liveDb, 300);
         break;
       case 'setEnd':
-        this.deck.endMs = command.endMs ?? null;
+        this.deck.endMs = this.deck.live ? null : (command.endMs ?? null);
         this.scheduleEnd(this.deck);
         break;
       case 'fadeOut':
@@ -283,7 +286,9 @@ export class Html5Engine {
         this.loadId = null;
         for (const deck of this.decks) this.retire(deck, 0);
         break;
+      // A station's "now playing" title reaches the media session through Rust's state.
       case 'loadYouTube':
+      case 'nowPlaying':
         break;
     }
   }
@@ -307,7 +312,9 @@ export class Html5Engine {
 
   private load(command: Extract<EngineCommand, { type: 'load' }>) {
     const previous = this.deck;
-    const fadeMs = command.fadeMs ?? 0;
+    const live = command.live ?? false;
+    // A live station never crossfades.
+    const fadeMs = live ? 0 : (command.fadeMs ?? 0);
     const fading = fadeMs > 0 && previous.loadId !== null && !previous.media.paused;
     this.retire(previous, fading ? fadeMs : 0);
     this.current = 1 - this.current;
@@ -316,8 +323,9 @@ export class Html5Engine {
     if (deck.stopTimer) clearTimeout(deck.stopTimer);
     deck.stopTimer = null;
     deck.loadId = command.loadId;
-    deck.pendingStartMs = command.startMs ?? 0;
-    deck.endMs = command.endMs ?? null;
+    deck.live = live;
+    deck.pendingStartMs = live ? 0 : (command.startMs ?? 0);
+    deck.endMs = live ? null : (command.endMs ?? null);
     deck.gainDb = command.gainDb ?? 0;
     deck.liveDb = 0;
     deck.measure = command.measure;
@@ -517,7 +525,7 @@ export class Html5Engine {
     this.emitFrom(deck, {
       type: 'progress',
       positionMs: position,
-      durationMs: Number.isFinite(duration) ? duration * 1000 : null,
+      durationMs: !deck.live && Number.isFinite(duration) ? duration * 1000 : null,
     });
   }
 

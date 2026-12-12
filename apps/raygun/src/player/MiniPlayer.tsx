@@ -36,6 +36,7 @@ import { usePlayerWide } from './playerLayout';
 import { usePlayerUiStore } from './playerUiStore';
 import { PlayingFrom } from './PlayingFrom';
 import { BarProgress, SeekBar } from './SeekBar';
+import { useLiveByline } from './liveStation';
 import { spokenName, useSpokenItem } from './spoken';
 import { swipeNeighbor } from './swipe';
 import type { SwipeAction } from './swipe';
@@ -300,7 +301,8 @@ const TrackText: FC<BarProps> = ({ item }) => {
   const { t } = useTranslation();
   const note = useSourceNote(item);
   const spoken = useSpokenItem(item);
-  const byline = spoken ? spokenName(spoken) : item.artist;
+  const liveByline = useLiveByline();
+  const byline = liveByline ?? (spoken ? spokenName(spoken) : item.artist);
   return (
     <span className="title-gap flex min-w-0 flex-col">
       <span className="flex min-w-0 items-center gap-1.5">

@@ -1,0 +1,13 @@
+{
+  "id": "__ID__",
+  "name": "__NAME__",
+  "version": "0.1.0",
+  "apiVersion": 1,
+  "runtime": "js",
+  "entry": "dist/index.js",
+  "description": "Internet radio stations from Radio Browser's open directory.",
+  "website": "https://www.radio-browser.info",
+  "provides": ["radio.directory"],
+  "permissions": { "net": ["all.api.radio-browser.info", "*.api.radio-browser.info"] },
+  "contentRating": "suggestive"
+}

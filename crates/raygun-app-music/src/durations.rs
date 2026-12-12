@@ -179,6 +179,10 @@ impl DurationService {
         let (Some(item), Some(duration)) = (item, state.duration_ms) else {
             return;
         };
+        // A live station has no length to learn.
+        if state.live || item.is_live() {
+            return;
+        }
         if duration <= 0.0 || state.position_ms < PLAYED_ENOUGH_MS {
             return;
         }

@@ -29,6 +29,7 @@ pub mod podcast_feed;
 pub mod podcasts;
 pub mod prefetch;
 pub mod quick_access;
+pub mod radio;
 pub mod reader_ai;
 pub mod resolution;
 pub mod resolver;

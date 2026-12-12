@@ -68,7 +68,12 @@ pub fn snapshot(
     Some(MediaSnapshot {
         item_id: item.id.clone(),
         title: item.title.clone(),
-        artist: item.artist.clone(),
+        // A live station shows what it says plays now under its name.
+        artist: if state.live {
+            state.stream_title.clone()
+        } else {
+            item.artist.clone()
+        },
         album: item.album.clone(),
         artwork_url: item.artwork_url.clone(),
         status,
@@ -271,6 +276,9 @@ mod tests {
             skipped_item_id: None,
             waiting: false,
             smart_shuffle: false,
+            live: false,
+            stream_title: None,
+            reconnecting: false,
         }
     }
 

@@ -715,6 +715,10 @@ impl SongDownloadService {
                 // Already on this device.
                 continue;
             }
+            if matches!(track.source, Some(MediaSource::Station { .. })) {
+                // A live station has no song to keep: it's never downloaded or recorded.
+                continue;
+            }
             let song = NewSong {
                 track_key: raygun_resolver::track_key(&query_for(&track)),
                 title: track.title,

@@ -18,6 +18,9 @@ import { MusicChartPage } from './pages/MusicChartPage';
 import { MusicChartsPage } from './pages/MusicChartsPage';
 import { MusicTagPage } from './pages/MusicTagPage';
 import { MadeForYouPage } from './pages/MadeForYouPage';
+import { RadioPage } from './pages/RadioPage';
+import { RADIO_TABS } from './radio/radioTabs';
+import type { RadioSearch, RadioTab } from './radio/radioTabs';
 import { AudiobookPage } from './pages/AudiobookPage';
 import { MixPage } from './pages/MixPage';
 import { BrowsePage } from './pages/BrowsePage';
@@ -279,6 +282,16 @@ const routeTree = rootRoute.addChildren([
     getParentRoute: () => rootRoute,
     path: '/music/for-you',
     component: MadeForYouPage,
+  }),
+  createRoute({
+    getParentRoute: () => rootRoute,
+    path: '/radio',
+    validateSearch: (search: Record<string, unknown>): RadioSearch => ({
+      tab: (RADIO_TABS as unknown[]).includes(search.tab) ? (search.tab as RadioTab) : undefined,
+      value: text(search.value) || undefined,
+      name: text(search.name) || undefined,
+    }),
+    component: RadioPage,
   }),
   createRoute({
     getParentRoute: () => rootRoute,

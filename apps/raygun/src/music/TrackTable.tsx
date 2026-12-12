@@ -481,19 +481,25 @@ export const TrackTable: FC<TrackTableProps> = ({
   });
   // Saved or on their way already: left out of the selection's Download (M46.46).
   const toDownload = chosen.filter(
-    (track) => !downloadedKeys.has(track.trackKey) && !downloadingKeys.has(track.trackKey),
+    (track) =>
+      track.input.source?.kind !== 'station' &&
+      !downloadedKeys.has(track.trackKey) &&
+      !downloadingKeys.has(track.trackKey),
   );
   const allSelected = shown.length > 0 && shown.every((track) => selected.has(track.rowKey));
   const transcribe = useMutation({
     mutationFn: (rows: TableTrack[]) =>
       unwrapResult(
         commands.lyricsTranscribeMany(
-          rows.map((row) => ({
-            title: row.title,
-            artist: row.artist,
-            album: row.album,
-            durationMs: row.durationMs,
-          })),
+          // Live stations have no words to hear.
+          rows
+            .filter((row) => row.input.source?.kind !== 'station')
+            .map((row) => ({
+              title: row.title,
+              artist: row.artist,
+              album: row.album,
+              durationMs: row.durationMs,
+            })),
         ),
       ),
     onSuccess: (_, rows) => showToast(t('lyricsEdit.transcribeQueued', { count: rows.length })),

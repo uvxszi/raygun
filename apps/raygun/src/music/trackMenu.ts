@@ -4,6 +4,7 @@ import type { QueryClient } from '@tanstack/react-query';
 import {
   Disc3,
   Download,
+  Globe,
   Heart,
   HeartOff,
   ImageDown,
@@ -120,7 +121,67 @@ const removeDownload = async (track: TrackInput, client: QueryClient) => {
  * its link; edit it; don't show its artist, or (in Home's rows) say Not interested. Its title and
  * artists, at the top, copy when held.
  */
-export const trackMenu = (track: TrackInput, options: TrackMenuOptions): MenuItem[] => {
+export const trackMenu = (track: TrackInput, options: TrackMenuOptions): MenuItem[] =>
+  track.source?.kind === 'station' ? stationMenu(track, options) : songMenu(track, options);
+
+/**
+ * A radio station's menu: play it, queue it, keep it in a playlist or Favorites, and open its
+ * website. A live station has no album, artist, download, lyrics, edits or other sources.
+ */
+const stationMenu = (track: TrackInput, options: TrackMenuOptions): MenuItem[] => {
+  const { t, client, at, onPlay, playlistItemId, favorite } = options;
+  const refresh = () => void client.invalidateQueries({ queryKey: [COLLECTIONS] });
+  const homepage = track.source?.kind === 'station' ? track.source.homepage : null;
+  return buildMenu({
+    heading: { label: track.title, subtitle: t('radio.liveRadio'), artworkUrl: track.artworkUrl },
+    play: [
+      onPlay && { label: t('menu.play'), icon: Play, onSelect: onPlay },
+      {
+        label: t('menu.playNext'),
+        icon: ListStart,
+        onSelect: () => void unwrapResult(commands.playbackQueueTracks([track], true)),
+      },
+      {
+        label: t('menu.addToQueue'),
+        icon: ListEnd,
+        onSelect: () => void unwrapResult(commands.playbackQueueTracks([track], false)),
+      },
+    ],
+    save: [
+      {
+        label: t('collections.addToPlaylist'),
+        icon: ListPlus,
+        onSelect: () =>
+          useTrackActionsStore.getState().open(track, { anchor: pointAnchor(at.x, at.y) }),
+      },
+      {
+        label: t(favorite ? 'collections.unfavorite' : 'collections.favorite'),
+        icon: favorite ? HeartOff : Heart,
+        onSelect: () => void unwrapResult(commands.favoriteSet(track, !favorite)).then(refresh),
+      },
+      playlistItemId && {
+        label: t('collections.removeFromPlaylist'),
+        icon: ListMinus,
+        danger: true,
+        onSelect: () =>
+          void unwrapResult(commands.playlistRemoveItem(playlistItemId)).then(refresh),
+      },
+    ],
+    goTo: [
+      homepage && {
+        label: t('radio.openWebsite'),
+        icon: Globe,
+        onSelect: () => void unwrapResult(commands.musicOpenInfoPage(homepage)),
+      },
+    ],
+    keep: [],
+    share: [],
+    edit: [],
+    hide: [],
+  });
+};
+
+const songMenu = (track: TrackInput, options: TrackMenuOptions): MenuItem[] => {
   const { t, navigate, client, at, onPlay, playlistItemId, favorite, downloaded } = options;
   // A song the user keeps (in a playlist, a favorite, by a followed artist) never offers hiding
   // its artist; an artist hidden already can still be shown again.

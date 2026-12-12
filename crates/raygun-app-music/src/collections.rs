@@ -1404,7 +1404,9 @@ pub fn fields(track: TrackInput) -> TrackFields {
 /// A source that means the same on another device.
 pub fn portable(source: MediaSource) -> Option<MediaSource> {
     match &source {
-        MediaSource::Url { url, .. } if portable_url(url) => Some(source),
+        MediaSource::Url { url, .. } | MediaSource::Station { url, .. } if portable_url(url) => {
+            Some(source)
+        }
         MediaSource::YouTube { .. } => Some(source),
         _ => None,
     }

@@ -160,6 +160,7 @@ describe('Music discovery', () => {
       'Audio',
       'Audiobooks',
       'Podcasts',
+      'Radio',
       'Comics',
       'Books',
       'Videos',

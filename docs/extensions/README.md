@@ -35,6 +35,7 @@ a legal site. `raygun-ext init --kind <kind>` creates that example as a new exte
 | [`video.streams`](video-streams.md)             | Streams for films and series other sources list                 | Internet Archive         |
 | [`podcast.directory`](podcast-directory.md)     | Podcasts to find and follow                                     | NASA, LibriVox           |
 | [`audiobook.directory`](audiobook-directory.md) | Audiobooks to find, with their chapters                         | LibriVox                 |
+| [`radio.directory`](radio-directory.md)         | Internet radio stations to find and play live                   | Radio Browser            |
 | [`dictionary`](dictionary.md)                   | Words looked up in the book reader                              | Free Dictionary API      |
 | [`answers`](answers.md)                         | Answers to questions and calculations in Search                 | Open-Meteo               |
 | [`site.scripts`](site-scripts.md)               | Scripts and styles for websites opened in Raygun's browser      | Wikipedia                |

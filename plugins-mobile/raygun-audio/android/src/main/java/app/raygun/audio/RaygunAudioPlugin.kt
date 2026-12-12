@@ -70,6 +70,14 @@ class LoadArgs {
     var fadeMs: Double? = null
     /** Measure its loudness and report it. */
     var measure: Boolean = false
+    /** A live stream (internet radio): no length, no end trim, never crossfaded. */
+    var live: Boolean = false
+}
+
+/** What a live station says plays now, under the station's name. */
+class NowPlayingArgs {
+    var title: String = ""
+    var artist: String? = null
 }
 
 @InvokeArg
@@ -529,11 +537,11 @@ class RaygunAudioPlugin(firstActivity: Activity) : Plugin(firstActivity) {
         val args = invoke.parseArgs(LoadArgs::class.java)
         withController { controller ->
             val service = RaygunPlaybackService.instance
-            val fadeMs = (args.fadeMs ?: 0.0).toLong()
+            val fadeMs = if (args.live) 0L else (args.fadeMs ?: 0.0).toLong()
             // A fade from the song playing here, or from the webview's YouTube player.
             val crossfading = fadeMs > 0 && service != null
             loadId = args.loadId
-            endMs = args.endMs
+            endMs = if (args.live) null else args.endMs
             endReported = false
             lastStatus = null
             recoveries = 0
@@ -558,14 +566,15 @@ class RaygunAudioPlugin(firstActivity: Activity) : Plugin(firstActivity) {
                 // reads it as a playlist rather than as one file.
                 .apply { if (args.hls) setMimeType(MimeTypes.APPLICATION_M3U8) }
                 .build()
-            val startMs = (args.startMs ?: 0.0).toLong()
+            // A live station always starts where it is now.
+            val startMs = if (args.live) 0L else (args.startMs ?: 0.0).toLong()
             val gainDb = args.gainDb ?: 0.0
             player.volume = (args.volume ?: 1.0).toFloat()
             if (service != null && crossfading) {
                 // The next song starts on the other player while this one fades out (M46.12).
                 service.crossfade(item, startMs, fadeMs, gainDb, args.measure, args.autoplay)
             } else {
-                service?.startTrack(gainDb, args.measure)
+                service?.startTrack(gainDb, args.measure && !args.live)
                 player.setMediaItem(item, startMs)
                 player.prepare()
                 player.playWhenReady = args.autoplay
@@ -621,6 +630,27 @@ class RaygunAudioPlugin(firstActivity: Activity) : Plugin(firstActivity) {
     fun setTrackGain(invoke: Invoke) {
         val args = invoke.parseArgs(GainArgs::class.java)
         main.post { RaygunPlaybackService.instance?.deck?.processor?.setGainDb(args.gainDb ?: 0.0) }
+        invoke.resolve()
+    }
+
+    /**
+     * A live station's "now playing" title: the notification and lock screen show it under the
+     * station's name, the stream going on as it is.
+     */
+    @Command
+    fun nowPlaying(invoke: Invoke) {
+        val args = invoke.parseArgs(NowPlayingArgs::class.java)
+        withEngine { player ->
+            val current = player.currentMediaItem ?: return@withEngine
+            val metadata = current.mediaMetadata.buildUpon()
+                .setTitle(args.title.ifBlank { current.mediaMetadata.title?.toString() })
+                .setArtist(args.artist)
+                .build()
+            player.replaceMediaItem(
+                player.currentMediaItemIndex,
+                current.buildUpon().setMediaMetadata(metadata).build(),
+            )
+        }
         invoke.resolve()
     }
 

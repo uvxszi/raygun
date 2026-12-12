@@ -30,6 +30,7 @@ pub mod package;
 pub mod permissions;
 pub mod podcast;
 pub mod purpose;
+pub mod radio;
 pub mod repo;
 pub mod review;
 pub mod servers;
@@ -57,6 +58,8 @@ mod nuclear_tests;
 mod open_sources_more_tests;
 #[cfg(test)]
 mod open_sources_tests;
+#[cfg(test)]
+mod radio_tests;
 #[cfg(test)]
 mod repo_tests;
 #[cfg(test)]

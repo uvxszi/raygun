@@ -281,7 +281,10 @@ const TrackActions: FC<{ track: TrackInput; sheet?: boolean }> = ({ track, sheet
             </span>
           )}
         </p>
-        <TrackTagChips track={track} onOpen={close} className="pt-2" />
+        {/* A live station has no song tags. */}
+        {track.source?.kind !== 'station' && (
+          <TrackTagChips track={track} onOpen={close} className="pt-2" />
+        )}
       </div>
       {sheet ? (
         <div

@@ -20,6 +20,7 @@ import { FavoriteButton } from './FavoriteButton';
 import { LyricsView } from './LyricsView';
 import { MediaArt, VideoToggle } from './MediaArt';
 import { MusicSettingsButton } from './MusicSettingsButton';
+import { isStation, useLiveByline } from './liveStation';
 import { ArtistCard, CreditsCard } from './PlayerCards';
 import { usePlayerWide } from './playerLayout';
 import type { PlayerPanel } from './playerUiStore';
@@ -155,6 +156,9 @@ const NowPlaying: FC<{ item: QueueItem }> = ({ item }) => {
   const note = useSourceNote(item);
   // Podcasts and audiobooks show their show or book and captions, not artists and lyrics (M46.32).
   const spoken = useSpokenItem(item);
+  // A live station: what it says plays now under its name; no tags, lyrics, artist or credits.
+  const station = isStation(item);
+  const liveByline = useLiveByline();
   const { panels, save } = usePanelSizes();
   const [rowsPreview, setRowsPreview] = useState<number | null>(null);
   const rows = rowsPreview ?? (panels.nextUpRows || 1);
@@ -187,7 +191,11 @@ const NowPlaying: FC<{ item: QueueItem }> = ({ item }) => {
               {item.title}
             </p>
             {/* Only the names lead to their pages; the space around them doesn't. */}
-            {spoken ? (
+            {liveByline ? (
+              <span data-testid="side-panel-live" className="text-muted block truncate text-sm">
+                {liveByline}
+              </span>
+            ) : spoken ? (
               <SpokenByline spoken={spoken} className="text-muted block truncate text-sm" />
             ) : (
               item.artist && (
@@ -213,30 +221,32 @@ const NowPlaying: FC<{ item: QueueItem }> = ({ item }) => {
             </button>
           </div>
         </div>
-        {!spoken && <TrackTagChips track={item} compact />}
+        {!spoken && !station && <TrackTagChips track={item} compact />}
       </div>
-      <section
-        aria-label={spoken ? t('captions.title') : t('player.lyrics')}
-        className="bg-background/50 rounded-xl"
-      >
-        <header className="flex items-center justify-between gap-2 px-4 pt-3">
-          <h3 className="min-w-0 truncate text-sm font-semibold">
-            {spoken ? t('captions.title') : t('player.lyrics')}
-          </h3>
-          <button
-            type="button"
-            onClick={() => openSheet({ view: 'lyrics' })}
-            className="text-muted hover:text-foreground shrink-0 text-xs font-medium whitespace-nowrap"
-          >
-            {spoken ? t('captions.full') : t('player.panel.fullLyrics')}
-          </button>
-        </header>
-        {spoken ? (
-          <CaptionsView spoken={spoken} variant="panel" />
-        ) : (
-          <LyricsView item={item} variant="panel" />
-        )}
-      </section>
+      {!station && (
+        <section
+          aria-label={spoken ? t('captions.title') : t('player.lyrics')}
+          className="bg-background/50 rounded-xl"
+        >
+          <header className="flex items-center justify-between gap-2 px-4 pt-3">
+            <h3 className="min-w-0 truncate text-sm font-semibold">
+              {spoken ? t('captions.title') : t('player.lyrics')}
+            </h3>
+            <button
+              type="button"
+              onClick={() => openSheet({ view: 'lyrics' })}
+              className="text-muted hover:text-foreground shrink-0 text-xs font-medium whitespace-nowrap"
+            >
+              {spoken ? t('captions.full') : t('player.panel.fullLyrics')}
+            </button>
+          </header>
+          {spoken ? (
+            <CaptionsView spoken={spoken} variant="panel" />
+          ) : (
+            <LyricsView item={item} variant="panel" />
+          )}
+        </section>
+      )}
       <section aria-label={t('player.panel.nextUp')} className="bg-background/50 rounded-xl p-3">
         {/* Without room for both, the button goes under the heading rather than cut it. */}
         <header className="flex flex-wrap items-center justify-between gap-x-2 gap-y-1 pb-2">
@@ -271,7 +281,7 @@ const NowPlaying: FC<{ item: QueueItem }> = ({ item }) => {
         />
       </section>
       {/* The artist and the credits, as under the phone's player (M46.16). */}
-      {!spoken && (
+      {!spoken && !station && (
         <>
           <ArtistCard credit={item.artist} />
           <CreditsCard item={item} />

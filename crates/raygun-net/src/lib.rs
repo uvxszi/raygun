@@ -25,8 +25,8 @@ pub use pdf::PdfStore;
 pub use proxy::lan::{LanLinks, LanRoute, SubtitleFormat, delayed_subtitle};
 pub use proxy::torrent::{ArrivingFiles, FileReader, TorrentLinks};
 pub use proxy::{
-    FontLinks, ImageLinks, MediaLinks, ProxyStorage, StaticFiles, StreamProxy, artwork_url,
-    image_token as proxy_image_token,
+    FontLinks, ImageLinks, MediaLinks, ProxyStorage, StaticFiles, StreamProxy, TitleSink,
+    artwork_url, image_token as proxy_image_token,
 };
 
 /// Sent unless a source supplies its own `User-Agent`; many hosts reject unknown clients.

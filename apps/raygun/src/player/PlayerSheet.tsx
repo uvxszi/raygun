@@ -43,6 +43,7 @@ import { CaptionsView } from './CaptionsView';
 import { CoverWash } from './CoverWash';
 import { FavoriteButton } from './FavoriteButton';
 import { hasVideo } from './hasVideo';
+import { useLiveByline } from './liveStation';
 import { LyricsView } from './LyricsView';
 import { MediaArt, VideoToggle } from './MediaArt';
 import { MusicSettingsButton } from './MusicSettingsButton';
@@ -718,6 +719,7 @@ const Controls: FC<ControlsProps> = ({ item, spoken, onScrub, compact = false, t
   const note = useSourceNote(item);
   const error = usePlayerSelect((state) => (state?.status === 'error' ? state.error : null));
   const wide = usePlayerWide();
+  const liveByline = useLiveByline();
 
   return (
     <div
@@ -754,7 +756,14 @@ const Controls: FC<ControlsProps> = ({ item, spoken, onScrub, compact = false, t
             )}
             {/* On a phone the names are text (the menu goes to them); with a pointer, only the
               names themselves are links, kept apart from the title. */}
-            {spoken ? (
+            {liveByline ? (
+              <span
+                data-testid="sheet-live-byline"
+                className={`text-muted block w-full truncate ${compact ? 'text-sm' : 'text-lg'}`}
+              >
+                {liveByline}
+              </span>
+            ) : spoken ? (
               wide ? (
                 <SpokenByline
                   spoken={spoken}

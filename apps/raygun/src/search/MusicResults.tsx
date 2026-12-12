@@ -6,6 +6,7 @@ import { useTranslation } from 'react-i18next';
 import { TrackRow } from '../library/TrackRow';
 import { playFromLibrary } from '../library/useLibrary';
 import { AudiobookSearch } from './AudiobookSearch';
+import { StationSearch } from './StationSearch';
 import { FailedSources } from './FailedSources';
 import { FromListingsNote } from './FromListingsNote';
 import { NoSources } from './NoSources';
@@ -265,7 +266,8 @@ const MusicPillView: FC<{
     <>
       {view === 'podcasts' && <PodcastSearch query={query} />}
       {view === 'audiobooks' && <AudiobookSearch query={query} />}
-      {blank && view !== 'podcasts' && view !== 'audiobooks' && (
+      {view === 'stations' && <StationSearch query={query} />}
+      {blank && view !== 'podcasts' && view !== 'audiobooks' && view !== 'stations' && (
         <p className="text-muted text-sm">{t(`search.typeFor.${view}`)}</p>
       )}
       {!blank && view === 'relevant' && <RelevantMusic query={query} onView={onView} />}

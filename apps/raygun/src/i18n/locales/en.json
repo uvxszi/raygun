@@ -550,7 +550,8 @@
       "albums": "Albums",
       "podcasts": "Podcasts",
       "audiobooks": "Audiobooks",
-      "playlists": "Playlists"
+      "playlists": "Playlists",
+      "stations": "Stations"
     },
     "video": {
       "kind": "What to find",
@@ -4845,6 +4846,36 @@
     "downloadSome_other": "Download {{count}} not saved yet",
     "chooseSource": "Choose a source for {{title}}"
   },
+  "radio": {
+    "title": "Radio",
+    "liveBadge": "Live",
+    "liveRadio": "Live radio",
+    "reconnecting": "Connecting again…",
+    "noLyrics": "Live radio has no lyrics.",
+    "openWebsite": "Open the station's website",
+    "play": "Play {{name}}",
+    "results": "Stations",
+    "browse": "Browse radio by country, language and tag",
+    "search": "Search stations",
+    "noStations": "No stations found.",
+    "noneNamed": "None named so.",
+    "noSources": "No radio source is installed. Radio Browser, in Paraline's repository, lists stations from around the world.",
+    "stationCount_one": "{{count}} station",
+    "stationCount_other": "{{count}} stations",
+    "tabs": {
+      "top": "Most voted",
+      "popular": "Most listened",
+      "trending": "Trending",
+      "countries": "Countries",
+      "languages": "Languages",
+      "tags": "Tags"
+    },
+    "find": {
+      "country": "Find a country",
+      "language": "Find a language",
+      "tag": "Find a tag"
+    }
+  },
   "audiobooks": {
     "title": "Audiobooks",
     "loading": "Loading the book…",
@@ -5313,6 +5344,7 @@
   },
   "discover": {
     "audiobooks": "Audiobooks",
+    "radio": "Radio",
     "madeForYou": "Made for You",
     "groups": {
       "top": "Top charts",

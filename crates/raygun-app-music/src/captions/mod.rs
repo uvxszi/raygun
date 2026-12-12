@@ -899,8 +899,10 @@ impl CaptionService {
                         .map_err(to_message)?
                         .map(VideoAudio::File)
                 }
+                // A live station is never transcribed: it has no song to keep words for.
                 raygun_model::MediaSource::YouTube { .. }
-                | raygun_model::MediaSource::Lookup { .. } => continue,
+                | raygun_model::MediaSource::Lookup { .. }
+                | raygun_model::MediaSource::Station { .. } => continue,
             };
             match opened {
                 Ok(sound) => return Ok(Some(sound)),

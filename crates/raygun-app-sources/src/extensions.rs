@@ -3120,6 +3120,11 @@ mod tests {
                 &["audiobook.directory"][..],
             ),
             (
+                include_str!("../../../extensions/radio-browser/raygun-extension.json"),
+                include_str!("../../../extensions/radio-browser/dist/index.js"),
+                &["radio.directory"][..],
+            ),
+            (
                 include_str!("../../../extensions/wolfram-alpha/raygun-extension.json"),
                 include_str!("../../../extensions/wolfram-alpha/dist/index.js"),
                 &["answers"][..],
