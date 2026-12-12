@@ -298,8 +298,9 @@ impl Tracker {
         let mut exclusions = Exclusions::default();
         let (plan, concrete) = match &item.source {
             MediaSource::Lookup { .. } => (LoadPlan::Resolve, None),
-            // A file on this device has no alternative worth searching for.
-            MediaSource::LocalFile { .. } => (LoadPlan::Direct, None),
+            // A file on this device has no alternative worth searching for, nor has a radio
+            // station: it's connected again when it drops, never swapped for a search's find.
+            MediaSource::LocalFile { .. } | MediaSource::Station { .. } => (LoadPlan::Direct, None),
             // YouTube's own audio file plays in the native player (M46.51); the resolver tries it
             // first, then the embed, then other sources. With its video shown, the embed plays.
             MediaSource::YouTube { video_id } if !self.video => {

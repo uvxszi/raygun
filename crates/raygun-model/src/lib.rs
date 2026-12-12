@@ -3850,6 +3850,36 @@ pub enum MediaSource {
         album: Option<String>,
         duration_ms: Option<u32>,
     },
+    /// A live stream: an internet radio station a `radio.directory` lists. It has no length and
+    /// no end; it never seeks, crossfades, trims, downloads or records, and it's connected
+    /// again when it drops.
+    #[serde(rename_all = "camelCase")]
+    Station {
+        url: String,
+        /// The directory's id for the station, and the provider that listed it: it hears when
+        /// the station plays (`played`).
+        #[serde(default)]
+        station_id: Option<String>,
+        #[serde(default)]
+        provider_id: Option<String>,
+        /// The station's own website.
+        #[serde(default)]
+        homepage: Option<String>,
+    },
+}
+
+impl MediaSource {
+    /// A live stream (a radio station): no length, no seeking, no download.
+    pub fn is_live(&self) -> bool {
+        matches!(self, Self::Station { .. })
+    }
+}
+
+impl QueueItem {
+    /// See [`MediaSource::is_live`].
+    pub fn is_live(&self) -> bool {
+        self.source.is_live()
+    }
 }
 
 /// What the resolver searches for: a track's metadata.
@@ -3995,6 +4025,15 @@ pub struct PlaybackState {
     /// (`QueueSnapshot::suggested`). Only with `shuffle`.
     #[serde(default)]
     pub smart_shuffle: bool,
+    /// The current item is live (a radio station): no length, no seek bar, a LIVE mark.
+    #[serde(default)]
+    pub live: bool,
+    /// What the live station says plays now (its ICY "now playing" title), shown under its name.
+    #[serde(default)]
+    pub stream_title: Option<String>,
+    /// The live station dropped and is being connected again.
+    #[serde(default)]
+    pub reconnecting: bool,
 }
 
 /// The sleep timer (M46.8).
@@ -4105,6 +4144,9 @@ pub enum EngineCommand {
         fade_ms: f64,
         /// Measure this song's loudness and report it (it isn't known yet).
         measure: bool,
+        /// A live stream (a radio station): no length, no seeking, never an end of its own.
+        #[serde(default)]
+        live: bool,
     },
     /// Plays a YouTube video in the embedded player hosted at `embed_url` (webview only). Only its
     /// volume can change: `gain_db` scales it down, never up.
@@ -4151,6 +4193,12 @@ pub enum EngineCommand {
     #[serde(rename_all = "camelCase")]
     FadeOut {
         fade_ms: f64,
+    },
+    /// What the media session (notification, lock screen) shows for the item playing: a live
+    /// station's name, with what it says plays now under it.
+    NowPlaying {
+        title: String,
+        artist: Option<String>,
     },
     Stop,
 }
@@ -9243,6 +9291,134 @@ pub struct PodcastSearchResult {
     pub artwork_url: Option<String>,
     pub description: Option<String>,
     pub subscribed: bool,
+}
+
+// ---- Internet radio (`radio.directory`) ----
+
+/// A radio station a directory lists. It plays as a live queue item (`MediaSource::Station`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct RadioStation {
+    /// The directory's id for it.
+    pub id: String,
+    /// The provider that listed it, and its name.
+    pub provider_id: String,
+    pub provider_name: String,
+    pub name: String,
+    /// The stream (http(s)): MP3, AAC, Ogg or an HLS playlist.
+    pub url: String,
+    pub homepage: Option<String>,
+    /// Its logo, through the cover cache.
+    pub favicon_url: Option<String>,
+    pub country: Option<String>,
+    /// ISO 3166-1 alpha-2, upper case.
+    pub country_code: Option<String>,
+    pub languages: Vec<String>,
+    pub tags: Vec<String>,
+    /// "MP3", "AAC", "OGG"...
+    pub codec: Option<String>,
+    pub bitrate_kbps: Option<u32>,
+    /// The stream is an HLS playlist.
+    pub hls: bool,
+    pub votes: Option<u32>,
+    pub clicks: Option<u32>,
+}
+
+impl RadioStation {
+    /// Where it plays from: a live source naming the station and its directory.
+    pub fn source(&self) -> MediaSource {
+        MediaSource::Station {
+            url: self.url.clone(),
+            station_id: Some(self.id.clone()),
+            provider_id: Some(self.provider_id.clone()),
+            homepage: self.homepage.clone(),
+        }
+    }
+
+    /// The station as a queue item: its name, its logo, no length.
+    pub fn queue_item(&self) -> QueueItemInput {
+        QueueItemInput {
+            title: self.name.clone(),
+            artist: None,
+            album: None,
+            duration_ms: None,
+            artwork_url: self.favicon_url.clone(),
+            media_kind: MediaKind::Audio,
+            source: self.source(),
+            explicit: false,
+        }
+    }
+
+    /// The station as Favorites and playlists keep it.
+    pub fn track(&self) -> TrackInput {
+        TrackInput {
+            title: self.name.clone(),
+            artist: None,
+            album: None,
+            duration_ms: None,
+            artwork_url: self.favicon_url.clone(),
+            source: Some(self.source()),
+            explicit: false,
+        }
+    }
+}
+
+/// Which stations to list.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub enum RadioList {
+    /// By name (`value`).
+    Search,
+    /// Most voted for.
+    Votes,
+    /// Most listened to.
+    Clicks,
+    /// Listened to more than they used to be.
+    Trending,
+    /// A country's stations (`value`: its ISO code).
+    Country,
+    /// In a language (`value`: its name, as the directory gives it).
+    Language,
+    /// With a tag (`value`).
+    Tag,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct RadioRequest {
+    pub list: RadioList,
+    #[serde(default)]
+    pub value: String,
+    /// From 1.
+    pub page: u32,
+}
+
+/// One page of stations, from every directory, and the directories that failed.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct RadioPage {
+    pub stations: Vec<RadioStation>,
+    pub has_more: bool,
+    pub failures: Vec<SourceFailure>,
+}
+
+/// What stations can be listed by: countries, languages, tags.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub enum RadioFacetKind {
+    Country,
+    Language,
+    Tag,
+}
+
+/// A country, language or tag, with how many stations it has.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct RadioFacet {
+    /// What to list it by (`RadioRequest::value`): an ISO code, a language or tag name.
+    pub id: String,
+    pub name: String,
+    pub stations: u32,
 }
 
 // ---- Watch: video playback (M38) ----

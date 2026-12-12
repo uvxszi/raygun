@@ -1,0 +1,16 @@
+{
+  "id": "dev.raygun.radio-browser",
+  "name": "Radio Browser",
+  "version": "1.0.0",
+  "apiVersion": 1,
+  "runtime": "js",
+  "entry": "dist/index.js",
+  "description": "Internet radio from Radio Browser's open, community-kept directory of stations: found by name or tag, the most voted for, listened to and trending, and listed by country, language or tag. No account needed.",
+  "author": "Raygun",
+  "website": "https://www.radio-browser.info",
+  "provides": ["radio.directory"],
+  "permissions": {
+    "net": ["all.api.radio-browser.info", "*.api.radio-browser.info"]
+  },
+  "contentRating": "suggestive"
+}

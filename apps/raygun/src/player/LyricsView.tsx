@@ -14,6 +14,7 @@ import type { ShownTranslation } from '../sound/lyricsTranslation';
 import { TranslatedPlain } from '../sound/TranslatedLines';
 import { useSongEditStore } from '../sound/songEditStore';
 import { heardLines, useSongTranscription } from '../sound/useSongTranscription';
+import { isStation } from './liveStation';
 import { trackQueryFor, useLyricsFor } from './lyricsQuery';
 import { usePlayerUiStore } from './playerUiStore';
 import { useLyricsLook } from './playerView';
@@ -32,7 +33,20 @@ type LyricsViewProps = {
  * Lyrics for the playing item: synced lines follow playback, tapping one seeks there. Text is
  * sized by the width it has, at any window size, zoom or orientation; Settings → Player moves it.
  */
-export const LyricsView: FC<LyricsViewProps> = ({ item, variant = 'sheet' }) => {
+export const LyricsView: FC<LyricsViewProps> = (props) =>
+  // A live station has no words to look up: what plays on it changes all the time.
+  isStation(props.item) ? <StationWords /> : <SongLyrics {...props} />;
+
+const StationWords: FC = () => {
+  const { t } = useTranslation();
+  return (
+    <p data-testid="station-lyrics" className="text-muted p-6 text-center text-sm">
+      {t('radio.noLyrics')}
+    </p>
+  );
+};
+
+const SongLyrics: FC<LyricsViewProps> = ({ item, variant = 'sheet' }) => {
   const { t } = useTranslation();
   const query = trackQueryFor(item);
   const lyrics = useLyricsFor(query);

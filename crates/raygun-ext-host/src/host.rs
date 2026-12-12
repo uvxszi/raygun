@@ -3579,12 +3579,15 @@ fn parse_translation(
     })
 }
 
-/// Sources an extension may hand out: web streams and YouTube ids, never local files or lookups.
+/// Sources an extension may hand out as songs: web streams and YouTube ids, never local files or
+/// lookups, nor stations (those come from `radio.directory` providers, as stations).
 pub(crate) fn allowed_source(source: &MediaSource) -> bool {
     match source {
         MediaSource::Url { url, .. } => is_web_url(url),
         MediaSource::YouTube { .. } => true,
-        MediaSource::LocalFile { .. } | MediaSource::Lookup { .. } => false,
+        MediaSource::LocalFile { .. }
+        | MediaSource::Lookup { .. }
+        | MediaSource::Station { .. } => false,
     }
 }
 

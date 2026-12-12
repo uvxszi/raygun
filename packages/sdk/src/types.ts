@@ -797,6 +797,63 @@ export type AudiobookDirectoryProvider = ProviderBase & {
   chapters?(args: { id: string }): Promise<AudiobookDetails>;
 };
 
+// ---- Internet radio: live stations ----
+
+/**
+ * A live radio station. Raygun plays `url` as a live stream (no length, no seeking, connected
+ * again when it drops) and reads its ICY "now playing" titles itself.
+ */
+export type RadioStation = {
+  /** Stable across servers and versions: it is how `played` names the station. */
+  id: string;
+  name: string;
+  /** The stream itself (http(s)), playlists already resolved. */
+  url: string;
+  homepage?: string | null;
+  /** The station's logo (http(s)). */
+  favicon?: string | null;
+  country?: string | null;
+  /** ISO 3166-1 alpha-2. */
+  countryCode?: string | null;
+  /** Names, or one comma-separated text. */
+  languages?: string[] | string;
+  /** Names, or one comma-separated text. A tag such as `adult` or `xxx` hides it unless 18+ is on. */
+  tags?: string[] | string;
+  codec?: string | null;
+  bitrateKbps?: number | null;
+  /** An HLS stream (`.m3u8`). */
+  hls?: boolean;
+  votes?: number | null;
+  clicks?: number | null;
+  /** For adults: hidden while the user's 18+ switch is off. */
+  nsfw?: boolean;
+};
+
+export type RadioStationPage = { stations: RadioStation[]; hasMore: boolean };
+
+/** A country (`id` ISO 3166-1 alpha-2), language or tag stations are listed by. */
+export type RadioFacet = { id: string; name: string; stations: number };
+
+/**
+ * Internet radio stations (`radio.directory`): found by name, the top lists, and by country,
+ * language or tag. `played` is called once when a station this provider listed starts playing,
+ * for directories that count listens.
+ */
+export type RadioDirectoryProvider = ProviderBase & {
+  kind: 'radio.directory';
+  search(args: { query: string; page: number }): Promise<RadioStationPage>;
+  top(args: { list: 'votes' | 'clicks' | 'trending'; page: number }): Promise<RadioStationPage>;
+  browse?(args: {
+    by: 'country' | 'language' | 'tag';
+    value: string;
+    page: number;
+  }): Promise<RadioStationPage>;
+  facets?(args: { by: 'country' | 'language' | 'tag'; query: string }): Promise<{
+    facets: RadioFacet[];
+  }>;
+  played?(args: { id: string }): Promise<void>;
+};
+
 // ---- Dictionaries: words looked up in the book reader ----
 
 /** How a word sounds: IPA, a recording, or both. */
@@ -953,6 +1010,7 @@ export type Provider =
   | MangaSourceProvider
   | NovelSourceProvider
   | PodcastDirectoryProvider
+  | RadioDirectoryProvider
   | VideoSourceProvider
   | VideoStreamsProvider;
 export type ProviderKind = Provider['kind'];

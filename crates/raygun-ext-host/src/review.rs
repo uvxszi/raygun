@@ -19,6 +19,7 @@ use crate::host::{
 use crate::manga::{self, MANGA_SOURCE};
 use crate::novel::{NOVEL_SOURCE, PassageBlock, parse_passage};
 use crate::podcast::{PODCAST_DIRECTORY, parse_results};
+use crate::radio::{self, RADIO_DIRECTORY};
 use crate::video::{self, STREAMS_TIMEOUT, VIDEO_SOURCE, VIDEO_STREAMS};
 use crate::{CATALOG_SEARCH_TIMEOUT, INTERACTIVE_TIMEOUT};
 
@@ -102,6 +103,8 @@ const BOOK_CHAPTER: &str = "an http(s) audioUrl";
 const COMMENT: &str = "an author and a text";
 const ENTRY: &str = "a word, and a meaning with a definition";
 const ANSWER: &str = "a result (text, or { text, tex })";
+const STATION: &str = "an id, a name and an http(s) url";
+const FACET: &str = "a name or an id";
 
 /// How the app reads `method`'s answer from a provider of `kind`; `None` for a call the app never
 /// makes.
@@ -320,6 +323,26 @@ pub fn review(kind: &str, method: &str, answer: &Value) -> Option<Review> {
                 "no book: it needs a title (and chapters with audio)",
             )
         }
+        (RADIO_DIRECTORY, "search" | "top" | "browse") => {
+            let review = listing("stations", STATION, answer, Some("stations"), |value| {
+                radio::parse_page(value).stations.len()
+            });
+            let adult = radio::parse_page(answer)
+                .stations
+                .iter()
+                .filter(|station| station.adult)
+                .count();
+            let review = with_note(
+                review,
+                adult > 0,
+                &format!("{adult} are for adults: hidden while 18+ content is off"),
+            );
+            with_links(review, answer, "stations", "favicon")
+        }
+        (RADIO_DIRECTORY, "facets") => listing("facets", FACET, answer, Some("facets"), |value| {
+            radio::parse_facets(value).len()
+        }),
+        (RADIO_DIRECTORY, "played") => single("answer", "nothing", true),
         (DICTIONARY, "define") => listing("entries", ENTRY, answer, Some("entries"), |value| {
             dictionary::parse_entries(value, "en").len()
         }),
@@ -337,7 +360,7 @@ pub fn time_limit(kind: &str, method: &str) -> Duration {
         (MUSIC_METADATA, "album" | "playlist") => CALL_TIMEOUT,
         (
             MUSIC_METADATA | MUSIC_STREAM | LYRICS | MUSIC_INFO | AUDIOBOOK_DIRECTORY | DICTIONARY
-            | ANSWERS,
+            | ANSWERS | RADIO_DIRECTORY,
             _,
         )
         | (MUSIC_CHARTS, "tagSongs")
@@ -779,8 +802,8 @@ mod tests {
         )))
         .unwrap();
         let kinds = kinds.as_object().unwrap();
-        // Fifteen kinds of providers, and site scripts (`crate::site`), which have no calls.
-        assert_eq!(kinds.len(), 16);
+        // Sixteen kinds of providers, and site scripts (`crate::site`), which have no calls.
+        assert_eq!(kinds.len(), 17);
         assert!(
             kinds["site.scripts"]["required"]
                 .as_array()

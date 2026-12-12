@@ -375,6 +375,9 @@ export const bindingsMock = {
   commands: {
     appInfo: vi.fn(),
     musicCharts: vi.fn(),
+    radioStations: vi.fn(),
+    radioFacets: vi.fn(),
+    radioPlay: vi.fn(),
     musicChart: vi.fn(),
     musicTrackTags: vi.fn(),
     musicTagsFor: vi.fn(),

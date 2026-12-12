@@ -23,6 +23,8 @@ import { tidyCredit } from '../music/artists';
 import { ExplicitMark } from '../music/ExplicitMark';
 import { FavoriteButton } from '../player/FavoriteButton';
 import { formatTime } from '../player/formatTime';
+import { LiveBar } from '../player/LiveBar';
+import { useLiveByline } from '../player/liveStation';
 import { useLivePosition } from '../player/useLivePosition';
 import {
   isActive,
@@ -70,6 +72,8 @@ const SeekBar: FC = () => {
     void sendControl({ type: 'seek', positionMs: scrubMs });
     setScrubMs(null);
   };
+  // A live station has no length to seek in.
+  if (state?.live) return <LiveBar variant="sheet" className="text-white/85" />;
   return (
     <div className="flex flex-col gap-0.5">
       <div className="flex justify-between text-[calc(clamp(11px,3.4vw,1.1rem)*var(--text-scale,1))] text-white/85 tabular-nums">
@@ -103,6 +107,7 @@ export const MiniplayerWindow: FC = () => {
   const { t } = useTranslation();
   const client = useQueryClient();
   const item = useCurrentItem();
+  const liveByline = useLiveByline();
   const playing = usePlayerSelect(isActive);
   const volume = usePlayerSelect((state) => state?.volume ?? 1);
   const shuffle = usePlayerSelect((state) => state?.shuffle ?? false);
@@ -242,7 +247,7 @@ export const MiniplayerWindow: FC = () => {
                 {item.explicit && <ExplicitMark />}
               </span>
               <p className="text-muted mt-[clamp(0.125rem,1.2vw,0.5rem)] truncate text-[calc(clamp(0.85rem,4.4vw,1.75rem)*var(--text-scale,1))]">
-                {tidyCredit(item.artist ?? '')}
+                {liveByline ?? tidyCredit(item.artist ?? '')}
               </p>
             </div>
             <FavoriteButton item={item} compact />

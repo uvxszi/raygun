@@ -9,6 +9,7 @@ import {
   LibraryBig,
   Mic,
   Music,
+  Radio,
   Sparkles,
   TrendingUp,
 } from 'lucide-react';
@@ -172,6 +173,7 @@ export const BrowseAll: FC = () => {
         ...searchLink('music', 'audiobooks'),
       },
       { title: t('discover.podcasts'), icon: Mic, ...searchLink('music', 'podcasts') },
+      { title: t('discover.radio'), icon: Radio, to: '/radio' },
       { title: t('discover.comics'), icon: LibraryBig, ...searchLink('manga') },
       { title: t('discover.books'), icon: BookOpen, ...searchLink('novel') },
       { title: t('discover.videos'), icon: Clapperboard, ...searchLink('video') },

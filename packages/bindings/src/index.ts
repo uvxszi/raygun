@@ -514,6 +514,15 @@ export const commands = {
 	serverSyncNow: (id: string) => typedError<ServerSyncStatus, string>(__TAURI_INVOKE("server_sync_now", { id })),
 	/**  Plays the queue a server keeps, paused where it was; how many songs it holds. */
 	serverQueueTake: (id: string) => typedError<number, string>(__TAURI_INVOKE("server_queue_take", { id })),
+	/**
+	 *  Lists stations (`radio.directory`): by name, the most voted for, listened to or trending,
+	 *  or a country's, a language's or a tag's.
+	 */
+	radioStations: (request: RadioRequest) => typedError<RadioPage, string>(__TAURI_INVOKE("radio_stations", { request })),
+	/**  The countries, languages or tags stations can be listed by, those naming `query` first. */
+	radioFacets: (kind: RadioFacetKind, query: string) => typedError<RadioFacet[], string>(__TAURI_INVOKE("radio_facets", { kind, query })),
+	/**  Plays `stations` as the queue from `start_index`: each a live item. */
+	radioPlay: (stations: RadioStation[], startIndex: number) => __TAURI_INVOKE<void>("radio_play", { stations, startIndex }),
 	/**  Matches imported songs against the music sources (M46.21). */
 	importMatch: (songs: ImportedSong[]) => typedError<MatchedSong[], string>(__TAURI_INVOKE("import_match", { songs })),
 	/**
@@ -3864,7 +3873,9 @@ endMs: number | null;
 /**  Fade from what plays now into this song over this long (a crossfade), ms; 0 cuts. */
 fadeMs: number | null; 
 /**  Measure this song's loudness and report it (it isn't known yet). */
-measure: boolean } | 
+measure: boolean; 
+/**  A live stream (a radio station): no length, no seeking, never an end of its own. */
+live?: boolean } | 
 /**
  *  Plays a YouTube video in the embedded player hosted at `embed_url` (webview only). Only its
  *  volume can change: `gain_db` scales it down, never up.
@@ -3879,7 +3890,12 @@ measure: boolean } |
 /**  The playing song's end trim changed, ms. */
 { type: "setEnd"; endMs: number | null } | 
 /**  Fades the playing song out over `fade_ms`, then stops (another engine takes over). */
-{ type: "fadeOut"; fadeMs: number | null } | { type: "stop" };
+{ type: "fadeOut"; fadeMs: number | null } | 
+/**
+ *  What the media session (notification, lock screen) shows for the item playing: a live
+ *  station's name, with what it says plays now under it.
+ */
+{ type: "nowPlaying"; title: string; artist: string | null } | { type: "stop" };
 
 /**  An instruction for the playback engine running in the webview. */
 export type EngineCommandEvent = EngineCommand;
@@ -5333,7 +5349,20 @@ export type MediaSource =
 /**  A YouTube video, played through YouTube's embedded player (M08). */
 { kind: "youTube"; videoId: string } | 
 /**  No stream yet: the resolver finds one from `music.stream` providers when it plays (M14). */
-{ kind: "lookup"; title: string; artist: string | null; album: string | null; durationMs: number | null };
+{ kind: "lookup"; title: string; artist: string | null; album: string | null; durationMs: number | null } | 
+/**
+ *  A live stream: an internet radio station a `radio.directory` lists. It has no length and
+ *  no end; it never seeks, crossfades, trims, downloads or records, and it's connected
+ *  again when it drops.
+ */
+{ kind: "station"; url: string; 
+/**
+ *  The directory's id for the station, and the provider that listed it: it hears when
+ *  the station plays (`played`).
+ */
+stationId?: string | null; providerId?: string | null; 
+/**  The station's own website. */
+homepage?: string | null };
 
 /**
  *  A Mihon extension's APK, downloaded and checked against its store: its package, version and
@@ -6065,6 +6094,12 @@ export type PlaybackState = {
 	 *  (`QueueSnapshot::suggested`). Only with `shuffle`.
 	 */
 	smartShuffle?: boolean,
+	/**  The current item is live (a radio station): no length, no seek bar, a LIVE mark. */
+	live?: boolean,
+	/**  What the live station says plays now (its ICY "now playing" title), shown under its name. */
+	streamTitle?: string | null,
+	/**  The live station dropped and is being connected again. */
+	reconnecting?: boolean,
 };
 
 /**  The canonical player state changed. */
@@ -6393,6 +6428,75 @@ export type QuickAccessNames = {
 	favorites: string,
 	downloaded: string,
 	localFiles: string,
+};
+
+/**  A country, language or tag, with how many stations it has. */
+export type RadioFacet = {
+	/**  What to list it by (`RadioRequest::value`): an ISO code, a language or tag name. */
+	id: string,
+	name: string,
+	stations: number,
+};
+
+/**  What stations can be listed by: countries, languages, tags. */
+export type RadioFacetKind = "country" | "language" | "tag";
+
+/**  Which stations to list. */
+export type RadioList = 
+/**  By name (`value`). */
+"search" | 
+/**  Most voted for. */
+"votes" | 
+/**  Most listened to. */
+"clicks" | 
+/**  Listened to more than they used to be. */
+"trending" | 
+/**  A country's stations (`value`: its ISO code). */
+"country" | 
+/**  In a language (`value`: its name, as the directory gives it). */
+"language" | 
+/**  With a tag (`value`). */
+"tag";
+
+/**  One page of stations, from every directory, and the directories that failed. */
+export type RadioPage = {
+	stations: RadioStation[],
+	hasMore: boolean,
+	failures: SourceFailure[],
+};
+
+export type RadioRequest = {
+	list: RadioList,
+	value?: string,
+	/**  From 1. */
+	page: number,
+};
+
+/**  A radio station a directory lists. It plays as a live queue item (`MediaSource::Station`). */
+export type RadioStation = {
+	/**  The directory's id for it. */
+	id: string,
+	/**  The provider that listed it, and its name. */
+	providerId: string,
+	providerName: string,
+	name: string,
+	/**  The stream (http(s)): MP3, AAC, Ogg or an HLS playlist. */
+	url: string,
+	homepage: string | null,
+	/**  Its logo, through the cover cache. */
+	faviconUrl: string | null,
+	country: string | null,
+	/**  ISO 3166-1 alpha-2, upper case. */
+	countryCode: string | null,
+	languages: string[],
+	tags: string[],
+	/**  "MP3", "AAC", "OGG"... */
+	codec: string | null,
+	bitrateKbps: number | null,
+	/**  The stream is an HLS playlist. */
+	hls: boolean,
+	votes: number | null,
+	clicks: number | null,
 };
 
 /**  The parts of the audio library quick access lists; pinned ones show whatever these say. */

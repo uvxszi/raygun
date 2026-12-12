@@ -1395,6 +1395,9 @@ mod tests {
             skipped_item_id: None,
             waiting: false,
             smart_shuffle: false,
+            live: false,
+            stream_title: None,
+            reconnecting: false,
         };
         let Some(ConnectCommand::Replace {
             items,
@@ -1475,6 +1478,9 @@ mod tests {
             skipped_item_id: None,
             waiting: false,
             smart_shuffle: false,
+            live: false,
+            stream_title: None,
+            reconnecting: false,
         }
     }
 

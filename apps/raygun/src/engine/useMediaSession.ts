@@ -94,6 +94,7 @@ export const useMediaSession = () => {
   useEffect(() => {
     if (!enabled || !session) return;
     let shownItem: QueueItem | CastStatus | undefined | null = null;
+    let shownArtist = '';
     const sync = () => {
       const cast = useVideoPlayerStore.getState().cast;
       if (cast) {
@@ -103,12 +104,15 @@ export const useMediaSession = () => {
       }
       const state = shownState(client);
       const item = shownQueue(client)?.items.find((each) => each.id === state?.currentItemId);
-      if (item !== shownItem && typeof MediaMetadata !== 'undefined') {
+      // A live station shows what it says plays now under its name.
+      const artist = state?.live ? (state.streamTitle ?? '') : (item?.artist ?? '');
+      if ((item !== shownItem || artist !== shownArtist) && typeof MediaMetadata !== 'undefined') {
         shownItem = item;
+        shownArtist = artist;
         session.metadata = item
           ? new MediaMetadata({
               title: item.title,
-              artist: item.artist ?? '',
+              artist,
               album: item.album ?? '',
               artwork: item.artworkUrl ? [{ src: item.artworkUrl, sizes: '512x512' }] : [],
             })

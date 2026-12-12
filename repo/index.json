@@ -735,6 +735,28 @@
       "size": 3349
     },
     {
+      "id": "dev.raygun.radio-browser",
+      "name": "Radio Browser",
+      "version": "1.0.0",
+      "apiVersion": 1,
+      "description": "Internet radio from Radio Browser's open, community-kept directory of stations: found by name or tag, the most voted for, listened to and trending, and listed by country, language or tag. No account needed.",
+      "author": "Raygun",
+      "provides": [
+        "radio.directory"
+      ],
+      "permissions": {
+        "net": [
+          "all.api.radio-browser.info",
+          "*.api.radio-browser.info"
+        ],
+        "webview": false
+      },
+      "contentRating": "suggestive",
+      "package": "packages/dev.raygun.radio-browser-1.0.0.zip",
+      "sha256": "2b7756b3f1fa6b38268ef045e50619af41ad78b0fba5174ea9643047345ee53c",
+      "size": 3314
+    },
+    {
       "id": "dev.raygun.saylor",
       "name": "Saylor Academy Open Textbooks",
       "version": "1.0.0",

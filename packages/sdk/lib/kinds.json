@@ -179,5 +179,17 @@
       "subject": { "subject": "", "page": 1 },
       "chapters": { "id": "" }
     }
+  },
+  "radio.directory": {
+    "label": "Internet radio stations to find and play",
+    "required": ["search", "top"],
+    "optional": ["browse", "facets", "played"],
+    "args": {
+      "search": { "query": "", "page": 1 },
+      "top": { "list": "votes", "page": 1 },
+      "browse": { "by": "tag", "value": "jazz", "page": 1 },
+      "facets": { "by": "country", "query": "" },
+      "played": { "id": "" }
+    }
   }
 }

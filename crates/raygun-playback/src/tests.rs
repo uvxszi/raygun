@@ -1460,3 +1460,252 @@ fn removed_and_cleared_suggestions_are_forgotten_and_restores_mark_them_again() 
     assert_eq!(suggested_titles(&restored), ["x"]);
     assert_eq!(restored.suggested_indexes(), [2]);
 }
+
+// ---- Live stations ----
+
+fn station(name: &str) -> QueueItemInput {
+    QueueItemInput {
+        explicit: false,
+        title: name.into(),
+        artist: None,
+        album: None,
+        duration_ms: None,
+        artwork_url: None,
+        media_kind: MediaKind::Audio,
+        source: MediaSource::Station {
+            url: format!("https://radio.example/{name}"),
+            station_id: Some(name.into()),
+            provider_id: Some("dev.example.radio/stations".into()),
+            homepage: None,
+        },
+    }
+}
+
+fn reconnect_after(effects: &[Effect]) -> Option<f64> {
+    effects.iter().find_map(|effect| match effect {
+        Effect::Reconnect { after_ms, .. } => Some(*after_ms),
+        _ => None,
+    })
+}
+
+#[test]
+fn a_live_station_has_no_length_no_seeking_and_no_end_of_its_own() {
+    let mut core = PlaybackCore::new(1);
+    core.set_crossfade(6_000.0);
+    core.replace_at(
+        vec![station("jazz"), input("song")],
+        Some(0),
+        false,
+        42_000.0,
+    );
+    let state = core.state();
+    assert!(state.live);
+    assert_eq!(state.position_ms, 0.0, "a station plays what's on now");
+    assert_eq!(state.duration_ms, None);
+    report(&mut core, EngineEvent::Playing);
+    report(
+        &mut core,
+        EngineEvent::Progress {
+            position_ms: 5_000.0,
+            duration_ms: Some(6_000.0),
+        },
+    );
+    assert_eq!(
+        core.state().duration_ms,
+        None,
+        "an engine's guess is no length"
+    );
+    assert!(core.seek(1_000.0).is_empty());
+    core.set_end(core.load_id(), Some(5_500.0));
+    // Near what an engine called its end nothing crossfades.
+    let effects = report(
+        &mut core,
+        EngineEvent::Progress {
+            position_ms: 5_800.0,
+            duration_ms: None,
+        },
+    );
+    assert_eq!(loaded(&effects), None);
+    assert_eq!(current_title(&core), Some("jazz".into()));
+}
+
+#[test]
+fn songs_never_crossfade_into_a_station() {
+    let mut core = PlaybackCore::new(1);
+    core.set_crossfade(6_000.0);
+    core.replace(vec![input("song"), station("jazz")], Some(0), false);
+    report(&mut core, EngineEvent::Playing);
+    let effects = report(
+        &mut core,
+        EngineEvent::Progress {
+            position_ms: 176_000.0,
+            duration_ms: Some(180_000.0),
+        },
+    );
+    assert_eq!(loaded(&effects), None, "the song plays to its end");
+    let effects = report(&mut core, EngineEvent::Ended);
+    let load = effects.iter().find_map(|effect| match effect {
+        Effect::Load { item, fade_ms, .. } => Some((item.title.clone(), *fade_ms)),
+        _ => None,
+    });
+    assert_eq!(load, Some(("jazz".into(), 0.0)));
+}
+
+#[test]
+fn a_station_that_drops_is_connected_again_with_longer_waits() {
+    let mut core = PlaybackCore::new(1);
+    core.replace(vec![station("jazz"), input("song")], Some(0), false);
+    report(&mut core, EngineEvent::Playing);
+    let first = core.load_id();
+    let effects = report(&mut core, EngineEvent::Ended);
+    assert_eq!(reconnect_after(&effects), Some(LIVE_RETRY_MS[0]));
+    let state = core.state();
+    assert!(state.reconnecting && state.waiting);
+    assert_eq!(state.status, PlaybackStatus::Buffering);
+    assert_eq!(current_title(&core), Some("jazz".into()), "no skip");
+    let effects = core.reconnect(first);
+    assert_eq!(
+        loaded(&effects).map(|(_, title)| title),
+        Some("jazz".into())
+    );
+    assert!(core.state().reconnecting);
+    // It fails again: the next wait is longer.
+    let effects = report(
+        &mut core,
+        EngineEvent::Error {
+            message: "connection reset".into(),
+        },
+    );
+    assert_eq!(reconnect_after(&effects), Some(LIVE_RETRY_MS[1]));
+    let effects = core.reconnect(core.load_id());
+    assert!(loaded(&effects).is_some());
+    report(&mut core, EngineEvent::Playing);
+    assert!(!core.state().reconnecting);
+    // Playing steadily for a while starts the tries afresh.
+    report(
+        &mut core,
+        EngineEvent::Progress {
+            position_ms: 31_000.0,
+            duration_ms: None,
+        },
+    );
+    let effects = report(&mut core, EngineEvent::Ended);
+    assert_eq!(reconnect_after(&effects), Some(LIVE_RETRY_MS[0]));
+    // A reconnect for an older load does nothing.
+    assert!(core.reconnect(first).is_empty());
+}
+
+#[test]
+fn a_station_that_never_comes_back_fails_like_any_item() {
+    let mut core = PlaybackCore::new(1);
+    core.replace(vec![station("jazz"), input("song")], Some(0), false);
+    for _ in 0..LIVE_RETRY_MS.len() {
+        let effects = report(
+            &mut core,
+            EngineEvent::Error {
+                message: "refused".into(),
+            },
+        );
+        assert!(reconnect_after(&effects).is_some());
+        core.reconnect(core.load_id());
+    }
+    let effects = report(
+        &mut core,
+        EngineEvent::Error {
+            message: "refused".into(),
+        },
+    );
+    assert_eq!(reconnect_after(&effects), None);
+    assert_eq!(
+        loaded(&effects).map(|(_, title)| title),
+        Some("song".into())
+    );
+}
+
+#[test]
+fn pausing_a_station_waits_and_play_connects_it_afresh() {
+    let mut core = PlaybackCore::new(1);
+    core.replace(vec![station("jazz")], Some(0), false);
+    report(&mut core, EngineEvent::Playing);
+    core.pause();
+    report(&mut core, EngineEvent::Paused);
+    let effects = core.play();
+    assert!(
+        loaded(&effects).is_some(),
+        "resumes live, not where it paused"
+    );
+    // Dropped while waiting to reconnect, then paused: no reconnect, Play connects.
+    report(&mut core, EngineEvent::Playing);
+    let effects = report(&mut core, EngineEvent::Ended);
+    let load_id = core.load_id();
+    assert!(reconnect_after(&effects).is_some());
+    core.pause();
+    assert!(!core.state().reconnecting);
+    assert!(core.reconnect(load_id).is_empty());
+    assert!(loaded(&core.play()).is_some());
+}
+
+#[test]
+fn a_stalled_station_is_connected_again() {
+    let mut core = PlaybackCore::new(1);
+    core.replace(vec![station("jazz")], Some(0), false);
+    report(&mut core, EngineEvent::Playing);
+    core.watchdog(0.0);
+    let effects = core.watchdog(STALL_MS + 1.0);
+    assert!(reconnect_after(&effects).is_some());
+    assert!(
+        !effects
+            .iter()
+            .any(|effect| matches!(effect, Effect::Engine(EngineCommand::Seek { .. })))
+    );
+}
+
+#[test]
+fn now_playing_titles_follow_the_station() {
+    let mut core = PlaybackCore::new(1);
+    core.replace(vec![station("jazz"), input("song")], Some(0), false);
+    let load_id = core.load_id();
+    let effects = core.set_stream_title(load_id, Some(" Miles Davis - So What ".into()));
+    assert!(effects.contains(&Effect::Engine(EngineCommand::NowPlaying {
+        title: "jazz".into(),
+        artist: Some("Miles Davis - So What".into()),
+    })));
+    assert_eq!(
+        core.state().stream_title.as_deref(),
+        Some("Miles Davis - So What")
+    );
+    assert!(
+        core.set_stream_title(load_id, Some("Miles Davis - So What".into()))
+            .is_empty()
+    );
+    assert!(
+        core.set_stream_title(load_id + 1, Some("Other".into()))
+            .is_empty()
+    );
+    core.next();
+    assert_eq!(core.state().stream_title, None);
+    assert!(!core.state().live);
+    assert!(
+        core.set_stream_title(core.load_id(), Some("x".into()))
+            .is_empty()
+    );
+}
+
+#[test]
+fn previous_on_a_station_goes_to_the_item_before() {
+    let mut core = PlaybackCore::new(1);
+    core.replace(vec![input("song"), station("jazz")], Some(1), false);
+    report(&mut core, EngineEvent::Playing);
+    report(
+        &mut core,
+        EngineEvent::Progress {
+            position_ms: 60_000.0,
+            duration_ms: None,
+        },
+    );
+    let effects = core.previous();
+    assert_eq!(
+        loaded(&effects).map(|(_, title)| title),
+        Some("song".into())
+    );
+}

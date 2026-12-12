@@ -1161,6 +1161,7 @@ mod tests {
             "setEffects",
             "setTrackGain",
             "setEnd",
+            "nowPlaying",
             "setVolume",
             "setRate",
             "mediaState",

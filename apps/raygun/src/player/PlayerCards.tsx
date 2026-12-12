@@ -10,6 +10,7 @@ import { creditedArtists } from '../music/artists';
 import { Picture } from '../shell/Picture';
 import { Sheet } from '../shell/Sheet';
 import { CaptionsView } from './CaptionsView';
+import { isStation } from './liveStation';
 import { trackQueryFor, useLyricsFor } from './lyricsQuery';
 import { artistFacts, shownCredits, useArtistInfo, useSongCredits } from './musicInfo';
 import { useLyricsLook } from './playerView';
@@ -42,7 +43,7 @@ export const PlayerCards: FC<PlayerCardsProps> = ({ item, spoken, onLyrics }) =>
   <div data-testid="player-cards" className="flex w-full flex-col gap-4 pt-8">
     {spoken ? (
       <CaptionsCard spoken={spoken} onOpen={onLyrics} />
-    ) : (
+    ) : isStation(item) ? null : (
       <>
         <LyricsCard item={item} onOpen={onLyrics} />
         <ArtistCard credit={item.artist} />

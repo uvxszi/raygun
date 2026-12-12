@@ -162,6 +162,7 @@ export const createWebCore = async (options: WebCoreOptions): Promise<WebCore> =
     }
     switch (source.kind) {
       case 'url':
+      case 'station':
         return { kind: 'url', url: source.url };
       case 'youTube':
         return { kind: 'youTube', videoId: source.videoId };

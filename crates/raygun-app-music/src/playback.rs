@@ -92,6 +92,9 @@ struct Inner {
     refreshed_for: Option<u32>,
     /// SponsorBlock's parts of the load playing, when it's a YouTube video's.
     skips: Option<crate::sponsorblock::LoadSkips>,
+    /// The queue item of the live station whose directory last heard it played: connecting it
+    /// again after a drop isn't another listen.
+    station_heard: Option<String>,
 }
 
 pub struct PlaybackService {
@@ -164,6 +167,10 @@ struct Outbox {
     skip_segments: Option<Option<raygun_model::SkipSegments>>,
     /// A part of the song playing was just skipped.
     skipped: Option<raygun_model::SkippedSegment>,
+    /// The live station of a load dropped: connect it again after this long.
+    reconnect: Option<(u32, Duration)>,
+    /// A live station started playing: its directory hears it (`played`).
+    station_played: Option<MediaSource>,
 }
 
 impl Outbox {
@@ -197,6 +204,7 @@ impl PlaybackService {
                 ahead_next: 0,
                 refreshed_for: None,
                 skips: None,
+                station_heard: None,
             }),
             proxy,
             app,
@@ -400,6 +408,17 @@ impl PlaybackService {
             })
         };
         if let Some(load_id) = away {
+            // A live station isn't connected again while offline: it's passed over at once.
+            let live = self.lock().core.live();
+            if live {
+                self.run(|core| {
+                    core.fail(
+                        load_id,
+                        raygun_net::network_mode::OFFLINE_MESSAGE.to_owned(),
+                    )
+                });
+                return;
+            }
             self.report(EngineReport {
                 load_id,
                 event: EngineEvent::Error {
@@ -407,6 +426,34 @@ impl PlaybackService {
                 },
             });
         }
+    }
+
+    /// What the live station of load `load_id` says plays now (its ICY title, read by the
+    /// stream proxy): the player and the media session show it under the station's name.
+    pub fn stream_title(&self, load_id: u32, title: Option<String>) {
+        let outbox = {
+            let mut inner = self.lock();
+            let effects = inner.core.set_stream_title(load_id, title);
+            if effects.is_empty() {
+                return;
+            }
+            self.resolve(&mut inner, effects, Cause::Advance)
+        };
+        self.send(outbox);
+    }
+
+    /// The wait before connecting the live station of `load_id` again is over.
+    fn reconnect(&self, load_id: u32) {
+        let outbox = {
+            let mut inner = self.lock();
+            let effects = inner.core.reconnect(load_id);
+            if effects.is_empty() {
+                return;
+            }
+            tracing::info!(load_id, "connecting the station again");
+            self.resolve(&mut inner, effects, Cause::Advance)
+        };
+        self.send(outbox);
     }
 
     /// Raygun's webview went (Android: its activity, while the music plays on). A song playing in
@@ -1029,7 +1076,8 @@ impl PlaybackService {
             let Some(item) = inner.core.current_item().cloned() else {
                 return;
             };
-            if crate::sound::key(&TrackQuery::for_item(&item)) != key {
+            // A live station has no trims or gain of its own.
+            if item.is_live() || crate::sound::key(&TrackQuery::for_item(&item)) != key {
                 return;
             }
             let tuning = self.tuning(&inner.sound, &item);
@@ -1053,8 +1101,17 @@ impl PlaybackService {
         self.send(outbox);
     }
 
-    /// How `item` plays: its trims and gain (M46.12).
+    /// How `item` plays: its trims and gain (M46.12). A live station has none, and nothing to
+    /// measure.
     fn tuning(&self, sound: &SoundPrefs, item: &QueueItem) -> Tuning {
+        if item.is_live() {
+            return Tuning {
+                start_ms: 0.0,
+                end_ms: None,
+                gain_db: 0.0,
+                measure: false,
+            };
+        }
         let key = crate::sound::key(&TrackQuery::for_item(item));
         match self.app.try_state::<Arc<SoundService>>() {
             Some(service) => service.tuning(&key, sound),
@@ -1114,9 +1171,28 @@ impl PlaybackService {
             let mut rescued = None;
             let mut gave_up = None;
             let mut lost = None;
+            let mut station_played = None;
             let mut find_ahead = false;
             let mut skip = None;
+            let live = current && inner.core.live();
+            // A live station's offline drop isn't one to connect again from.
+            if live
+                && raygun_net::network_mode::offline()
+                && matches!(report.event, EngineEvent::Error { .. } | EngineEvent::Ended)
+            {
+                tracing::info!(load_id = report.load_id, "station stopped by offline mode");
+                let effects = inner.core.fail(
+                    report.load_id,
+                    raygun_net::network_mode::OFFLINE_MESSAGE.to_owned(),
+                );
+                let outbox = self.resolve(&mut inner, effects, Cause::AfterFailure);
+                drop(inner);
+                self.send(outbox);
+                return;
+            }
+            // A live station isn't a song played: no play counts or history.
             let counted = current
+                && !live
                 && match &report.event {
                     EngineEvent::Progress {
                         position_ms,
@@ -1213,6 +1289,13 @@ impl PlaybackService {
                 EngineEvent::Playing if current => {
                     // The songs around this one are found ahead now that it plays.
                     find_ahead = true;
+                    if let Some(item) = inner.core.current_item().filter(|item| item.is_live())
+                        && inner.station_heard.as_deref() != Some(item.id.as_str())
+                    {
+                        let (id, source) = (item.id.clone(), item.source.clone());
+                        inner.station_heard = Some(id);
+                        station_played = Some(source);
+                    }
                     if let Some(played) = inner.tracker.engine_playing(report.load_id) {
                         if played.rescued
                             && let Some(item) = inner.core.current_item().cloned()
@@ -1258,6 +1341,7 @@ impl PlaybackService {
                 }
             });
             let mut outbox = self.resolve(&mut inner, effects, cause);
+            outbox.station_played = station_played;
             outbox.skipped = skipped;
             outbox.verified = verified;
             outbox.played = played;
@@ -1323,12 +1407,10 @@ impl PlaybackService {
                 // nothing is marked, nothing looked for harder.
                 Err(_) if raygun_net::network_mode::offline() => {
                     tracing::info!(load_id, "not on the device while offline; passed over");
-                    let effects = inner.core.report(EngineReport {
+                    let effects = inner.core.fail(
                         load_id,
-                        event: EngineEvent::Error {
-                            message: raygun_net::network_mode::OFFLINE_MESSAGE.to_owned(),
-                        },
-                    });
+                        raygun_net::network_mode::OFFLINE_MESSAGE.to_owned(),
+                    );
                     self.resolve(&mut inner, effects, Cause::AfterFailure)
                 }
                 Err(message) => {
@@ -1551,6 +1633,10 @@ impl PlaybackService {
                     outbox.queue = Some(inner.core.queue());
                     outbox.find_ahead = true;
                 }
+                Effect::Reconnect { load_id, after_ms } => {
+                    outbox.reconnect =
+                        Some((load_id, Duration::from_millis(after_ms.max(0.0) as u64)));
+                }
             }
         }
         outbox
@@ -1636,6 +1722,21 @@ impl PlaybackService {
         if let Some(skipped) = outbox.skipped {
             tracing::debug!(category = ?skipped.segment.category, "skipped a part of the song");
             log_emit(crate::events::SkippedSegmentEvent(skipped).emit(&self.app));
+        }
+        if let Some((load_id, wait)) = outbox.reconnect {
+            tracing::info!(
+                load_id,
+                ?wait,
+                "the station dropped; connecting it again soon"
+            );
+            let app = self.app.clone();
+            tauri::async_runtime::spawn(async move {
+                tokio::time::sleep(wait).await;
+                app.state::<PlaybackService>().reconnect(load_id);
+            });
+        }
+        if let Some(source) = outbox.station_played {
+            crate::radio::heard(&self.app, source);
         }
     }
 
@@ -1875,8 +1976,15 @@ impl PlaybackService {
         // The song's trims and gain (M46.12): a song from its top starts at its start trim.
         let tuning = self.tuning(&inner.sound, item);
         inner.core.set_end(load_id, tuning.end_ms);
+        let live = source.is_live();
         let mut start_ms = start_ms.max(tuning.start_ms);
-        self.begin_skips(inner, outbox, load_id, item, source, &mut start_ms);
+        if live {
+            // A live station plays what's on now, faded into by nothing.
+            start_ms = 0.0;
+        } else {
+            self.begin_skips(inner, outbox, load_id, item, source, &mut start_ms);
+        }
+        let fade_ms = if live { 0.0 } else { fade_ms };
         outbox.engine.push((
             engine,
             EngineCommand::SetEffects {
@@ -1902,12 +2010,29 @@ impl PlaybackService {
                     MediaSource::Url { url, headers } if raygun_net::manifest::names_hls(url) => {
                         self.proxy.media().link(url, headers)
                     }
+                    MediaSource::Station { url, .. } if raygun_net::manifest::names_hls(url) => {
+                        self.proxy.media().link(url, &Default::default())
+                    }
                     _ => None,
+                };
+                let (url, hls) = match (hls, source) {
+                    (Some(hls), _) => (hls, true),
+                    // A station's "now playing" titles come out of its stream at the proxy.
+                    (None, MediaSource::Station { .. }) => {
+                        let app = self.app.clone();
+                        let titles: raygun_net::TitleSink = Arc::new(move |title| {
+                            if let Some(playback) = app.try_state::<PlaybackService>() {
+                                playback.stream_title(load_id, title);
+                            }
+                        });
+                        (self.proxy.register_station(source, titles), false)
+                    }
+                    (None, source) => (self.proxy.register(source), false),
                 };
                 EngineCommand::Load {
                     load_id,
-                    hls: hls.is_some(),
-                    url: hls.unwrap_or_else(|| self.proxy.register(source)),
+                    hls,
+                    url,
                     title: item.title.clone(),
                     artist: item.artist.clone(),
                     artwork_url: item.artwork_url.clone(),
@@ -1918,6 +2043,7 @@ impl PlaybackService {
                     end_ms: tuning.end_ms,
                     fade_ms,
                     measure: tuning.measure,
+                    live,
                 }
             }
         };
@@ -2198,7 +2324,10 @@ fn coverless(
     items
         .iter()
         .filter(|item| {
-            item.artwork_url.is_none() && item.media_kind == raygun_model::MediaKind::Audio
+            // A station's logo is its own; no song cover fits it.
+            item.artwork_url.is_none()
+                && item.media_kind == raygun_model::MediaKind::Audio
+                && !item.is_live()
         })
         .filter(|item| asked.insert(format!("{mark}{}", item.id)))
         .map(|item| (item.clone(), song_keys(item)))
@@ -2318,6 +2447,9 @@ mod tests {
             skipped_item_id: None,
             waiting: false,
             smart_shuffle: false,
+            live: false,
+            stream_title: None,
+            reconnecting: false,
         }
     }
 

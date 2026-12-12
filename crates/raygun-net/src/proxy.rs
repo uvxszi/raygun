@@ -38,6 +38,7 @@ use crate::images::{ImageError, fetch_image};
 use crate::manifest::{self, Manifest};
 use crate::page_cache::{PageCache, sniff_content_type};
 use crate::pdf::PdfStore;
+pub use radio::TitleSink;
 use torrent::TorrentLinks;
 use tower::ServiceExt;
 use tower_http::services::ServeFile;
@@ -73,6 +74,8 @@ const FORWARDED_RESPONSE_HEADERS: [header::HeaderName; 5] = [
 struct Registry {
     sources: HashMap<String, MediaSource>,
     order: VecDeque<String>,
+    /// Who hears what a registered radio station says plays now, by token.
+    titles: HashMap<String, TitleSink>,
 }
 
 /// A folder of files served at `/art/<name>`.
@@ -562,13 +565,27 @@ impl StreamProxy {
 
     /// Makes `source` playable and returns the URL to hand to the engine.
     pub fn register(&self, source: &MediaSource) -> String {
+        self.register_with(source, None)
+    }
+
+    /// Like [`Self::register`] for a live radio station (`MediaSource::Station`): `titles` hears
+    /// what it says plays now while the engine plays it.
+    pub fn register_station(&self, source: &MediaSource, titles: TitleSink) -> String {
+        self.register_with(source, Some(titles))
+    }
+
+    fn register_with(&self, source: &MediaSource, titles: Option<TitleSink>) -> String {
         let token = uuid::Uuid::new_v4().simple().to_string();
         let mut registry = self.registry.lock().expect("proxy registry poisoned");
         registry.sources.insert(token.clone(), source.clone());
+        if let Some(titles) = titles {
+            registry.titles.insert(token.clone(), titles);
+        }
         registry.order.push_back(token.clone());
         while registry.order.len() > MAX_REGISTERED {
             if let Some(expired) = registry.order.pop_front() {
                 registry.sources.remove(&expired);
+                registry.titles.remove(&expired);
             }
         }
         format!("http://{}/stream/{token}", self.address)
@@ -585,19 +602,20 @@ async fn stream(
 
 /// A source registered with [`StreamProxy::register`], by its token.
 async fn serve_registered(state: &ProxyState, token: &str, request: Request) -> Response {
-    let source = state
-        .registry
-        .lock()
-        .expect("proxy registry poisoned")
-        .sources
-        .get(token)
-        .cloned();
+    let (source, titles) = {
+        let registry = state.registry.lock().expect("proxy registry poisoned");
+        (
+            registry.sources.get(token).cloned(),
+            registry.titles.get(token).cloned(),
+        )
+    };
     match source {
         None => StatusCode::NOT_FOUND.into_response(),
         Some(MediaSource::LocalFile { path }) => serve_file(&path, request).await,
         Some(MediaSource::Url { url, headers }) => {
             forward(&state.client, &url, &headers, request.headers()).await
         }
+        Some(MediaSource::Station { url, .. }) => radio::serve(&state.client, &url, titles).await,
         // Neither has bytes to proxy: YouTube plays in its embed, a lookup resolves first.
         Some(MediaSource::YouTube { .. } | MediaSource::Lookup { .. }) => {
             StatusCode::NOT_FOUND.into_response()
@@ -1223,6 +1241,7 @@ fn with_cors(mut response: Response) -> Response {
 }
 
 pub mod lan;
+mod radio;
 pub mod torrent;
 
 #[cfg(test)]

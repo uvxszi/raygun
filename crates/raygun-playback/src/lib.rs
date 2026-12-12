@@ -28,6 +28,13 @@ pub const READY_STALL_MS: f64 = 3_000.0;
 const MOVED_MS: f64 = 150.0;
 /// A load ending before it played and this close to its start (ms) never sounded.
 const UNHEARD_MS: f64 = 1_000.0;
+/// How long a live station that dropped waits before each try to connect again (ms); after the
+/// last it counts as failing, as any item that can't play does.
+pub const LIVE_RETRY_MS: [f64; 8] = [
+    1_000.0, 2_000.0, 4_000.0, 8_000.0, 15_000.0, 30_000.0, 30_000.0, 30_000.0,
+];
+/// A live station playing this long (ms) since it was connected starts its tries afresh.
+const LIVE_STEADY_MS: f64 = 30_000.0;
 
 /// What the watchdog knows of the current load ([`PlaybackCore::watchdog`]).
 #[derive(Debug, Clone, Copy, Default, PartialEq)]
@@ -64,6 +71,9 @@ pub enum Effect {
     StateChanged,
     /// [`PlaybackCore::queue`] changed.
     QueueChanged,
+    /// The live station of load `load_id` dropped: after `after_ms`, call
+    /// [`PlaybackCore::reconnect`] with it.
+    Reconnect { load_id: u32, after_ms: f64 },
 }
 
 pub struct PlaybackCore {
@@ -111,6 +121,14 @@ pub struct PlaybackCore {
     smart_shuffle: bool,
     /// Ids of the items Smart Shuffle added, kept apart from the list's own.
     suggested: std::collections::HashSet<String>,
+    /// See [`PlaybackState::stream_title`].
+    stream_title: Option<String>,
+    /// See [`PlaybackState::reconnecting`]: a [`Effect::Reconnect`] is on its way.
+    reconnecting: bool,
+    /// Tries to connect the live station again since it last played steadily.
+    live_retries: usize,
+    /// The live station dropped while paused: the next Play connects it again.
+    live_dropped: bool,
 }
 
 impl PlaybackCore {
@@ -144,7 +162,16 @@ impl PlaybackCore {
             on_device: false,
             smart_shuffle: false,
             suggested: std::collections::HashSet::new(),
+            stream_title: None,
+            reconnecting: false,
+            live_retries: 0,
+            live_dropped: false,
         }
+    }
+
+    /// Whether the current item is live (a radio station).
+    pub fn live(&self) -> bool {
+        self.current_item().is_some_and(QueueItem::is_live)
     }
 
     /// Whether the engine has started the current load (reported it plays) since it was given.
@@ -190,6 +217,7 @@ impl PlaybackCore {
     }
 
     fn watch_playing(&mut self, now_ms: f64) -> Vec<Effect> {
+        let live = self.live();
         let watch = &mut self.watch;
         let moved = (self.position_ms - watch.position_ms).abs() > MOVED_MS;
         match watch.since_ms {
@@ -206,6 +234,10 @@ impl PlaybackCore {
         }
         // It says it plays and doesn't: it's told again, and the state stops saying it plays.
         watch.since_ms = None;
+        if live {
+            // A live stream can't be sought back into: it's connected again.
+            return self.live_dropped_now("The station stopped sending sound".to_owned());
+        }
         let mut effects = vec![
             Effect::Engine(EngineCommand::Seek {
                 position_ms: self.position_ms,
@@ -273,9 +305,10 @@ impl PlaybackCore {
         };
     }
 
-    /// Where the load `load_id` stops (its song's end trim, M46.12). Ignored for older loads.
+    /// Where the load `load_id` stops (its song's end trim, M46.12). Ignored for older loads,
+    /// and for a live station, which never ends.
     pub fn set_end(&mut self, load_id: u32, end_ms: Option<f64>) {
-        if load_id == self.load_id {
+        if load_id == self.load_id && !self.live() {
             self.end_ms = end_ms;
         }
     }
@@ -351,7 +384,95 @@ impl PlaybackCore {
             skipped_item_id: self.skipped.clone(),
             waiting: self.waiting(),
             smart_shuffle: self.smart_shuffle && self.shuffle,
+            live: self.live(),
+            stream_title: self.stream_title.clone().filter(|_| self.live()),
+            reconnecting: self.reconnecting && self.cursor.is_some(),
         }
+    }
+
+    /// What the live station of load `load_id` says plays now (its ICY title); `None` when it
+    /// says nothing. The media session shows it under the station's name.
+    pub fn set_stream_title(&mut self, load_id: u32, title: Option<String>) -> Vec<Effect> {
+        let title = title
+            .map(|title| title.trim().to_owned())
+            .filter(|title| !title.is_empty());
+        if load_id != self.load_id || !self.live() || self.stream_title == title {
+            return Vec::new();
+        }
+        self.stream_title = title.clone();
+        let station = self
+            .current_item()
+            .map(|item| item.title.clone())
+            .unwrap_or_default();
+        vec![
+            Effect::Engine(EngineCommand::NowPlaying {
+                title: station,
+                artist: title,
+            }),
+            Effect::StateChanged,
+        ]
+    }
+
+    /// The live station of load `load_id` is connected again, after its [`Effect::Reconnect`]
+    /// wait: unless the queue moved on or the listener paused meanwhile (then the next Play
+    /// connects it).
+    pub fn reconnect(&mut self, load_id: u32) -> Vec<Effect> {
+        if load_id != self.load_id || !self.reconnecting || !self.live() {
+            return Vec::new();
+        }
+        let Some(cursor) = self.cursor else {
+            return Vec::new();
+        };
+        if self.held {
+            self.reconnecting = false;
+            self.live_dropped = true;
+            return vec![Effect::StateChanged];
+        }
+        let retries = self.live_retries;
+        let mut effects = self.load_at(cursor, 0.0, true);
+        self.live_retries = retries;
+        self.reconnecting = true;
+        effects.push(Effect::StateChanged);
+        effects
+    }
+
+    /// Load `load_id` can't play and trying again won't help (Offline Mode): it fails at once,
+    /// a live station too, and the queue moves on as after any failure.
+    pub fn fail(&mut self, load_id: u32, message: String) -> Vec<Effect> {
+        if load_id != self.load_id || self.cursor.is_none() {
+            return Vec::new();
+        }
+        self.reconnecting = false;
+        self.live_retries = 0;
+        self.on_error(message)
+    }
+
+    /// The live station stopped (its stream ended, failed or stood still): it's connected again
+    /// after a wait that grows with each try, and only after the last try does it count as
+    /// failing (the queue moves on, as for any item that can't play).
+    fn live_dropped_now(&mut self, message: String) -> Vec<Effect> {
+        if self.held {
+            self.live_dropped = true;
+            self.reconnecting = false;
+            return self.set_status(PlaybackStatus::Paused);
+        }
+        if self.live_retries >= LIVE_RETRY_MS.len() {
+            self.live_retries = 0;
+            self.reconnecting = false;
+            return self.on_error(message);
+        }
+        let after_ms = LIVE_RETRY_MS[self.live_retries];
+        self.live_retries += 1;
+        self.reconnecting = true;
+        self.watch = Watch::default();
+        self.status = PlaybackStatus::Buffering;
+        vec![
+            Effect::Reconnect {
+                load_id: self.load_id,
+                after_ms,
+            },
+            Effect::StateChanged,
+        ]
     }
 
     /// Playback speed, kept between 0.5 and 2 (M46.8). Engines keep it across loads, and the
@@ -645,9 +766,22 @@ impl PlaybackCore {
         // A new try: the watchdog waits for it as for a new load.
         self.watch.since_ms = None;
         self.watch.nudges = 0;
+        let live = self.live();
         match self.cursor {
             None if !self.items.is_empty() => self.load_at(0, 0.0, true),
             None => Vec::new(),
+            // A live station resumes where it is now, not where it paused: it's connected
+            // again (and one that dropped meanwhile has to be).
+            Some(cursor)
+                if live
+                    && (self.live_dropped
+                        || matches!(
+                            self.status,
+                            PlaybackStatus::Paused | PlaybackStatus::Idle | PlaybackStatus::Ended
+                        )) =>
+            {
+                self.load_at(cursor, 0.0, true)
+            }
             Some(cursor) if self.status == PlaybackStatus::Ended => self.load_at(cursor, 0.0, true),
             Some(cursor) if self.status == PlaybackStatus::Error => {
                 self.load_at(cursor, self.position_ms, true)
@@ -676,6 +810,11 @@ impl PlaybackCore {
             return Vec::new();
         }
         self.held = true;
+        if self.reconnecting {
+            // The wait to connect a live station again ends here; Play connects it.
+            self.reconnecting = false;
+            self.live_dropped = true;
+        }
         let mut effects = vec![Effect::Engine(EngineCommand::Pause)];
         if matches!(
             self.status,
@@ -715,7 +854,8 @@ impl PlaybackCore {
             // The engine is parked at the end; seeking alone would leave it silent.
             return self.load_at(cursor, 0.0, true);
         }
-        if self.position_ms > RESTART_THRESHOLD_MS {
+        // A live station has no start to go back to: Previous is the item before.
+        if self.position_ms > RESTART_THRESHOLD_MS && !self.live() {
             return self.seek(0.0);
         }
         if cursor > 0 {
@@ -728,7 +868,8 @@ impl PlaybackCore {
     }
 
     pub fn seek(&mut self, position_ms: f64) -> Vec<Effect> {
-        if self.cursor.is_none() {
+        // A live station plays what's on now: nothing to seek.
+        if self.cursor.is_none() || self.live() {
             return Vec::new();
         }
         let upper = self.duration_ms.unwrap_or(f64::MAX);
@@ -887,9 +1028,14 @@ impl PlaybackCore {
                 position_ms,
                 duration_ms,
             } => {
+                let live = self.live();
                 self.position_ms = position_ms;
-                if duration_ms.is_some() {
+                // A live stream has no length, whatever an engine guesses.
+                if duration_ms.is_some() && !live {
                     self.duration_ms = duration_ms;
+                }
+                if live && position_ms >= LIVE_STEADY_MS {
+                    self.live_retries = 0;
                 }
                 self.watch.ready = true;
                 let mut effects = vec![Effect::StateChanged];
@@ -901,6 +1047,8 @@ impl PlaybackCore {
                 self.error = None;
                 self.skipped = None;
                 self.looking = false;
+                self.reconnecting = false;
+                self.live_dropped = false;
                 self.watch.started = true;
                 self.watch.nudging = false;
                 if self.held {
@@ -922,6 +1070,10 @@ impl PlaybackCore {
                 self.watch.ready = false;
                 self.set_status(PlaybackStatus::Buffering)
             }
+            EngineEvent::Ended if self.live() => {
+                self.live_dropped_now("The station stopped sending sound".to_owned())
+            }
+            EngineEvent::Error { message } if self.live() => self.live_dropped_now(message),
             EngineEvent::Ended => self.on_ended(),
             EngineEvent::Error { message } => self.on_error(message),
             // The service stores it; the queue doesn't change.
@@ -938,6 +1090,7 @@ impl PlaybackCore {
             return Vec::new();
         };
         if self.crossfade_ms <= 0.0
+            || self.live()
             || self.status != PlaybackStatus::Playing
             || self.repeat == RepeatMode::One
             || self.stop_after_current
@@ -957,6 +1110,10 @@ impl PlaybackCore {
         } else {
             return Vec::new();
         };
+        // A live station starts on its own, not faded into.
+        if self.items[self.order[next]].is_live() {
+            return Vec::new();
+        }
         let fade_ms = (end - self.position_ms).clamp(0.0, self.crossfade_ms);
         let mut effects = self.load_at(next, 0.0, true);
         for effect in &mut effects {
@@ -1019,6 +1176,10 @@ impl PlaybackCore {
         self.looking = false;
         self.on_device = false;
         self.skipped = None;
+        self.stream_title = None;
+        self.reconnecting = false;
+        self.live_retries = 0;
+        self.live_dropped = false;
         vec![Effect::Engine(EngineCommand::Stop), Effect::StateChanged]
     }
 
@@ -1039,8 +1200,19 @@ impl PlaybackCore {
         self.on_device = false;
         self.watch = Watch::default();
         let item = self.items[self.order[cursor]].clone();
-        self.duration_ms = item.duration_ms.map(f64::from);
+        // A live station has no length and plays from what's on now (it reopens as the station).
+        let start_ms = if item.is_live() { 0.0 } else { start_ms };
+        self.position_ms = start_ms;
+        self.duration_ms = if item.is_live() {
+            None
+        } else {
+            item.duration_ms.map(f64::from)
+        };
         self.end_ms = None;
+        self.stream_title = None;
+        self.reconnecting = false;
+        self.live_retries = 0;
+        self.live_dropped = false;
         if self.consecutive_errors == 0 {
             self.error = None;
             self.skipped = None;

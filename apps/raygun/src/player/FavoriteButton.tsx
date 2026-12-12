@@ -18,7 +18,10 @@ export const FavoriteButton: FC<{ item: QueueItem; compact?: boolean; download?:
   const track = fromQueueItem(item);
   return (
     <>
-      {download && <DownloadSongButton track={track} compact={compact} />}
+      {/* A live station is never downloaded. */}
+      {download && item.source.kind !== 'station' && (
+        <DownloadSongButton track={track} compact={compact} />
+      )}
       <SaveButton track={track} compact={compact} />
     </>
   );

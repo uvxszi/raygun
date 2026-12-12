@@ -6,6 +6,8 @@ import { useTranslation } from 'react-i18next';
 import { SkipMarks } from '../youtube/SkipMarks';
 import { useSkipSegments } from '../youtube/useSongSkips';
 import { formatTime } from './formatTime';
+import { LiveBar } from './LiveBar';
+import { useLiveStation } from './liveStation';
 import { onSeekKey } from './seekKeys';
 import { useLiveValue, useLivePosition } from './useLivePosition';
 import { sendControl, usePlayerTiming } from './usePlayback';
@@ -26,7 +28,17 @@ type SeekBarProps = {
  * the player that re-renders as a song plays) and seeks once let go, as a drag ends or a key is
  * released.
  */
-export const SeekBar: FC<SeekBarProps> = ({ variant, onScrub, className = '' }) => {
+export const SeekBar: FC<SeekBarProps> = (props) => {
+  const { live } = useLiveStation();
+  // A live station has no length to seek in.
+  return live ? (
+    <LiveBar variant={props.variant} className={props.className} />
+  ) : (
+    <Seeking {...props} />
+  );
+};
+
+const Seeking: FC<SeekBarProps> = ({ variant, onScrub, className = '' }) => {
   const { t } = useTranslation();
   const state = usePlayerTiming();
   const [scrubMs, setScrubMs] = useState<number | null>(null);
@@ -113,7 +125,7 @@ export const SeekBar: FC<SeekBarProps> = ({ variant, onScrub, className = '' }) 
  */
 export const BarProgress: FC = () => {
   const state = usePlayerTiming();
-  const durationMs = state?.durationMs ?? 0;
+  const durationMs = state?.live ? 0 : (state?.durationMs ?? 0);
   const share = useLiveValue(state, (position) =>
     durationMs > 0 ? Math.min(1, Math.round((position / durationMs) * 500) / 500) : 0,
   );
