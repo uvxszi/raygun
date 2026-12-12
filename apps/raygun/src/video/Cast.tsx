@@ -1,5 +1,5 @@
 import { commands } from '@raygun/bindings';
-import type { CastControl, CastDevice, CastKind, CastState, CastStatus } from '@raygun/bindings';
+import type { CastDevice, CastKind, CastStatus } from '@raygun/bindings';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import {
   ArrowLeft,
@@ -7,7 +7,8 @@ import {
   Pause,
   Play,
   Rewind,
-  Square,
+  SkipBack,
+  SkipForward,
   Tv,
   Volume2,
   VolumeX,
@@ -18,8 +19,9 @@ import { useTranslation } from 'react-i18next';
 
 import { useLocalNetworkGate } from '../network/useLocalNetworkGate';
 import { formatTime } from '../player/formatTime';
+import { DelayControls } from './DelayControls';
 import { PanelOption, PlayerPanel } from './PlayerPanel';
-import { sendRequest } from './protocol';
+import { castControlSender, STATE_LABEL, useCastPosition } from './castShared';
 import { TimeBar } from './TimeBar';
 import { useVideoPlayerStore } from './videoPlayerStore';
 
@@ -27,17 +29,6 @@ const KIND_LABEL: Record<CastKind, string> = {
   googleCast: 'videoPlayer.castGoogleCast',
   dlna: 'videoPlayer.castDlna',
   airplay: 'videoPlayer.castAirplay',
-};
-
-const STATE_LABEL: Record<CastState, string> = {
-  connecting: 'videoPlayer.castConnecting',
-  loading: 'videoPlayer.castLoading',
-  playing: 'videoPlayer.castPlaying',
-  paused: 'videoPlayer.castPaused',
-  buffering: 'videoPlayer.castBuffering',
-  stopped: 'videoPlayer.castStopped',
-  finished: 'videoPlayer.castFinished',
-  failed: 'videoPlayer.castFailed',
 };
 
 type PanelProps = {
@@ -154,35 +145,28 @@ export const CastPanel: FC<PanelProps> = ({ positionMs, subtitle, onClose }) => 
   );
 };
 
-/** Where the TV is now: it moves on from its last report while playing. */
-const useCastPosition = (cast: CastStatus) => {
-  const playing = cast.state === 'playing';
-  // The clock, read twice a second while the TV plays; until its first read nothing moves.
-  const [now, setNow] = useState(0);
-  useEffect(() => {
-    if (!playing) return;
-    const timer = window.setInterval(() => setNow(Date.now()), 500);
-    return () => window.clearInterval(timer);
-  }, [playing]);
-  const reported = cast.positionMs ?? 0;
-  const moved = playing && cast.atMs ? Math.max(0, now - cast.atMs) : 0;
-  const position = reported + moved;
-  return cast.durationMs ? Math.min(position, cast.durationMs) : position;
-};
-
 type StageProps = {
   cast: CastStatus;
   /** Closes the player; the TV plays on. */
   onClose: () => void;
 };
 
-/** While a TV plays: the player is its remote, with the TV's own volume. */
+/** The speeds offered while a TV that can change speed plays. */
+const CAST_SPEEDS = [0.5, 0.75, 1, 1.25, 1.5, 1.75, 2];
+
+const speedText = (rate: number) => `${Number(rate.toFixed(2))}×`;
+
+type CastPanelKind = 'subtitles' | 'audio' | 'speed';
+
+/**
+ * While a TV plays: the player is its remote. The poster behind, the title and the TV's name,
+ * the seek bar with times, previous and next episode, the TV's own volume, and Subtitles, Audio
+ * and Speed only where the TV can change them; Play here or Stop casting. The next episode follows
+ * on the TV by Rust's word.
+ */
 export const CastStage: FC<StageProps> = ({ cast, onClose }) => {
   const { t } = useTranslation();
   const seekStepMs = useVideoPlayerStore((state) => state.seekStepMs);
-  const session = useVideoPlayerStore((state) => state.session);
-  const hasNext = useVideoPlayerStore((state) => state.hasNext);
-  const autoplay = useVideoPlayerStore((state) => state.autoplay);
   const loadingText = useVideoPlayerStore((state) => state.loadingText);
   // A session's word when no source played on the TV either.
   const notice = useVideoPlayerStore((state) => state.notice);
@@ -190,25 +174,25 @@ export const CastStage: FC<StageProps> = ({ cast, onClose }) => {
   const positionMs = useCastPosition(cast);
   const [problem, setProblem] = useState<string | null>(null);
   const [volume, setVolume] = useState<number | null>(null);
+  const [panel, setPanel] = useState<CastPanelKind | null>(null);
   const volumeTimer = useRef<number | undefined>(undefined);
-  const advanced = useRef<string | null>(null);
+  const control = castControlSender(setProblem);
 
-  const control = async (value: CastControl) => {
-    const result = await commands.castControl(value);
-    setProblem(result.status === 'error' ? result.error : null);
+  const stopCasting = async () => {
+    const result = await commands.castDisconnect(false);
+    if (result.status === 'error') setProblem(result.error);
   };
-  const disconnect = async () => {
+  const playHere = async () => {
     const result = await commands.castDisconnect(true);
     if (result.status === 'error') setProblem(result.error);
   };
   const playing = cast.state === 'playing' || cast.state === 'buffering';
   const toggle = () => void control(playing ? { type: 'pause' } : { type: 'play' });
   const durationMs = cast.durationMs ?? 0;
-  const seekTo = (target: number) =>
-    void control({
-      type: 'seek',
-      positionMs: Math.max(0, durationMs > 0 ? Math.min(target, durationMs) : target),
-    });
+  const seekTo = (target: number) => {
+    if (durationMs <= 0) return;
+    void control({ type: 'seek', positionMs: Math.max(0, Math.min(target, durationMs)) });
+  };
   const level = volume ?? cast.volume ?? null;
   const changeVolume = (next: number) => {
     setVolume(next);
@@ -220,20 +204,16 @@ export const CastStage: FC<StageProps> = ({ cast, onClose }) => {
   };
   useEffect(() => () => window.clearTimeout(volumeTimer.current), []);
 
-  // Played to the end on the TV: the next episode follows there, as in the player.
-  useEffect(() => {
-    if (cast.state !== 'finished' || !session || !hasNext || !autoplay) return;
-    if (advanced.current === cast.key) return;
-    advanced.current = cast.key;
-    sendRequest(cast.key, 'next', cast.positionMs ?? 0);
-  }, [cast.state, cast.key, cast.positionMs, session, hasNext, autoplay]);
-
   const onKey = useEffectEvent((event: KeyboardEvent) => {
     if (event.target instanceof HTMLInputElement && event.target.type !== 'range') return;
-    if (event.key === 'Escape') onClose();
-    else if (event.key === ' ' || event.key === 'k') toggle();
+    if (event.key === 'Escape') {
+      if (panel) setPanel(null);
+      else onClose();
+    } else if (event.key === ' ' || event.key === 'k') toggle();
     else if (event.key === 'ArrowLeft') seekTo(positionMs - seekStepMs);
     else if (event.key === 'ArrowRight') seekTo(positionMs + seekStepMs);
+    else if (event.key === 'N' && cast.hasNext) void control({ type: 'next' });
+    else if (event.key === 'P' && cast.hasPrevious) void control({ type: 'previous' });
     else return;
     event.preventDefault();
   });
@@ -244,23 +224,42 @@ export const CastStage: FC<StageProps> = ({ cast, onClose }) => {
   }, []);
 
   const note = loadingText || notice?.text || problem || cast.error;
-  const title = cast.subtitle ? `${cast.title} · ${cast.subtitle}` : cast.title;
+  const subtitleTracks = cast.subtitleTracks ?? [];
+  const subtitleTrack = cast.subtitleTrack ?? null;
+  const audioTracks = cast.audioTracks ?? [];
+  const rate = cast.rate ?? 1;
+  const subtitleName = subtitleTrack !== null ? (subtitleTracks[subtitleTrack] ?? null) : null;
+  const chip =
+    'rounded-full bg-white/10 px-3 py-1.5 text-sm font-semibold hover:bg-white/20 aria-expanded:bg-white/25';
   return (
     <div
       role="dialog"
       aria-modal="true"
       aria-label={t('desktopPlayer.player')}
-      className="fixed inset-0 z-[70] flex flex-col bg-black text-white select-none"
+      className="fixed inset-0 z-[70] flex flex-col overflow-hidden bg-black text-white select-none"
     >
-      <div className="flex items-center gap-2 px-3 pt-3">
+      {cast.poster && (
+        <img
+          src={cast.poster}
+          alt=""
+          aria-hidden
+          className="absolute inset-0 size-full scale-105 object-cover opacity-50 blur-[2px]"
+        />
+      )}
+      <div
+        aria-hidden
+        className="absolute inset-0 bg-gradient-to-b from-black/70 via-black/40 to-black/90"
+      />
+      <div className="relative flex items-center gap-2 px-3 pt-3">
         <RoundButton label={t('desktopPlayer.close')} onClick={onClose}>
           <ArrowLeft aria-hidden size={22} />
         </RoundButton>
-        <h1 className="min-w-0 flex-1 truncate text-base font-semibold">{title}</h1>
+        <span className="min-w-0 flex-1 truncate text-sm text-white/80">{cast.subtitle}</span>
       </div>
-      <div className="flex flex-1 flex-col items-center justify-center gap-2 px-6 text-center">
-        <Tv aria-hidden size={56} className="text-white/70" />
-        <p className="text-lg font-semibold">
+      <div className="relative flex flex-1 flex-col items-center justify-center gap-2 px-6 text-center">
+        <h1 className="max-w-3xl text-2xl font-bold [text-wrap:balance]">{cast.title}</h1>
+        <p className="flex items-center gap-2 text-base text-white/90">
+          <Tv aria-hidden size={18} />
           {t('videoPlayer.castPlayingOn', { n: cast.device.name })}
         </p>
         <p role="status" className="text-sm text-white/70">
@@ -272,7 +271,55 @@ export const CastStage: FC<StageProps> = ({ cast, onClose }) => {
           </p>
         )}
       </div>
-      <div className="px-5 pb-4">
+      <div className="relative px-5 pb-4">
+        {panel === 'subtitles' && (
+          <PlayerPanel title={t('videoPlayer.castSubtitles')} onClose={() => setPanel(null)}>
+            <PanelOption
+              label={t('videoPlayer.castSubtitlesOff')}
+              selected={subtitleTrack === null}
+              onSelect={() => void control({ type: 'subtitles', track: null })}
+            />
+            {subtitleTracks.map((name, index) => (
+              <PanelOption
+                key={`${index}-${name}`}
+                label={name}
+                selected={subtitleTrack === index}
+                onSelect={() => void control({ type: 'subtitles', track: index })}
+              />
+            ))}
+            {subtitleTrack !== null && (
+              <DelayControls
+                delayMs={cast.subtitleDelayMs ?? 0}
+                label={t('videoPlayer.delaySeconds')}
+                onChange={(delayMs) => void control({ type: 'subtitleDelay', delayMs })}
+              />
+            )}
+          </PlayerPanel>
+        )}
+        {panel === 'audio' && (
+          <PlayerPanel title={t('videoPlayer.castAudio')} onClose={() => setPanel(null)}>
+            {audioTracks.map((track) => (
+              <PanelOption
+                key={track.id}
+                label={track.label}
+                selected={cast.audioTrack === track.id}
+                onSelect={() => void control({ type: 'audioTrack', id: track.id })}
+              />
+            ))}
+          </PlayerPanel>
+        )}
+        {panel === 'speed' && (
+          <PlayerPanel title={t('videoPlayer.castSpeed')} onClose={() => setPanel(null)}>
+            {CAST_SPEEDS.map((speed) => (
+              <PanelOption
+                key={speed}
+                label={speedText(speed)}
+                selected={Math.abs(rate - speed) < 0.01}
+                onSelect={() => void control({ type: 'rate', rate: speed })}
+              />
+            ))}
+          </PlayerPanel>
+        )}
         <TimeBar
           timeMs={positionMs}
           durationMs={durationMs}
@@ -281,17 +328,19 @@ export const CastStage: FC<StageProps> = ({ cast, onClose }) => {
           seekStepMs={seekStepMs}
           onSeek={seekTo}
         />
+        <div className="flex justify-between text-xs text-white/80 tabular-nums">
+          <span>{formatTime(positionMs)}</span>
+          <span>{durationMs > 0 ? formatTime(durationMs) : ''}</span>
+        </div>
         <div className="mt-1 flex flex-wrap items-center gap-1">
-          <RoundButton
-            label={playing ? t('videoPlayer.pause') : t('videoPlayer.play')}
-            onClick={toggle}
-          >
-            {playing ? (
-              <Pause aria-hidden size={22} fill="currentColor" />
-            ) : (
-              <Play aria-hidden size={22} fill="currentColor" />
-            )}
-          </RoundButton>
+          {cast.hasPrevious && (
+            <RoundButton
+              label={t('videoPlayer.castPrevious')}
+              onClick={() => void control({ type: 'previous' })}
+            >
+              <SkipBack aria-hidden size={20} fill="currentColor" />
+            </RoundButton>
+          )}
           <RoundButton
             label={t('desktopPlayer.seekBack', { n: seekStepMs / 1000 })}
             onClick={() => seekTo(positionMs - seekStepMs)}
@@ -299,23 +348,31 @@ export const CastStage: FC<StageProps> = ({ cast, onClose }) => {
             <Rewind aria-hidden size={20} />
           </RoundButton>
           <RoundButton
+            label={playing ? t('videoPlayer.pause') : t('videoPlayer.play')}
+            onClick={toggle}
+          >
+            {playing ? (
+              <Pause aria-hidden size={24} fill="currentColor" />
+            ) : (
+              <Play aria-hidden size={24} fill="currentColor" />
+            )}
+          </RoundButton>
+          <RoundButton
             label={t('desktopPlayer.seekForward', { n: seekStepMs / 1000 })}
             onClick={() => seekTo(positionMs + seekStepMs)}
           >
             <FastForward aria-hidden size={20} />
           </RoundButton>
-          <RoundButton
-            label={t('videoPlayer.castStop')}
-            onClick={() => void control({ type: 'stop' })}
-          >
-            <Square aria-hidden size={18} fill="currentColor" />
-          </RoundButton>
-          <span className="ml-2 text-sm text-white/90 tabular-nums">
-            {formatTime(positionMs)} / {formatTime(durationMs)}
-          </span>
-          <span className="flex-1" />
+          {cast.hasNext && (
+            <RoundButton
+              label={t('videoPlayer.castNext')}
+              onClick={() => void control({ type: 'next' })}
+            >
+              <SkipForward aria-hidden size={20} fill="currentColor" />
+            </RoundButton>
+          )}
           {level !== null && (
-            <div className="flex items-center">
+            <div className="ml-2 flex items-center">
               <RoundButton
                 label={cast.muted ? t('videoPlayer.castUnmute') : t('videoPlayer.castMute')}
                 onClick={() => void control({ type: 'mute', muted: !cast.muted })}
@@ -334,12 +391,52 @@ export const CastStage: FC<StageProps> = ({ cast, onClose }) => {
               />
             </div>
           )}
+          <span className="flex-1" />
+          {subtitleTracks.length > 0 && (
+            <button
+              type="button"
+              aria-expanded={panel === 'subtitles'}
+              onClick={() => setPanel(panel === 'subtitles' ? null : 'subtitles')}
+              className={chip}
+            >
+              {subtitleName
+                ? `${t('videoPlayer.castSubtitles')} · ${subtitleName}`
+                : t('videoPlayer.castSubtitles')}
+            </button>
+          )}
+          {audioTracks.length > 1 && (
+            <button
+              type="button"
+              aria-expanded={panel === 'audio'}
+              onClick={() => setPanel(panel === 'audio' ? null : 'audio')}
+              className={chip}
+            >
+              {t('videoPlayer.castAudio')}
+            </button>
+          )}
+          {cast.canRate && (
+            <button
+              type="button"
+              aria-expanded={panel === 'speed'}
+              onClick={() => setPanel(panel === 'speed' ? null : 'speed')}
+              className={chip}
+            >
+              {`${t('videoPlayer.castSpeed')} · ${speedText(rate)}`}
+            </button>
+          )}
           <button
             type="button"
-            onClick={() => void disconnect()}
+            onClick={() => void playHere()}
             className="ml-2 rounded-full bg-white/15 px-4 py-2 text-sm font-semibold hover:bg-white/25"
           >
-            {t('videoPlayer.castDisconnect')}
+            {t('videoPlayer.castPlayHere')}
+          </button>
+          <button
+            type="button"
+            onClick={() => void stopCasting()}
+            className="rounded-full bg-white px-4 py-2 text-sm font-semibold text-black hover:bg-white/85"
+          >
+            {t('videoPlayer.castStopCasting')}
           </button>
         </div>
       </div>

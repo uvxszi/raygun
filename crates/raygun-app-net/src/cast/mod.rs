@@ -14,6 +14,12 @@
 //!   Progress goes into the player's report queue as if the player had reported it, so Continue
 //!   watching, the library's episodes and sessions follow the TV; the player's own reports are
 //!   left out meanwhile. Disconnect resumes the player from where the TV was.
+//! - A stream the TV can fetch itself (no headers, a plain file; DLNA TVs only over `http`) goes to
+//!   it directly; if the TV can't play it, the same video goes again through the route
+//!   ([`CastMedia::fallback`]). Spec: `docs/phases/phase-6/M46.58-casting.md`.
+//! - The player may close while the TV plays: the session goes on (the next episode follows on the
+//!   TV), the app shows a bar to come back ([`CastService::reopen`]) and Android's notification
+//!   ([`CastService::keep_alive`]) controls the TV until Stop casting.
 
 pub mod commands;
 mod dlna;
@@ -27,8 +33,8 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
-use raygun_model::{CastControl, CastDevice, CastKind, CastState, CastStatus};
-use raygun_net::{LanLinks, LanRoute, SubtitleFormat};
+use raygun_model::{CastAudioTrack, CastControl, CastDevice, CastKind, CastState, CastStatus};
+use raygun_net::{LanLinks, LanRoute, SubtitleFormat, delayed_subtitle};
 use serde_json::{Value, json};
 use tauri::{AppHandle, Manager};
 use tauri_specta::Event;
@@ -42,6 +48,7 @@ pub(crate) const TV_FAILED: &str = "The TV couldn't play this video";
 /// The device stopped answering.
 pub(crate) const LOST: &str = "Lost the connection to the TV";
 const CAST_DENIED: &str = "Allow local network access to play on a TV";
+const NOTHING_ON_TV: &str = "Nothing is playing on a TV";
 /// Description addresses of TVs added by address (`local_value`).
 const ADDED_KEY: &str = "cast.added";
 /// While devices are asked for, the network is searched again this often.
@@ -59,8 +66,10 @@ const EMIT_EVERY: Duration = Duration::from_secs(10);
 pub(crate) struct CastMedia {
     /// The video's progress key.
     pub key: String,
-    /// Its address on the cast route.
+    /// Its address for the TV: on the cast route, or the stream's own ([`direct_url`]).
     pub url: String,
+    /// The route's address when `url` is the stream's own: tried once the TV can't play that.
+    pub fallback: Option<String>,
     pub content_type: String,
     pub title: String,
     pub subtitle: Option<String>,
@@ -69,7 +78,11 @@ pub(crate) struct CastMedia {
     pub tracks: Vec<Track>,
     /// The track shown, by index into `tracks`.
     pub active_track: Option<usize>,
+    /// What the tracks' cues were moved by.
+    pub delay_ms: f64,
     pub start_ms: f64,
+    /// A live stream: no end, no seeking back past what the server keeps.
+    pub live: bool,
 }
 
 /// A subtitle file on the cast route.
@@ -78,11 +91,15 @@ pub(crate) struct Track {
     pub url: String,
     pub language: Option<String>,
     pub label: String,
+    /// Its index in the video's `subtitles`.
+    pub index: usize,
 }
 
 pub(crate) enum Command {
     Control(CastControl),
     Load(Box<CastMedia>),
+    /// The subtitle track shown, by index into the loaded video's `tracks` (Google Cast).
+    Tracks(Option<usize>),
     Disconnect,
 }
 
@@ -97,6 +114,10 @@ pub(crate) struct Report {
     pub error: Option<String>,
     /// The video it's about, when the device says: reports about the one before are dropped.
     pub key: Option<String>,
+    /// The sound tracks the receiver offers, and the one on.
+    pub audio_tracks: Option<Vec<CastAudioTrack>>,
+    pub audio_track: Option<u32>,
+    pub rate: Option<f64>,
 }
 
 pub(crate) type Reporter = Arc<dyn Fn(Report) + Send + Sync>;
@@ -128,12 +149,36 @@ struct Session {
     /// The player's request for the video on the TV.
     payload: Value,
     subtitle: Option<usize>,
+    /// Subtitles shown this much later on the TV.
+    delay_ms: f64,
+    /// What the TV was last asked to play, once prepared.
+    media: Option<CastMedia>,
     /// Open while the device's runner is.
     route: Option<Arc<LanRoute>>,
     commands: mpsc::UnboundedSender<Command>,
     status: CastStatus,
     reported_at: f64,
     emitted_at: Instant,
+    /// The video whose end already asked for the next episode.
+    advanced: Option<String>,
+}
+
+/// What the session says of its episodes (the player's `episodes` update).
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct Episodes {
+    has_next: bool,
+    has_previous: bool,
+    autoplay: bool,
+}
+
+impl Default for Episodes {
+    fn default() -> Self {
+        Self {
+            has_next: false,
+            has_previous: false,
+            autoplay: true,
+        }
+    }
 }
 
 #[derive(Default)]
@@ -145,6 +190,7 @@ struct Inner {
     searching: bool,
     /// The player's video (its request), for Play on TV.
     playing: Option<Value>,
+    episodes: Episodes,
     session: Option<Session>,
 }
 
@@ -154,8 +200,8 @@ pub struct CastService {
     inner: Mutex<Inner>,
     browsing: AtomicBool,
     generations: AtomicU64,
-    /// What the Android notification that keeps Raygun running says (device, title).
-    kept_alive: Mutex<Option<(String, String)>>,
+    /// What the Android notification that keeps Raygun running shows.
+    kept_alive: Mutex<Option<Value>>,
 }
 
 impl CastService {
@@ -577,17 +623,25 @@ impl CastService {
         if url.is_empty() {
             return self.status();
         }
-        let (commands, route, kind, start_ms, status) = {
+        let (commands, route, kind, start_ms, subtitle, delay_ms, generation, status) = {
             let mut inner = self.lock();
             inner.playing = Some(payload.clone());
+            // A video outside a session (a link) has no episodes; a session sends its own first.
+            if payload.get("session").and_then(Value::as_bool) != Some(true) {
+                inner.episodes = Episodes::default();
+            }
+            let episodes = inner.episodes;
             let session = inner.session.as_mut()?;
             let same = session.payload.get("id") == payload.get("id")
                 && session.payload.get("url") == payload.get("url");
             if same {
                 return Some(session.status.clone());
             }
+            // The next episode keeps the subtitles' language.
+            session.subtitle = carried_subtitle(&session.payload, session.subtitle, payload);
             session.payload = payload.clone();
-            session.subtitle = None;
+            session.media = None;
+            session.advanced = None;
             let start_ms = payload
                 .get("startMs")
                 .and_then(Value::as_f64)
@@ -596,6 +650,12 @@ impl CastService {
             status.key = payload["id"].as_str().unwrap_or_default().to_owned();
             status.title = payload["title"].as_str().unwrap_or_default().to_owned();
             status.subtitle = payload["subtitle"].as_str().map(str::to_owned);
+            describe(status, payload, session.subtitle, session.delay_ms);
+            status.audio_tracks.clear();
+            status.audio_track = None;
+            status.rate = 1.0;
+            status.has_next = episodes.has_next;
+            status.has_previous = episodes.has_previous;
             // With the device's runner gone (stopped on the TV), Play starts this video there.
             status.state = if session.route.is_some() {
                 CastState::Loading
@@ -612,6 +672,9 @@ impl CastService {
                 session.route.clone(),
                 status.device.kind,
                 start_ms,
+                session.subtitle,
+                session.delay_ms,
+                session.generation,
                 status.clone(),
             )
         };
@@ -623,32 +686,105 @@ impl CastService {
         let http = self.http.clone();
         let payload = payload.clone();
         tauri::async_runtime::spawn(async move {
-            match prepare(&http, &route, &payload, start_ms, None, kind).await {
+            let prepared =
+                prepare(&http, &route, &payload, start_ms, subtitle, delay_ms, kind).await;
+            let Some(service) = service.upgrade() else {
+                return;
+            };
+            match prepared {
                 Ok(media) => {
+                    service.remember_media(generation, &media);
                     let _ = commands.send(Command::Load(Box::new(media)));
                 }
-                Err(error) => {
-                    if let Some(service) = service.upgrade() {
-                        let generation = service
-                            .lock()
-                            .session
-                            .as_ref()
-                            .map(|session| session.generation);
-                        if let Some(generation) = generation {
-                            service.on_report(
-                                generation,
-                                Report {
-                                    state: Some(CastState::Failed),
-                                    error: Some(error),
-                                    ..Report::default()
-                                },
-                            );
-                        }
-                    }
-                }
+                Err(error) => service.on_report(
+                    generation,
+                    Report {
+                        state: Some(CastState::Failed),
+                        error: Some(error),
+                        ..Report::default()
+                    },
+                ),
             }
         });
         Some(status)
+    }
+
+    fn remember_media(&self, generation: u64, media: &CastMedia) {
+        if let Some(session) = self
+            .lock()
+            .session
+            .as_mut()
+            .filter(|session| session.generation == generation)
+            .filter(|session| session.status.key == media.key)
+        {
+            session.media = Some(media.clone());
+        }
+    }
+
+    /// What the session's player says of its episodes: the TV's remote and notification offer the
+    /// next and previous one, and the next follows on the TV at the end when autoplay is on.
+    pub fn note_episodes(&self, update: &Value) {
+        let episodes = Episodes {
+            has_next: update["hasNext"].as_bool().unwrap_or(false),
+            has_previous: update["hasPrevious"].as_bool().unwrap_or(false),
+            autoplay: update["autoplay"].as_bool().unwrap_or(true),
+        };
+        let status = {
+            let mut inner = self.lock();
+            if inner.episodes == episodes {
+                return;
+            }
+            inner.episodes = episodes;
+            let Some(session) = inner.session.as_mut() else {
+                return;
+            };
+            session.status.has_next = episodes.has_next;
+            session.status.has_previous = episodes.has_previous;
+            session.status.clone()
+        };
+        self.publish(Some(status));
+    }
+
+    /// Subtitle files that came after the video (slow addons): offered on the TV too.
+    pub fn note_subtitles_added(&self, update: &Value) {
+        let Some(items) = update["items"].as_array() else {
+            return;
+        };
+        let status = {
+            let mut inner = self.lock();
+            let Some(session) = inner.session.as_mut() else {
+                return;
+            };
+            if update["id"] != session.payload["id"] {
+                return;
+            }
+            let known: HashSet<String> = session.payload["subtitles"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(|file| file["url"].as_str().map(str::to_owned))
+                .collect();
+            let fresh: Vec<Value> = items
+                .iter()
+                .filter(|item| item["url"].as_str().is_some_and(|url| !known.contains(url)))
+                .cloned()
+                .collect();
+            if fresh.is_empty() {
+                return;
+            }
+            match session.payload["subtitles"].as_array_mut() {
+                Some(files) => files.extend(fresh),
+                None => session.payload["subtitles"] = Value::Array(fresh),
+            }
+            describe(
+                &mut session.status,
+                &session.payload,
+                session.subtitle,
+                session.delay_ms,
+            );
+            session.status.clone()
+        };
+        self.publish(Some(status));
     }
 
     /// What plays on a device, if anything.
@@ -686,7 +822,8 @@ impl CastService {
                 .ok_or("Nothing is playing to send to the TV")?;
             (known, payload)
         };
-        self.start_with(known, payload, position_ms, subtitle).await
+        self.start_with(known, payload, position_ms, subtitle, 0.0)
+            .await
     }
 
     async fn start_with(
@@ -695,6 +832,7 @@ impl CastService {
         payload: Value,
         position_ms: f64,
         subtitle: Option<usize>,
+        delay_ms: f64,
     ) -> Result<(), String> {
         if known.device.kind == CastKind::AirPlay {
             return Err("AirPlay isn't available on this device".into());
@@ -721,12 +859,14 @@ impl CastService {
             &payload,
             position_ms,
             subtitle,
+            delay_ms,
             known.device.kind,
         )
         .await?;
         let generation = self.generations.fetch_add(1, Ordering::SeqCst) + 1;
         let (commands, receiver) = mpsc::unbounded_channel();
-        let status = CastStatus {
+        let episodes = self.lock().episodes;
+        let mut status = CastStatus {
             device: known.device.clone(),
             key: media.key.clone(),
             title: media.title.clone(),
@@ -738,7 +878,18 @@ impl CastService {
             muted: false,
             at_ms: now_ms() as f64,
             error: None,
+            poster: None,
+            subtitle_tracks: Vec::new(),
+            subtitle_track: None,
+            subtitle_delay_ms: 0.0,
+            audio_tracks: Vec::new(),
+            audio_track: None,
+            rate: 1.0,
+            can_rate: known.device.kind == CastKind::GoogleCast,
+            has_next: episodes.has_next,
+            has_previous: episodes.has_previous,
         };
+        describe(&mut status, &payload, subtitle, delay_ms);
         let target = known.target.clone();
         // What played before (another device, or this one stopped) ends here; a start that
         // failed above left it as it was.
@@ -747,11 +898,14 @@ impl CastService {
             known,
             payload,
             subtitle,
+            delay_ms,
+            media: Some(media.clone()),
             route: Some(route),
             commands,
             status: status.clone(),
             reported_at: now_ms() as f64,
             emitted_at: Instant::now(),
+            advanced: None,
         });
         if let Some(previous) = previous {
             let _ = previous.commands.send(Command::Disconnect);
@@ -809,9 +963,25 @@ impl CastService {
     }
 
     pub async fn control(self: &Arc<Self>, control: CastControl) -> Result<(), String> {
+        match control {
+            CastControl::Next => return self.episode("next"),
+            CastControl::Previous => return self.episode("previous"),
+            CastControl::Subtitles { track } => {
+                return self.set_subtitles(track.map(|track| track as usize));
+            }
+            CastControl::SubtitleDelay { delay_ms } => return self.set_delay(delay_ms),
+            _ => {}
+        }
         let restart = {
             let inner = self.lock();
-            let session = inner.session.as_ref().ok_or("Nothing is playing on a TV")?;
+            let session = inner.session.as_ref().ok_or(NOTHING_ON_TV)?;
+            if matches!(
+                control,
+                CastControl::Rate { .. } | CastControl::AudioTrack { .. }
+            ) && session.status.device.kind != CastKind::GoogleCast
+            {
+                return Err("This TV can't change that from here".into());
+            }
             if session.route.is_some()
                 && session
                     .commands
@@ -825,28 +995,155 @@ impl CastService {
                 session.payload.clone(),
                 live_position(&session.status, now_ms() as f64),
                 session.subtitle,
+                session.delay_ms,
             )
         };
         match control {
             CastControl::Play => {
-                let (known, payload, position, subtitle) = restart;
-                self.start_with(known, payload, position, subtitle).await
+                let (known, payload, position, subtitle, delay_ms) = restart;
+                self.start_with(known, payload, position, subtitle, delay_ms)
+                    .await
             }
             _ => Err("The TV isn't connected. Press Play to connect again".into()),
         }
     }
 
-    /// Stops playing on the device. With `resume`, the player goes on from where the TV was.
+    /// The session's next or previous episode, asked for as the player would; it then loads, and
+    /// [`Self::follow`] sends it to the TV.
+    fn episode(&self, action: &str) -> Result<(), String> {
+        let (key, position) = {
+            let inner = self.lock();
+            let session = inner.session.as_ref().ok_or(NOTHING_ON_TV)?;
+            (
+                session.status.key.clone(),
+                live_position(&session.status, now_ms() as f64),
+            )
+        };
+        self.send_report(json!({
+            "id": key, "state": "request", "action": action, "positionMs": position,
+        }));
+        Ok(())
+    }
+
+    /// Shows the video's subtitle file at `track` on the TV, or none. Google Cast switches among
+    /// the tracks it was given; anything else (a DLNA TV, a file it wasn't given, another delay)
+    /// loads the video again from where it is.
+    fn set_subtitles(&self, track: Option<usize>) -> Result<(), String> {
+        let status = {
+            let mut inner = self.lock();
+            let session = inner.session.as_mut().ok_or(NOTHING_ON_TV)?;
+            let count = session.payload["subtitles"].as_array().map_or(0, Vec::len);
+            let track = track.filter(|track| *track < count);
+            session.subtitle = track;
+            describe(
+                &mut session.status,
+                &session.payload,
+                track,
+                session.delay_ms,
+            );
+            let kind = session.status.device.kind;
+            let position = live_position(&session.status, now_ms() as f64);
+            let command = match (session.route.clone(), session.media.as_mut()) {
+                (Some(route), Some(media)) => {
+                    let loaded = media
+                        .tracks
+                        .iter()
+                        .position(|loaded| Some(loaded.index) == track);
+                    let switches = kind == CastKind::GoogleCast
+                        && (track.is_none() || loaded.is_some())
+                        && media.delay_ms == session.delay_ms;
+                    if switches {
+                        media.active_track = loaded;
+                        Some(Command::Tracks(loaded))
+                    } else {
+                        let (tracks, active) =
+                            build_tracks(&route, &session.payload, track, session.delay_ms, kind);
+                        media.tracks = tracks;
+                        media.active_track = active;
+                        media.delay_ms = session.delay_ms;
+                        media.start_ms = position;
+                        if kind == CastKind::Dlna {
+                            route.set_caption(media.tracks.first().map(|track| track.url.clone()));
+                        }
+                        Some(Command::Load(Box::new(media.clone())))
+                    }
+                }
+                // Not playing there now: the choice applies at the next start.
+                _ => None,
+            };
+            if let Some(command) = command {
+                let _ = session.commands.send(command);
+            }
+            session.status.clone()
+        };
+        self.publish(Some(status));
+        Ok(())
+    }
+
+    /// Moves the TV's subtitles by `delay_ms`: their file is served shifted, so a shown track
+    /// loads again from where the video is.
+    fn set_delay(&self, delay_ms: f64) -> Result<(), String> {
+        let delay_ms = delay_ms.clamp(-MAX_DELAY_MS, MAX_DELAY_MS).round();
+        let status = {
+            let mut inner = self.lock();
+            let session = inner.session.as_mut().ok_or(NOTHING_ON_TV)?;
+            if session.delay_ms == delay_ms {
+                return Ok(());
+            }
+            session.delay_ms = delay_ms;
+            session.status.subtitle_delay_ms = delay_ms;
+            let kind = session.status.device.kind;
+            let position = live_position(&session.status, now_ms() as f64);
+            if let (Some(route), Some(media)) = (session.route.clone(), session.media.as_mut())
+                && media.active_track.is_some()
+            {
+                for track in &mut media.tracks {
+                    track.url = delayed_subtitle(&track.url, delay_ms as i64);
+                }
+                media.delay_ms = delay_ms;
+                media.start_ms = position;
+                if kind == CastKind::Dlna {
+                    route.set_caption(media.tracks.first().map(|track| track.url.clone()));
+                }
+                let _ = session
+                    .commands
+                    .send(Command::Load(Box::new(media.clone())));
+            }
+            session.status.clone()
+        };
+        self.publish(Some(status));
+        Ok(())
+    }
+
+    /// Opens the player again on what the TV plays (the app's casting bar): its remote shows.
+    pub fn reopen(&self) -> Result<(), String> {
+        let mut request = {
+            let inner = self.lock();
+            let session = inner.session.as_ref().ok_or(NOTHING_ON_TV)?;
+            let mut request = session.payload.clone();
+            request["startMs"] = json!(live_position(&session.status, now_ms() as f64));
+            request
+        };
+        if request.get("session").is_none() {
+            request["session"] = json!(true);
+        }
+        player::open(&self.app, &request)
+    }
+
+    /// Stops playing on the device. With `resume`, the player goes on from where the TV was;
+    /// without, the player closes and the session ends (Stop casting from the app's bar or the
+    /// notification).
     pub async fn disconnect(&self, resume: bool) -> Result<(), String> {
         let Some(session) = self.lock().session.take() else {
             return Ok(());
         };
         let _ = session.commands.send(Command::Disconnect);
         let position = live_position(&session.status, now_ms() as f64);
-        if !matches!(
+        let started = !matches!(
             session.status.state,
             CastState::Connecting | CastState::Failed
-        ) {
+        );
+        if started {
             self.save_progress(
                 &session.status.key,
                 "progress",
@@ -860,6 +1157,17 @@ impl CastService {
             let finished = session.status.state == CastState::Finished;
             request["startMs"] = json!(if finished { 0.0 } else { position });
             player::update(&self.app, &json!({ "type": "load", "request": request }))?;
+        } else {
+            let _ = player::update(&self.app, &json!({ "type": "close" }));
+            self.send_report(json!({
+                "id": session.status.key,
+                "state": "closed",
+                "positionMs": position.max(0.0),
+                "durationMs": session.status.duration_ms,
+                "error": null,
+                "looping": false,
+                "cast": true,
+            }));
         }
         Ok(())
     }
@@ -868,8 +1176,10 @@ impl CastService {
         let mut progress = None;
         let mut failed = None;
         let mut publish = None;
+        let mut next = None;
         {
             let mut inner = self.lock();
+            let episodes = inner.episodes;
             let Some(session) = inner
                 .session
                 .as_mut()
@@ -882,6 +1192,21 @@ impl CastService {
                 .as_ref()
                 .is_some_and(|key| *key != session.status.key)
             {
+                return;
+            }
+            // The TV couldn't play the stream's own address: the same video again through the
+            // route, from where it was, before counting it as failed.
+            if report.state == Some(CastState::Failed)
+                && report.error.as_deref() == Some(TV_FAILED)
+                && let Some(media) = session.media.as_mut()
+                && let Some(fallback) = media.fallback.take()
+            {
+                tracing::info!("the TV couldn't fetch the stream itself; it goes through Raygun");
+                media.url = fallback;
+                media.start_ms = live_position(&session.status, now_ms() as f64);
+                let _ = session
+                    .commands
+                    .send(Command::Load(Box::new(media.clone())));
                 return;
             }
             let now = now_ms() as f64;
@@ -913,6 +1238,15 @@ impl CastService {
             if let Some(muted) = report.muted {
                 status.muted = muted;
             }
+            if let Some(tracks) = report.audio_tracks {
+                status.audio_tracks = tracks;
+            }
+            if report.audio_track.is_some() {
+                status.audio_track = report.audio_track;
+            }
+            if let Some(rate) = report.rate {
+                status.rate = rate;
+            }
             // A failed button stays noted until the state changes.
             status.error = report.error.clone().or_else(|| {
                 (status.state == before.state)
@@ -934,6 +1268,16 @@ impl CastService {
                     status.duration_ms,
                 ));
             }
+            // Played to its end: the next episode follows on the TV, as at the end in the player,
+            // also with the player closed.
+            if finished
+                && episodes.has_next
+                && episodes.autoplay
+                && session.advanced.as_deref() != Some(status.key.as_str())
+            {
+                session.advanced = Some(status.key.clone());
+                next = Some((status.key.clone(), status.position_ms));
+            }
             if status.state == CastState::Failed
                 && before.state != CastState::Failed
                 && status.error.as_deref() == Some(TV_FAILED)
@@ -944,7 +1288,10 @@ impl CastService {
                 || status.volume != before.volume
                 || status.muted != before.muted
                 || status.duration_ms != before.duration_ms
-                || status.error != before.error;
+                || status.error != before.error
+                || status.audio_tracks != before.audio_tracks
+                || status.audio_track != before.audio_track
+                || status.rate != before.rate;
             let drifted = (status.position_ms - live_position(&before, now)).abs() > 2_000.0;
             if changed || drifted || session.emitted_at.elapsed() >= EMIT_EVERY {
                 session.emitted_at = Instant::now();
@@ -953,6 +1300,11 @@ impl CastService {
         }
         if let Some((key, state, position, duration)) = progress {
             self.save_progress(&key, state, position, duration);
+        }
+        if let Some((key, position)) = next {
+            self.send_report(json!({
+                "id": key, "state": "request", "action": "next", "positionMs": position,
+            }));
         }
         if let Some((key, position)) = failed {
             // A session tries its next source, which then plays on the TV too.
@@ -996,9 +1348,12 @@ impl CastService {
     }
 
     /// On Android, a foreground service keeps Raygun (and the stream the TV reads) running while
-    /// a TV plays, also when the player is left; its notification names the TV and the video.
+    /// a TV plays, also when the player is left. Its notification and media session are the TV's
+    /// remote: title, poster, position, play and pause, seeking, episodes, Stop casting, and the
+    /// phone's volume keys work the TV's volume (`CastKeepAliveService.kt`).
     fn keep_alive(&self, status: Option<&CastStatus>) {
-        let wanted = status.map(|status| (status.device.name.clone(), status.title.clone()));
+        let labels = status.map(|_| player::labels(&self.app));
+        let wanted = status.map(|status| notice(status, labels.as_ref().unwrap_or(&Value::Null)));
         {
             let mut shown = self.kept_alive.lock().expect("keep-alive poisoned");
             if *shown == wanted {
@@ -1011,25 +1366,116 @@ impl CastService {
             let plugin = self
                 .app
                 .state::<tauri_plugin_raygun_audio::NativeAudio<tauri::Wry>>();
-            let result = match wanted {
-                Some((device, title)) => {
-                    let labels = player::labels(&self.app);
-                    let heading = labels
-                        .get("castPlayingOn")
-                        .and_then(Value::as_str)
-                        .unwrap_or("Playing on {n}")
-                        .replace("{n}", &device);
-                    plugin.cast_keep_alive(true, &heading, &title)
-                }
-                None => plugin.cast_keep_alive(false, "", ""),
-            };
-            if let Err(error) = result {
+            if let Err(error) = plugin.cast_keep_alive(wanted.as_ref()) {
                 tracing::warn!(%error, "couldn't keep Raygun running for the TV");
             }
         }
-        #[cfg(not(target_os = "android"))]
-        let _ = wanted;
     }
+}
+
+/// What the Android notification shows of a TV's status, with its words.
+fn notice(status: &CastStatus, labels: &Value) -> Value {
+    let label = |key: &str, fallback: &str| {
+        labels
+            .get(key)
+            .and_then(Value::as_str)
+            .unwrap_or(fallback)
+            .to_owned()
+    };
+    let heading = label("castPlayingOn", "Playing on {n}").replace("{n}", &status.device.name);
+    let title = match &status.subtitle {
+        Some(subtitle) => format!("{} · {subtitle}", status.title),
+        None => status.title.clone(),
+    };
+    json!({
+        "key": status.key,
+        "title": title,
+        "text": heading,
+        "state": status.state,
+        "positionMs": status.position_ms,
+        "atMs": status.at_ms,
+        "durationMs": status.duration_ms,
+        "poster": status.poster,
+        "volume": status.volume,
+        "muted": status.muted,
+        "hasNext": status.has_next,
+        "hasPrevious": status.has_previous,
+        "labels": {
+            "play": label("play", "Play"),
+            "pause": label("pause", "Pause"),
+            "next": label("castNext", "Next episode"),
+            "previous": label("castPrevious", "Previous episode"),
+            "stop": label("castStopCasting", "Stop casting"),
+            "channel": label("playOnTv", "Play on TV"),
+        },
+    })
+}
+
+/// The status's description of the video: poster, subtitle files, the one on and its delay.
+fn describe(status: &mut CastStatus, payload: &Value, subtitle: Option<usize>, delay_ms: f64) {
+    status.poster = poster_of(payload);
+    status.subtitle_tracks = subtitle_labels(payload);
+    status.subtitle_track = subtitle
+        .filter(|index| *index < status.subtitle_tracks.len())
+        .map(|index| index as u32);
+    status.subtitle_delay_ms = delay_ms;
+}
+
+/// Subtitles more than this far off are a mistake.
+const MAX_DELAY_MS: f64 = 600_000.0;
+
+/// The names of the video's subtitle files, as the player lists them.
+fn subtitle_labels(payload: &Value) -> Vec<String> {
+    payload["subtitles"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .enumerate()
+        .map(|(index, file)| subtitle_label(file, index))
+        .collect()
+}
+
+fn subtitle_label(file: &Value, index: usize) -> String {
+    file.get("label")
+        .and_then(Value::as_str)
+        .filter(|label| !label.trim().is_empty())
+        .or_else(|| file.get("lang").and_then(Value::as_str))
+        .map(str::to_owned)
+        .unwrap_or_else(|| format!("Subtitles {}", index + 1))
+}
+
+/// The subtitles of the next video in the language of the ones on before.
+fn carried_subtitle(before: &Value, chosen: Option<usize>, next: &Value) -> Option<usize> {
+    let file = &before["subtitles"].as_array()?.get(chosen?)?;
+    let language = file["lang"].as_str().filter(|lang| !lang.is_empty());
+    let label = file["label"].as_str();
+    let files = next["subtitles"].as_array()?;
+    language
+        .and_then(|language| {
+            files
+                .iter()
+                .position(|file| file["lang"].as_str() == Some(language))
+        })
+        .or_else(|| {
+            label.and_then(|label| {
+                files
+                    .iter()
+                    .position(|file| file["label"].as_str() == Some(label))
+            })
+        })
+}
+
+/// A web address of the video's poster the TV can fetch (not one on this device's loopback).
+fn poster_of(payload: &Value) -> Option<String> {
+    ["poster", "background", "backdrop"]
+        .iter()
+        .filter_map(|field| payload.get(*field).and_then(Value::as_str))
+        .find(|poster| {
+            (poster.starts_with("https://") || poster.starts_with("http://"))
+                && !poster.contains("://127.0.0.1")
+                && !poster.contains("://localhost")
+        })
+        .map(str::to_owned)
 }
 
 /// The player's requests about casting (the Android player has no other way to ask).
@@ -1072,6 +1518,7 @@ pub async fn on_request(app: &AppHandle, action: &str, raw: &Value) {
             cast.disconnect(raw["resume"].as_bool().unwrap_or(true))
                 .await
         }
+        "castOpen" => cast.reopen(),
         _ => Ok(()),
     };
     if let Err(error) = result {
@@ -1198,15 +1645,16 @@ async fn host_ip(url: &str) -> Option<IpAddr> {
     lookup(host.trim_start_matches('[').trim_end_matches(']')).await
 }
 
-/// The player's request as the device gets it: the stream on the cast route with its type,
-/// title, poster and subtitles. The stream is tried through the route first, so a link that
-/// doesn't work says so here rather than as the TV's silence.
+/// The player's request as the device gets it: the stream with its type, title, poster and
+/// subtitles. The stream is tried through the route first, so a link that doesn't work says so
+/// here rather than as the TV's silence.
 async fn prepare(
     http: &reqwest::Client,
     route: &LanRoute,
     payload: &Value,
     start_ms: f64,
     subtitle: Option<usize>,
+    delay_ms: f64,
     kind: CastKind,
 ) -> Result<CastMedia, String> {
     let url = payload
@@ -1214,11 +1662,12 @@ async fn prepare(
         .and_then(Value::as_str)
         .filter(|url| !url.is_empty())
         .ok_or("Nothing is playing to send to the TV")?;
-    let mut headers: BTreeMap<String, String> = payload
+    let given: BTreeMap<String, String> = payload
         .get("headers")
         .cloned()
         .and_then(|headers| serde_json::from_value(headers).ok())
         .unwrap_or_default();
+    let mut headers = given.clone();
     // What the source was asked with: some links play only for the same User-Agent.
     if !headers
         .keys()
@@ -1231,64 +1680,100 @@ async fn prepare(
         .ok_or("This video can't be sent to a TV")?;
     let format = payload.get("format").and_then(Value::as_str);
     let content_type = probe(http, &link, format, url, kind).await?;
-    let subtitle_format = match kind {
+    route.set_type(&link, &content_type);
+    let (tracks, active_track) = build_tracks(route, payload, subtitle, delay_ms, kind);
+    if kind == CastKind::Dlna {
+        route.set_caption(tracks.first().map(|track| track.url.clone()));
+    }
+    let (url, fallback) = match direct_url(url, &given, &content_type, kind) {
+        Some(direct) => (direct, Some(link)),
+        None => (link, None),
+    };
+    Ok(CastMedia {
+        key: payload["id"].as_str().unwrap_or_default().to_owned(),
+        url,
+        fallback,
+        content_type,
+        title: payload["title"].as_str().unwrap_or_default().to_owned(),
+        subtitle: payload["subtitle"].as_str().map(str::to_owned),
+        poster: poster_of(payload),
+        tracks,
+        active_track,
+        delay_ms,
+        start_ms: start_ms.max(0.0),
+        live: payload["live"].as_bool().unwrap_or(false),
+    })
+}
+
+/// The video's subtitle files on the route, as the TV reads them (WebVTT for Cast, SubRip for
+/// DLNA), moved by `delay_ms`; and which of them is on. A DLNA TV takes only the one on.
+fn build_tracks(
+    route: &LanRoute,
+    payload: &Value,
+    subtitle: Option<usize>,
+    delay_ms: f64,
+    kind: CastKind,
+) -> (Vec<Track>, Option<usize>) {
+    let format = match kind {
         CastKind::Dlna => SubtitleFormat::SubRip,
         _ => SubtitleFormat::WebVtt,
     };
     let mut tracks = Vec::new();
-    let mut active_track = None;
-    let files = payload
-        .get("subtitles")
-        .and_then(Value::as_array)
-        .cloned()
-        .unwrap_or_default();
+    let mut active = None;
+    let files = payload["subtitles"].as_array().cloned().unwrap_or_default();
     for (index, file) in files.iter().enumerate() {
-        // A DLNA TV takes one file: the one chosen.
         if kind == CastKind::Dlna && subtitle != Some(index) {
             continue;
         }
         let Some(address) = file.get("url").and_then(Value::as_str) else {
             continue;
         };
-        let Some(tv_url) = route.subtitle(address, &BTreeMap::new(), subtitle_format) else {
+        let Some(tv_url) = route.subtitle(address, &BTreeMap::new(), format) else {
             continue;
         };
         if subtitle == Some(index) {
-            active_track = Some(tracks.len());
+            active = Some(tracks.len());
         }
-        let language = file.get("lang").and_then(Value::as_str).map(str::to_owned);
-        let label = file
-            .get("label")
-            .and_then(Value::as_str)
-            .map(str::to_owned)
-            .or_else(|| language.clone())
-            .unwrap_or_else(|| format!("Subtitles {}", index + 1));
         tracks.push(Track {
-            url: tv_url,
-            language,
-            label,
+            url: delayed_subtitle(&tv_url, delay_ms as i64),
+            language: file.get("lang").and_then(Value::as_str).map(str::to_owned),
+            label: subtitle_label(file, index),
+            index,
         });
     }
-    if kind == CastKind::Dlna {
-        route.set_caption(tracks.first().map(|track| track.url.clone()));
+    (tracks, active)
+}
+
+/// The stream's own address when the TV can fetch it as well as Raygun can: a plain file on a
+/// public server that needs no headers. Playlists stay on the route (a Cast receiver reads them
+/// with requests their servers rarely allow from elsewhere), and DLNA TVs get only `http`
+/// addresses (many can't open today's `https`).
+fn direct_url(
+    url: &str,
+    headers: &BTreeMap<String, String>,
+    content_type: &str,
+    kind: CastKind,
+) -> Option<String> {
+    if !headers.is_empty() || content_type.contains("mpegurl") || content_type.contains("dash") {
+        return None;
     }
-    let poster = payload
-        .get("poster")
-        .and_then(Value::as_str)
-        .filter(|poster| poster.starts_with("https://") || poster.starts_with("http://"))
-        .filter(|poster| !poster.contains("://127.0.0.1") && !poster.contains("://localhost"))
-        .map(str::to_owned);
-    Ok(CastMedia {
-        key: payload["id"].as_str().unwrap_or_default().to_owned(),
-        url: link,
-        content_type,
-        title: payload["title"].as_str().unwrap_or_default().to_owned(),
-        subtitle: payload["subtitle"].as_str().map(str::to_owned),
-        poster,
-        tracks,
-        active_track,
-        start_ms: start_ms.max(0.0),
-    })
+    let parsed = url::Url::parse(url).ok()?;
+    let scheme_ok = match kind {
+        CastKind::Dlna => parsed.scheme() == "http",
+        _ => matches!(parsed.scheme(), "http" | "https"),
+    };
+    if !scheme_ok || !parsed.username().is_empty() || parsed.password().is_some() {
+        return None;
+    }
+    let here = match parsed.host()? {
+        url::Host::Domain(name) => {
+            let name = name.to_ascii_lowercase();
+            name == "localhost" || name.ends_with(".localhost")
+        }
+        url::Host::Ipv4(ip) => ip.is_loopback() || ip.is_unspecified(),
+        url::Host::Ipv6(ip) => ip.is_loopback() || ip.is_unspecified(),
+    };
+    (!here).then(|| url.to_owned())
 }
 
 /// Fetches the first bytes through the route: whether the stream works, and what it is.
@@ -1438,7 +1923,123 @@ mod tests {
             muted: false,
             at_ms,
             error: None,
+            poster: None,
+            subtitle_tracks: Vec::new(),
+            subtitle_track: None,
+            subtitle_delay_ms: 0.0,
+            audio_tracks: Vec::new(),
+            audio_track: None,
+            rate: 1.0,
+            can_rate: false,
+            has_next: true,
+            has_previous: false,
         }
+    }
+
+    #[test]
+    fn tvs_fetch_plain_public_files_themselves() {
+        let none = BTreeMap::new();
+        let film = "https://archive.example/film.mp4";
+        assert_eq!(
+            direct_url(film, &none, "video/mp4", CastKind::GoogleCast).as_deref(),
+            Some(film)
+        );
+        assert_eq!(
+            direct_url(film, &none, "video/mp4", CastKind::Dlna),
+            None,
+            "DLNA TVs only over http"
+        );
+        assert_eq!(
+            direct_url(
+                "http://archive.example/film.mkv",
+                &none,
+                "video/x-matroska",
+                CastKind::Dlna
+            )
+            .as_deref(),
+            Some("http://archive.example/film.mkv")
+        );
+        let headers = BTreeMap::from([("Referer".to_owned(), "https://site.example/".to_owned())]);
+        assert_eq!(
+            direct_url(film, &headers, "video/mp4", CastKind::GoogleCast),
+            None
+        );
+        assert_eq!(
+            direct_url(
+                "https://cdn.example/master.m3u8",
+                &none,
+                "application/x-mpegurl",
+                CastKind::GoogleCast
+            ),
+            None,
+            "playlists stay on the route"
+        );
+        for here in [
+            "http://127.0.0.1:4000/local/a.mp4",
+            "http://localhost/a.mp4",
+            "http://[::1]/a.mp4",
+            "magnet:?xt=urn:btih:abc",
+            "https://user:secret@host.example/a.mp4",
+        ] {
+            assert_eq!(
+                direct_url(here, &none, "video/mp4", CastKind::GoogleCast),
+                None,
+                "{here}"
+            );
+        }
+    }
+
+    #[test]
+    fn the_next_episode_keeps_the_subtitles_language() {
+        let before = json!({ "subtitles": [
+            { "url": "a", "lang": "en", "label": "English" },
+            { "url": "b", "lang": "fr", "label": "Français" }
+        ] });
+        let next = json!({ "subtitles": [
+            { "url": "c", "lang": "fr", "label": "French" },
+            { "url": "d", "lang": "en", "label": "English SDH" }
+        ] });
+        assert_eq!(carried_subtitle(&before, Some(1), &next), Some(0));
+        assert_eq!(carried_subtitle(&before, Some(0), &next), Some(1));
+        assert_eq!(carried_subtitle(&before, None, &next), None);
+        assert_eq!(carried_subtitle(&before, Some(0), &json!({})), None);
+        let unnamed = json!({ "subtitles": [{ "url": "x", "label": "Track 2" }] });
+        assert_eq!(
+            carried_subtitle(
+                &unnamed,
+                Some(0),
+                &json!({ "subtitles": [{ "label": "Track 2" }] })
+            ),
+            Some(0)
+        );
+    }
+
+    #[test]
+    fn the_status_describes_the_video_and_the_notification_names_the_tv() {
+        let payload = json!({
+            "poster": "http://127.0.0.1:5000/cover/x",
+            "background": "https://images.example/backdrop.jpg",
+            "subtitles": [{ "url": "a", "lang": "en" }, { "url": "b", "label": "Commentary" }, { "url": "c" }]
+        });
+        let mut shown = status(CastState::Playing, 1_000.0, 0.0);
+        describe(&mut shown, &payload, Some(1), 500.0);
+        assert_eq!(
+            shown.poster.as_deref(),
+            Some("https://images.example/backdrop.jpg")
+        );
+        assert_eq!(shown.subtitle_tracks, ["en", "Commentary", "Subtitles 3"]);
+        assert_eq!(shown.subtitle_track, Some(1));
+        assert_eq!(shown.subtitle_delay_ms, 500.0);
+        describe(&mut shown, &payload, Some(7), 0.0);
+        assert_eq!(shown.subtitle_track, None);
+
+        let labels = json!({ "castPlayingOn": "Läuft auf {n}", "pause": "Pause" });
+        let notice = notice(&shown, &labels);
+        assert_eq!(notice["text"], "Läuft auf TV");
+        assert_eq!(notice["title"], "A");
+        assert_eq!(notice["state"], "playing");
+        assert_eq!(notice["hasNext"], true);
+        assert_eq!(notice["labels"]["stop"], "Stop casting");
     }
 
     #[test]

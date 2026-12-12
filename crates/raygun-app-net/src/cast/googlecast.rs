@@ -10,7 +10,7 @@ use std::net::SocketAddr;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use raygun_model::{CastControl, CastState};
+use raygun_model::{CastAudioTrack, CastControl, CastState};
 use serde_json::{Value, json};
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 use tokio::sync::mpsc;
@@ -34,6 +34,19 @@ const HEARTBEAT_EVERY: Duration = Duration::from_secs(5);
 const SILENCE_LIMIT: Duration = Duration::from_secs(16);
 /// Capability bit (`ca` in the TXT record) of a device with a screen.
 const VIDEO_OUT: u32 = 1;
+/// How long the receiver app may take to come up, and a loaded video to start playing.
+const LAUNCH_LIMIT: Duration = Duration::from_secs(25);
+const LOAD_LIMIT: Duration = Duration::from_secs(45);
+const LAUNCH_FAILED: &str = "The TV couldn't open its video player";
+/// Waits before each try at connecting again after the connection dropped.
+const RECONNECT_WAITS: [Duration; 4] = [
+    Duration::from_secs(1),
+    Duration::from_secs(2),
+    Duration::from_secs(4),
+    Duration::from_secs(8),
+];
+/// Where subtitle tracks' ids start.
+const TEXT_TRACK_IDS: u32 = 1000;
 
 /// Cast v2's message (`cast_channel.proto`, proto2: every field but the payloads is required, so
 /// even zero values go on the wire).
@@ -93,15 +106,15 @@ pub fn has_screen(capabilities: Option<&str>) -> bool {
 }
 
 /// `LOAD` for the Default Media Receiver: the video, its title and poster, and subtitles as
-/// WebVTT tracks with the chosen one on.
-pub fn load_message(media: &CastMedia, session_id: &str, request_id: u64) -> Value {
+/// WebVTT tracks with the chosen one on (`audio`: the receiver's sound track to keep on).
+pub fn load_message(media: &CastMedia, session_id: &str, request_id: u64, audio: &[u32]) -> Value {
     let tracks: Vec<Value> = media
         .tracks
         .iter()
         .enumerate()
         .map(|(index, track)| {
             json!({
-                "trackId": index + 1,
+                "trackId": text_track_id(index),
                 "type": "TEXT",
                 "subtype": "SUBTITLES",
                 "trackContentId": track.url,
@@ -111,10 +124,10 @@ pub fn load_message(media: &CastMedia, session_id: &str, request_id: u64) -> Val
             })
         })
         .collect();
-    let active: Vec<usize> = media
-        .active_track
-        .map(|index| index + 1)
-        .into_iter()
+    let active: Vec<u32> = audio
+        .iter()
+        .copied()
+        .chain(media.active_track.map(text_track_id))
         .collect();
     let images: Vec<Value> = media
         .poster
@@ -128,7 +141,7 @@ pub fn load_message(media: &CastMedia, session_id: &str, request_id: u64) -> Val
         "media": {
             "contentId": media.url,
             "contentUrl": media.url,
-            "streamType": "BUFFERED",
+            "streamType": if media.live { "LIVE" } else { "BUFFERED" },
             "contentType": media.content_type,
             "metadata": {
                 "metadataType": 0,
@@ -137,9 +150,17 @@ pub fn load_message(media: &CastMedia, session_id: &str, request_id: u64) -> Val
                 "images": images,
             },
             "tracks": tracks,
+            // Subtitles large and clear on a TV across the room.
+            "textTrackStyle": {
+                "backgroundColor": "#00000099",
+                "foregroundColor": "#FFFFFFFF",
+                "edgeType": "DROP_SHADOW",
+                "edgeColor": "#000000FF",
+                "fontScale": 1.0,
+            },
         },
         "autoplay": true,
-        "currentTime": media.start_ms.max(0.0) / 1000.0,
+        "currentTime": if media.live { Value::Null } else { json!(media.start_ms.max(0.0) / 1000.0) },
         "activeTrackIds": active,
     })
 }
@@ -176,6 +197,31 @@ pub fn media_report(status: &Value) -> Option<(i64, Report)> {
         },
         _ => CastState::Loading,
     };
+    // The stream's own sound tracks, when the receiver names its media (on load, and on asking).
+    let audio_tracks = entry["media"]["tracks"].as_array().map(|tracks| {
+        tracks
+            .iter()
+            .filter(|track| track["type"] == "AUDIO")
+            .filter_map(|track| {
+                let id = u32::try_from(track["trackId"].as_u64()?).ok()?;
+                let label = track["name"]
+                    .as_str()
+                    .filter(|name| !name.trim().is_empty())
+                    .or_else(|| track["language"].as_str())
+                    .map(str::to_owned)
+                    .unwrap_or_else(|| format!("Audio {id}"));
+                Some(CastAudioTrack { id, label })
+            })
+            .collect::<Vec<_>>()
+    });
+    let audio_track = entry["activeTrackIds"].as_array().and_then(|active| {
+        let audio = audio_tracks.as_ref()?;
+        active
+            .iter()
+            .filter_map(Value::as_u64)
+            .find(|id| audio.iter().any(|track| u64::from(track.id) == *id))
+            .and_then(|id| u32::try_from(id).ok())
+    });
     let report = Report {
         state: Some(state),
         position_ms: entry["currentTime"]
@@ -186,6 +232,9 @@ pub fn media_report(status: &Value) -> Option<(i64, Report)> {
             .filter(|seconds| *seconds > 0.0)
             .map(|seconds| seconds * 1000.0),
         error: (state == CastState::Failed).then(|| super::TV_FAILED.to_owned()),
+        audio_tracks,
+        audio_track,
+        rate: entry["playbackRate"].as_f64().filter(|rate| *rate > 0.0),
         ..Report::default()
     };
     Some((session, report))
@@ -345,23 +394,103 @@ struct App {
     transport_id: String,
 }
 
+/// What a connection to the device follows, kept across reconnections.
+struct Follow {
+    current: CastMedia,
+    /// Loaded once the receiver app runs.
+    pending: Option<CastMedia>,
+    /// The receiver app's session from before a dropped connection: joined again, not relaunched.
+    rejoin: Option<String>,
+    last_position: f64,
+    last_state: CastState,
+    /// When the video was last loaded, until the TV plays it.
+    loaded_at: Option<Instant>,
+    /// The receiver's sound track on, kept when the subtitles change.
+    audio_track: Option<u32>,
+}
+
+impl Follow {
+    fn new(media: CastMedia) -> Self {
+        Self {
+            last_position: media.start_ms,
+            pending: Some(media.clone()),
+            current: media,
+            rejoin: None,
+            last_state: CastState::Connecting,
+            loaded_at: None,
+            audio_track: None,
+        }
+    }
+
+    /// The ids the receiver is told are on: the sound track kept, the subtitles chosen.
+    fn active_ids(&self) -> Vec<u32> {
+        self.audio_track
+            .into_iter()
+            .chain(self.current.active_track.map(text_track_id))
+            .collect()
+    }
+}
+
 /// Plays `media` on the device at `address` and follows it until disconnected, the receiver app
-/// closes, or the connection is lost.
+/// closes, or the connection is lost and can't be made again.
 pub async fn run(
     address: SocketAddr,
     media: CastMedia,
-    commands: mpsc::UnboundedReceiver<Command>,
+    mut commands: mpsc::UnboundedReceiver<Command>,
     report: Reporter,
 ) -> Result<(), String> {
-    run_over(connect(address).await?, media, commands, report).await
+    let mut follow = Follow::new(media);
+    let mut tries = 0usize;
+    loop {
+        let began = Instant::now();
+        let result = match connect(address).await {
+            Ok(stream) => run_over(stream, &mut follow, &mut commands, &report).await,
+            Err(error) => Err(error),
+        };
+        // A connection that held a good while earns its tries back.
+        if began.elapsed() > Duration::from_secs(60) {
+            tries = 0;
+        }
+        match result {
+            Ok(()) => return Ok(()),
+            // A dropped connection (Wi-Fi roaming, the phone asleep for a moment) is made again
+            // and the receiver joined where it is; it plays on meanwhile.
+            Err(error) if follow.rejoin.is_some() && tries < RECONNECT_WAITS.len() => {
+                tracing::info!(%error, "the Cast connection dropped; connecting again");
+                report(Report {
+                    state: Some(CastState::Buffering),
+                    ..Report::default()
+                });
+                let wait = tokio::time::sleep(RECONNECT_WAITS[tries]);
+                tries += 1;
+                tokio::pin!(wait);
+                loop {
+                    tokio::select! {
+                        () = &mut wait => break,
+                        command = commands.recv() => match command {
+                            None | Some(Command::Disconnect) => return Ok(()),
+                            Some(Command::Load(media)) => {
+                                follow.current = (*media).clone();
+                                follow.last_position = follow.current.start_ms;
+                                follow.pending = Some(*media);
+                            }
+                            Some(Command::Tracks(active)) => follow.current.active_track = active,
+                            Some(Command::Control(_)) => {}
+                        },
+                    }
+                }
+            }
+            Err(error) => return Err(error),
+        }
+    }
 }
 
 /// [`run`] over a connection already made.
 async fn run_over(
     stream: impl AsyncRead + AsyncWrite + Send + 'static,
-    media: CastMedia,
-    mut commands: mpsc::UnboundedReceiver<Command>,
-    report: Reporter,
+    follow: &mut Follow,
+    commands: &mut mpsc::UnboundedReceiver<Command>,
+    report: &Reporter,
 ) -> Result<(), String> {
     let (reader, writer) = tokio::io::split(stream);
     let (frames_in, mut frames) = mpsc::unbounded_channel();
@@ -370,37 +499,46 @@ async fn run_over(
         inner: writer,
         request_id: 0,
     };
-    let result = follow(&mut writer, &mut frames, &mut commands, media, &report).await;
+    let result = follow_receiver(&mut writer, &mut frames, commands, follow, report).await;
     reading.abort();
     result
 }
 
-async fn follow(
+/// Subtitle tracks' ids on the receiver: well clear of the ids it gives a stream's own tracks.
+fn text_track_id(index: usize) -> u32 {
+    TEXT_TRACK_IDS + index as u32
+}
+
+async fn follow_receiver(
     writer: &mut Writer<impl AsyncWrite + Unpin>,
     frames: &mut mpsc::UnboundedReceiver<(String, String, Value)>,
     commands: &mut mpsc::UnboundedReceiver<Command>,
-    media: CastMedia,
+    follow: &mut Follow,
     report: &Reporter,
 ) -> Result<(), String> {
     writer
         .send(RECEIVER, CONNECTION, json!({ "type": "CONNECT" }))
         .await?;
-    writer
-        .request(
-            RECEIVER,
-            RECEIVER_NS,
-            json!({ "type": "LAUNCH", "appId": DEFAULT_MEDIA_RECEIVER }),
-        )
-        .await?;
+    let rejoining = follow.rejoin.is_some();
+    if rejoining {
+        writer
+            .request(RECEIVER, RECEIVER_NS, json!({ "type": "GET_STATUS" }))
+            .await?;
+    } else {
+        writer
+            .request(
+                RECEIVER,
+                RECEIVER_NS,
+                json!({ "type": "LAUNCH", "appId": DEFAULT_MEDIA_RECEIVER }),
+            )
+            .await?;
+    }
+    let asked_at = Instant::now();
     let mut app: Option<App> = None;
-    let mut current = media;
-    // Loaded once the receiver app runs.
-    let mut pending: Option<CastMedia> = Some(current.clone());
     let mut media_session: Option<i64> = None;
-    let mut last_position = current.start_ms;
-    let mut last_state = CastState::Connecting;
     let mut heard_at = Instant::now();
     let mut heartbeat = tokio::time::interval(HEARTBEAT_EVERY);
+    heartbeat.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
     heartbeat.tick().await;
     loop {
         tokio::select! {
@@ -421,57 +559,82 @@ async fn follow(
                         let running = running_app(&payload);
                         match (running, app.as_ref()) {
                             (Some((session_id, transport_id)), None) => {
-                                writer.send(&transport_id, CONNECTION, json!({ "type": "CONNECT" })).await?;
-                                if let Some(media) = pending.take() {
-                                    writer.request(&transport_id, MEDIA, load_message(&media, &session_id, writer.request_id + 1)).await?;
-                                    report(Report { state: Some(CastState::Loading), ..Report::default() });
+                                // Rejoining: closed on the TV, or another app took over, while
+                                // the connection was down.
+                                if follow.rejoin.as_ref().is_some_and(|ours| *ours != session_id) {
+                                    report(Report { state: Some(CastState::Stopped), position_ms: Some(follow.last_position), ..Report::default() });
+                                    return Ok(());
                                 }
+                                writer.send(&transport_id, CONNECTION, json!({ "type": "CONNECT" })).await?;
+                                match follow.pending.take() {
+                                    Some(media) => {
+                                        writer.request(&transport_id, MEDIA, load_message(&media, &session_id, writer.request_id + 1, &[])).await?;
+                                        follow.loaded_at = Some(Instant::now());
+                                        report(Report { state: Some(CastState::Loading), ..Report::default() });
+                                    }
+                                    // Back on the receiver: where it is, not loaded again.
+                                    None => {
+                                        writer.request(&transport_id, MEDIA, json!({ "type": "GET_STATUS" })).await?;
+                                    }
+                                }
+                                follow.rejoin = Some(session_id.clone());
                                 app = Some(App { session_id, transport_id });
                             }
                             // Closed on the TV, or another phone started its own video.
                             (Some((session_id, _)), Some(ours)) if ours.session_id != session_id => {
-                                report(Report { state: Some(CastState::Stopped), position_ms: Some(last_position), ..Report::default() });
+                                report(Report { state: Some(CastState::Stopped), position_ms: Some(follow.last_position), ..Report::default() });
                                 return Ok(());
                             }
                             (None, Some(_)) => {
-                                report(Report { state: Some(CastState::Stopped), position_ms: Some(last_position), ..Report::default() });
+                                report(Report { state: Some(CastState::Stopped), position_ms: Some(follow.last_position), ..Report::default() });
+                                return Ok(());
+                            }
+                            (None, None) if rejoining => {
+                                report(Report { state: Some(CastState::Stopped), position_ms: Some(follow.last_position), ..Report::default() });
                                 return Ok(());
                             }
                             _ => {}
                         }
                     }
                     (RECEIVER_NS, "LAUNCH_ERROR") => {
-                        return Err("The TV couldn't open its video player".to_owned());
+                        return Err(LAUNCH_FAILED.to_owned());
                     }
                     (MEDIA, "MEDIA_STATUS") => {
                         // About the video before the one loaded last.
                         let content = payload["status"][0]["media"]["contentId"].as_str();
-                        if content.is_some_and(|content| content != current.url) {
+                        if content.is_some_and(|content| content != follow.current.url) {
                             continue;
                         }
                         if let Some((session, update)) = media_report(&payload) {
                             media_session = Some(session);
                             if let Some(position) = update.position_ms {
-                                last_position = position;
+                                follow.last_position = position;
                             }
                             if let Some(state) = update.state {
-                                last_state = state;
+                                follow.last_state = state;
+                                if matches!(state, CastState::Playing | CastState::Paused | CastState::Buffering | CastState::Finished | CastState::Failed) {
+                                    follow.loaded_at = None;
+                                }
                             }
-                            report(Report { key: Some(current.key.clone()), ..update });
+                            if update.audio_track.is_some() {
+                                follow.audio_track = update.audio_track;
+                            }
+                            report(Report { key: Some(follow.current.key.clone()), ..update });
                         }
                     }
                     (MEDIA, "LOAD_FAILED" | "LOAD_CANCELLED" | "INVALID_REQUEST") => {
                         tracing::warn!(%payload, "the Cast receiver refused the video");
-                        last_state = CastState::Failed;
+                        follow.last_state = CastState::Failed;
+                        follow.loaded_at = None;
                         report(Report {
                             state: Some(CastState::Failed),
                             error: Some(super::TV_FAILED.to_owned()),
-                            key: Some(current.key.clone()),
+                            key: Some(follow.current.key.clone()),
                             ..Report::default()
                         });
                     }
                     (CONNECTION, "CLOSE") if app.as_ref().is_some_and(|app| app.transport_id == source) => {
-                        report(Report { state: Some(CastState::Stopped), position_ms: Some(last_position), ..Report::default() });
+                        report(Report { state: Some(CastState::Stopped), position_ms: Some(follow.last_position), ..Report::default() });
                         return Ok(());
                     }
                     _ => {}
@@ -482,9 +645,11 @@ async fn follow(
                     match command {
                         None | Some(Command::Disconnect) => return Ok(()),
                         Some(Command::Load(media)) => {
-                            current = (*media).clone();
-                            pending = Some(*media);
+                            follow.current = (*media).clone();
+                            follow.last_position = follow.current.start_ms;
+                            follow.pending = Some(*media);
                         }
+                        Some(Command::Tracks(active)) => follow.current.active_track = active,
                         Some(Command::Control(_)) => {}
                     }
                     continue;
@@ -507,28 +672,36 @@ async fn follow(
                         return Ok(());
                     }
                     Some(Command::Load(media)) => {
-                        current = *media;
-                        last_position = current.start_ms;
-                        let load = load_message(&current, &app.session_id, writer.request_id + 1);
+                        follow.current = *media;
+                        follow.last_position = follow.current.start_ms;
+                        let load = load_message(&follow.current, &app.session_id, writer.request_id + 1, &follow.audio_track.into_iter().collect::<Vec<_>>());
                         writer.request(&transport, MEDIA, load).await?;
-                        report(Report { state: Some(CastState::Loading), key: Some(current.key.clone()), position_ms: Some(last_position), ..Report::default() });
+                        follow.loaded_at = Some(Instant::now());
+                        report(Report { state: Some(CastState::Loading), key: Some(follow.current.key.clone()), position_ms: Some(follow.last_position), ..Report::default() });
+                    }
+                    Some(Command::Tracks(active)) => {
+                        follow.current.active_track = active;
+                        if let Some(edit) = with_session(json!({ "type": "EDIT_TRACKS_INFO", "activeTrackIds": follow.active_ids() })) {
+                            writer.request(&transport, MEDIA, edit).await?;
+                        }
                     }
                     Some(Command::Control(control)) => {
-                        let ended = matches!(last_state, CastState::Stopped | CastState::Finished | CastState::Failed);
+                        let ended = matches!(follow.last_state, CastState::Stopped | CastState::Finished | CastState::Failed);
                         let message = match control {
                             // Stopped or finished: the video is loaded again, from where it was.
                             CastControl::Play if ended || media_session.is_none() => {
-                                let mut again = current.clone();
-                                again.start_ms = if last_state == CastState::Finished { 0.0 } else { last_position };
-                                Some((transport.as_str(), MEDIA, load_message(&again, &app.session_id, writer.request_id + 1)))
+                                let mut again = follow.current.clone();
+                                again.start_ms = if follow.last_state == CastState::Finished { 0.0 } else { follow.last_position };
+                                follow.loaded_at = Some(Instant::now());
+                                Some((transport.as_str(), MEDIA, load_message(&again, &app.session_id, writer.request_id + 1, &[])))
                             }
                             CastControl::Play => with_session(json!({ "type": "PLAY" })).map(|payload| (transport.as_str(), MEDIA, payload)),
                             CastControl::Pause => with_session(json!({ "type": "PAUSE" })).map(|payload| (transport.as_str(), MEDIA, payload)),
                             CastControl::Stop => with_session(json!({ "type": "STOP" })).map(|payload| (transport.as_str(), MEDIA, payload)),
                             CastControl::Seek { position_ms } => {
-                                last_position = position_ms.max(0.0);
-                                report(Report { position_ms: Some(last_position), ..Report::default() });
-                                with_session(json!({ "type": "SEEK", "currentTime": last_position / 1000.0 }))
+                                follow.last_position = position_ms.max(0.0);
+                                report(Report { position_ms: Some(follow.last_position), ..Report::default() });
+                                with_session(json!({ "type": "SEEK", "currentTime": follow.last_position / 1000.0 }))
                                     .map(|payload| (transport.as_str(), MEDIA, payload))
                             }
                             CastControl::Volume { level } => Some((
@@ -541,6 +714,20 @@ async fn follow(
                                 RECEIVER_NS,
                                 json!({ "type": "SET_VOLUME", "volume": { "muted": muted } }),
                             )),
+                            CastControl::Rate { rate } => {
+                                let rate = rate.clamp(0.5, 2.0);
+                                report(Report { rate: Some(rate), ..Report::default() });
+                                with_session(json!({ "type": "SET_PLAYBACK_RATE", "playbackRate": rate }))
+                                    .map(|payload| (transport.as_str(), MEDIA, payload))
+                            }
+                            CastControl::AudioTrack { id } => {
+                                follow.audio_track = Some(id);
+                                report(Report { audio_track: Some(id), ..Report::default() });
+                                with_session(json!({ "type": "EDIT_TRACKS_INFO", "activeTrackIds": follow.active_ids() }))
+                                    .map(|payload| (transport.as_str(), MEDIA, payload))
+                            }
+                            // The service answers these itself.
+                            CastControl::Subtitles { .. } | CastControl::SubtitleDelay { .. } | CastControl::Next | CastControl::Previous => None,
                         };
                         if let Some((destination, namespace, payload)) = message {
                             writer.request(destination, namespace, payload).await?;
@@ -551,6 +738,21 @@ async fn follow(
             _ = heartbeat.tick() => {
                 if heard_at.elapsed() > SILENCE_LIMIT {
                     return Err(super::LOST.to_owned());
+                }
+                // The receiver app never came up.
+                if app.is_none() && asked_at.elapsed() > LAUNCH_LIMIT {
+                    return Err(if rejoining { super::LOST } else { LAUNCH_FAILED }.to_owned());
+                }
+                // Loaded, and never played: the TV can't open it (its own player said nothing).
+                if follow.loaded_at.is_some_and(|at| at.elapsed() > LOAD_LIMIT) {
+                    follow.loaded_at = None;
+                    follow.last_state = CastState::Failed;
+                    report(Report {
+                        state: Some(CastState::Failed),
+                        error: Some(super::TV_FAILED.to_owned()),
+                        key: Some(follow.current.key.clone()),
+                        ..Report::default()
+                    });
                 }
                 writer.send(RECEIVER, HEARTBEAT, json!({ "type": "PING" })).await?;
                 // The position only comes with changes: asked for, to keep progress saved.
@@ -603,15 +805,19 @@ mod tests {
                 url: "http://192.168.1.5:50000/cast/t/subtitle/0.vtt".into(),
                 language: Some("en".into()),
                 label: "English".into(),
+                index: 0,
             }],
             active_track: Some(0),
+            delay_ms: 0.0,
             start_ms: 61_500.0,
+            live: false,
+            fallback: None,
         }
     }
 
     #[test]
     fn the_load_names_the_video_its_subtitles_and_where_to_start() {
-        let load = load_message(&media(), "session-1", 7);
+        let load = load_message(&media(), "session-1", 7, &[]);
         assert_eq!(load["type"], "LOAD");
         assert_eq!(load["requestId"], 7);
         assert_eq!(load["sessionId"], "session-1");
@@ -623,11 +829,54 @@ mod tests {
             load["media"]["metadata"]["images"][0]["url"],
             "https://images.example/sintel.jpg"
         );
-        assert_eq!(load["media"]["tracks"][0]["trackId"], 1);
+        assert_eq!(load["media"]["tracks"][0]["trackId"], 1000);
         assert_eq!(load["media"]["tracks"][0]["trackContentType"], "text/vtt");
-        assert_eq!(load["activeTrackIds"], json!([1]));
+        assert_eq!(load["activeTrackIds"], json!([1000]));
         assert_eq!(load["currentTime"], 61.5);
         assert_eq!(load["autoplay"], true);
+
+        // The sound track picked stays on; a live stream starts at its live edge.
+        let live = CastMedia {
+            live: true,
+            active_track: None,
+            ..media()
+        };
+        let load = load_message(&live, "session-1", 8, &[2]);
+        assert_eq!(load["activeTrackIds"], json!([2]));
+        assert_eq!(load["media"]["streamType"], "LIVE");
+        assert_eq!(load["currentTime"], Value::Null);
+    }
+
+    #[test]
+    fn sound_tracks_and_speed_come_from_the_status() {
+        let status = json!({ "status": [{
+            "mediaSessionId": 4, "playerState": "PLAYING", "currentTime": 3.0, "playbackRate": 1.5,
+            "activeTrackIds": [2, 1000],
+            "media": { "tracks": [
+                { "trackId": 1, "type": "AUDIO", "language": "en" },
+                { "trackId": 2, "type": "AUDIO", "name": "Deutsch" },
+                { "trackId": 1000, "type": "TEXT", "name": "English" }
+            ] }
+        }] });
+        let (_, report) = media_report(&status).unwrap();
+        assert_eq!(
+            report.audio_tracks,
+            Some(vec![
+                CastAudioTrack {
+                    id: 1,
+                    label: "en".into()
+                },
+                CastAudioTrack {
+                    id: 2,
+                    label: "Deutsch".into()
+                },
+            ])
+        );
+        assert_eq!(report.audio_track, Some(2));
+        assert_eq!(report.rate, Some(1.5));
+        // A status that doesn't name its media says nothing of tracks.
+        let plain = json!({ "status": [{ "mediaSessionId": 4, "playerState": "PAUSED" }] });
+        assert_eq!(media_report(&plain).unwrap().1.audio_tracks, None);
     }
 
     #[test]
@@ -730,7 +979,11 @@ mod tests {
         let heard = reports.clone();
         let reporter: Reporter = Arc::new(move |report| heard.lock().unwrap().push(report));
         let (commands, receiver) = mpsc::unbounded_channel();
-        let running = tokio::spawn(run_over(ours, media(), receiver, reporter));
+        let running = tokio::spawn(async move {
+            let mut follow = Follow::new(media());
+            let mut receiver = receiver;
+            run_over(ours, &mut follow, &mut receiver, &reporter).await
+        });
 
         let (namespace, destination, payload) = next_frame(&mut tv).await;
         assert_eq!(
@@ -807,6 +1060,18 @@ mod tests {
         assert_eq!(seek["type"], "SEEK");
         assert_eq!(seek["mediaSessionId"], 9);
         assert_eq!(seek["currentTime"], 120.0);
+        commands.send(Command::Tracks(None)).unwrap();
+        let (namespace, _, edit) = next_frame(&mut tv).await;
+        assert_eq!(namespace, MEDIA);
+        assert_eq!(edit["type"], "EDIT_TRACKS_INFO");
+        assert_eq!(edit["activeTrackIds"], json!([]));
+        assert_eq!(edit["mediaSessionId"], 9);
+        commands
+            .send(Command::Control(CastControl::Rate { rate: 1.25 }))
+            .unwrap();
+        let (_, _, rate) = next_frame(&mut tv).await;
+        assert_eq!(rate["type"], "SET_PLAYBACK_RATE");
+        assert_eq!(rate["playbackRate"], 1.25);
         commands
             .send(Command::Control(CastControl::Volume { level: 0.8 }))
             .unwrap();
@@ -843,6 +1108,69 @@ mod tests {
             !reports
                 .iter()
                 .any(|report| report.state == Some(CastState::Finished))
+        );
+    }
+
+    #[tokio::test]
+    async fn a_dropped_connection_rejoins_the_receiver_without_loading_again() {
+        let (ours, mut tv) = tokio::io::duplex(1 << 16);
+        let reporter: Reporter = Arc::new(|_| {});
+        let (commands, receiver) = mpsc::unbounded_channel();
+        let running = tokio::spawn(async move {
+            let mut follow = Follow::new(media());
+            follow.pending = None;
+            follow.rejoin = Some("s-1".into());
+            let mut receiver = receiver;
+            run_over(ours, &mut follow, &mut receiver, &reporter).await
+        });
+        let (_, _, connect) = next_frame(&mut tv).await;
+        assert_eq!(connect["type"], "CONNECT");
+        // Asked where the receiver is (GET_STATUS, skipped by `next_frame`), not launched again.
+        let status = json!({
+            "type": "RECEIVER_STATUS",
+            "status": { "applications": [{ "appId": "CC1AD845", "sessionId": "s-1", "transportId": "web-5" }] }
+        });
+        send(&mut tv, RECEIVER, RECEIVER_NS, status).await;
+        let (_, destination, connect) = next_frame(&mut tv).await;
+        assert_eq!(
+            (destination.as_str(), connect["type"].as_str()),
+            ("web-5", Some("CONNECT"))
+        );
+        commands.send(Command::Disconnect).unwrap();
+        // Nothing was loaded again: the next words are the goodbye.
+        let (namespace, _, stop) = next_frame(&mut tv).await;
+        assert_eq!(
+            (namespace.as_str(), stop["type"].as_str()),
+            (RECEIVER_NS, Some("STOP"))
+        );
+        running.await.unwrap().unwrap();
+
+        // Closed on the TV meanwhile: the receiver runs another session, and the cast stops.
+        let (ours, mut tv) = tokio::io::duplex(1 << 16);
+        let reports = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let heard = reports.clone();
+        let reporter: Reporter = Arc::new(move |report| heard.lock().unwrap().push(report));
+        let (_commands, receiver) = mpsc::unbounded_channel();
+        let running = tokio::spawn(async move {
+            let mut follow = Follow::new(media());
+            follow.pending = None;
+            follow.rejoin = Some("s-1".into());
+            let mut receiver = receiver;
+            run_over(ours, &mut follow, &mut receiver, &reporter).await
+        });
+        let _ = next_frame(&mut tv).await;
+        let other = json!({
+            "type": "RECEIVER_STATUS",
+            "status": { "applications": [{ "appId": "CC1AD845", "sessionId": "s-2", "transportId": "web-6" }] }
+        });
+        send(&mut tv, RECEIVER, RECEIVER_NS, other).await;
+        running.await.unwrap().unwrap();
+        assert!(
+            reports
+                .lock()
+                .unwrap()
+                .iter()
+                .any(|report| report.state == Some(CastState::Stopped))
         );
     }
 

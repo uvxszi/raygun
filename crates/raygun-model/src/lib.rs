@@ -9488,6 +9488,46 @@ pub struct CastStatus {
     /// When `position_ms` was read (Unix ms): while playing, the position moves on from there.
     pub at_ms: f64,
     pub error: Option<String>,
+    /// A web address of the video's poster or backdrop, for the casting screen.
+    #[serde(default)]
+    pub poster: Option<String>,
+    /// The video's subtitle files by name, in the player's order.
+    #[serde(default)]
+    pub subtitle_tracks: Vec<String>,
+    /// The one shown on the TV, by its index in `subtitle_tracks`.
+    #[serde(default)]
+    pub subtitle_track: Option<u32>,
+    /// Subtitles shown this much later (negative: earlier).
+    #[serde(default)]
+    pub subtitle_delay_ms: f64,
+    /// Sound tracks the TV's player offers (Google Cast with several in the stream).
+    #[serde(default)]
+    pub audio_tracks: Vec<CastAudioTrack>,
+    #[serde(default)]
+    pub audio_track: Option<u32>,
+    /// The playing speed; only Google Cast devices change it (`can_rate`).
+    #[serde(default = "one")]
+    pub rate: f64,
+    #[serde(default)]
+    pub can_rate: bool,
+    /// The session's episodes: whether there's one after or before this one.
+    #[serde(default)]
+    pub has_next: bool,
+    #[serde(default)]
+    pub has_previous: bool,
+}
+
+fn one() -> f64 {
+    1.0
+}
+
+/// A sound track a TV's player offers.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct CastAudioTrack {
+    /// The receiver's own id for it.
+    pub id: u32,
+    pub label: String,
 }
 
 /// A button of the device's remote control (Play on TV).
@@ -9508,6 +9548,24 @@ pub enum CastControl {
         muted: bool,
     },
     Stop,
+    /// The subtitle file shown, by its index in the status's `subtitle_tracks`; `None` for none.
+    Subtitles {
+        track: Option<u32>,
+    },
+    #[serde(rename_all = "camelCase")]
+    SubtitleDelay {
+        delay_ms: f64,
+    },
+    /// One of the status's `audio_tracks`, by id.
+    AudioTrack {
+        id: u32,
+    },
+    Rate {
+        rate: f64,
+    },
+    /// The session's next or previous episode, played on the TV.
+    Next,
+    Previous,
 }
 
 /// Something started and not finished.

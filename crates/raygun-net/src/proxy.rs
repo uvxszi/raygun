@@ -57,6 +57,10 @@ const EMPTY_SUBTITLES: &str = "WEBVTT
 
 ";
 
+/// Longest a media server may take to answer, and to send the next bytes of a body being read.
+const MEDIA_ANSWER_TIMEOUT: Duration = Duration::from_secs(25);
+const MEDIA_IDLE_LIMIT: Duration = Duration::from_secs(30);
+
 const FORWARDED_RESPONSE_HEADERS: [header::HeaderName; 5] = [
     header::CONTENT_TYPE,
     header::CONTENT_LENGTH,
@@ -1076,11 +1080,17 @@ async fn forward_media(
     if let Some(range) = range {
         upstream = upstream.header(header::RANGE, range);
     }
-    let upstream = match upstream.send().await {
-        Ok(response) => response,
-        Err(error) => {
+    // A server that never answers mustn't hold the player (or a TV) waiting for good: it asks
+    // again when told so.
+    let upstream = match tokio::time::timeout(MEDIA_ANSWER_TIMEOUT, upstream.send()).await {
+        Ok(Ok(response)) => response,
+        Ok(Err(error)) => {
             tracing::warn!(%error, "media request failed");
             return (StatusCode::BAD_GATEWAY, error.to_string()).into_response();
+        }
+        Err(_) => {
+            tracing::warn!(%url, "media server didn't answer");
+            return StatusCode::GATEWAY_TIMEOUT.into_response();
         }
     };
     let status = upstream.status();
@@ -1124,7 +1134,7 @@ async fn forward_media(
         return response
             .body(Body::from_stream(crate::network_mode::until_offline(
                 url.as_str(),
-                first.chain(body),
+                ending_when_idle(Box::pin(first.chain(body)), MEDIA_IDLE_LIMIT),
             )))
             .unwrap_or_else(|_| StatusCode::BAD_GATEWAY.into_response());
     };
@@ -1159,6 +1169,25 @@ async fn forward_media(
         rewritten,
     )
         .into_response()
+}
+
+/// Ends a body that brings nothing for `idle` while read: the player (or a TV) then asks again from
+/// where it got to, rather than waiting on a stalled connection for good. A reader that stops
+/// reading (paused) doesn't count, as nothing is asked of the body then.
+fn ending_when_idle<S>(stream: S, idle: Duration) -> impl futures_util::Stream<Item = S::Item>
+where
+    S: futures_util::Stream + Unpin,
+{
+    futures_util::stream::unfold(stream, move |mut stream| async move {
+        match tokio::time::timeout(idle, stream.next()).await {
+            Ok(Some(item)) => Some((item, stream)),
+            Ok(None) => None,
+            Err(_) => {
+                tracing::warn!("a media stream stalled; it ends so it's asked for again");
+                None
+            }
+        }
+    })
 }
 
 /// Answers CORS preflights for `/media/` (hls.js and dash.js may ask with `Range`).

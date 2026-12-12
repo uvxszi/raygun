@@ -23,6 +23,24 @@ pub fn parse(text: &str) -> Vec<Cue> {
     cues
 }
 
+/// The cues shown `delay_ms` later (earlier when negative), for a TV that can't delay subtitles
+/// itself. Cues that would end before the start are dropped; one that would start before it
+/// starts at 0.
+pub fn shifted(cues: Vec<Cue>, delay_ms: i64) -> Vec<Cue> {
+    if delay_ms == 0 {
+        return cues;
+    }
+    let shift = |ms: u64| (ms as i64 + delay_ms).max(0) as u64;
+    cues.into_iter()
+        .filter(|cue| cue.end_ms as i64 + delay_ms > 0)
+        .map(|cue| Cue {
+            start_ms: shift(cue.start_ms),
+            end_ms: shift(cue.end_ms),
+            text: cue.text,
+        })
+        .collect()
+}
+
 /// The cues as a WebVTT file.
 pub fn to_vtt(cues: &[Cue]) -> String {
     let mut out = String::from("WEBVTT\n");
@@ -306,5 +324,25 @@ mod tests {
             (cues[1].start_ms, cues[1].end_ms, cues[1].text.as_str()),
             (3_500, 5_000, "Hi, there\nsecond line")
         );
+    }
+
+    #[test]
+    fn a_delay_moves_every_cue() {
+        let cue = |start_ms, end_ms| Cue {
+            start_ms,
+            end_ms,
+            text: "a".into(),
+        };
+        let cues = vec![cue(500, 1_500), cue(4_000, 6_000)];
+        assert_eq!(
+            shifted(cues.clone(), 1_000),
+            vec![cue(1_500, 2_500), cue(5_000, 7_000)]
+        );
+        assert_eq!(
+            shifted(cues.clone(), -1_000),
+            vec![cue(0, 500), cue(3_000, 5_000)]
+        );
+        assert_eq!(shifted(cues.clone(), -2_000), vec![cue(2_000, 4_000)]);
+        assert_eq!(shifted(cues.clone(), 0), cues);
     }
 }
