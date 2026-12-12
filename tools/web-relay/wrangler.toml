@@ -1,0 +1,21 @@
+# Raygun's web relay (README.md, docs/WEB.md "Relay"). No account id here: wrangler asks for the
+# account when you sign in, or reads CLOUDFLARE_ACCOUNT_ID.
+name = "raygun-web-relay"
+main = "src/worker.mjs"
+compatibility_date = "2026-11-01"
+workers_dev = true
+
+[vars]
+# Pages that may use the relay, comma-separated; ":*" as the port allows any port.
+RAYGUN_ORIGINS = "https://uvxszi.github.io,http://localhost:*,http://127.0.0.1:*"
+# Largest answer passed on, in bytes (16 MiB).
+RAYGUN_MAX_BYTES = "16777216"
+# Requests one address may make a minute when the rate limiting binding below is absent.
+RAYGUN_PER_MINUTE = "240"
+
+# Workers' own rate limiting (free on every plan): per client address, per Cloudflare location.
+# namespace_id is any number unique within your account.
+[[ratelimits]]
+name = "RATE_LIMITER"
+namespace_id = "7310"
+simple = { limit = 240, period = 60 }

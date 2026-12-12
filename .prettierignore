@@ -20,3 +20,6 @@ crates/raygun-app-reading/src/dictionary/fixtures/
 
 # Smart Chips manifests are written by tools/build_chips.py and packed into the pinned packages.
 chips/*/chip.json
+
+# Written by tools/web-relay/build_allowlist.mjs, which its tests compare byte for byte.
+tools/web-relay/src/allowlist.json

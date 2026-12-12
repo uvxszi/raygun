@@ -206,6 +206,43 @@ Sessions and cookies: a sandboxed source sends no cookies and keeps none (the br
 a page set other sites' cookies), so sources that need a sign-in work only with keys set in their
 settings. Extensions' own storage (`raygun.storage`) is kept per extension in IndexedDB.
 
+## Relay
+
+Sites that send no CORS headers can't be read by a web page, so the sources built on them
+(`APP_ONLY_SOURCES`) work in a plain browser only through a linked app, or through a relay: a small
+server that fetches what such a source asks for and answers the page with CORS headers.
+`tools/web-relay/` is one, a Cloudflare Worker that the project or a person deploys themselves
+(its README has the steps; nothing is deployed for anyone by default).
+
+It isn't an open proxy. It fetches only `https` addresses on hosts in its allowlist, which
+`tools/web-relay/build_allowlist.mjs` generates from the `net` permissions of the first-party
+extensions (a source allowed any host adds nothing; the tests fail when the committed list is
+stale). It takes GET and HEAD, and POST only on hosts whose sources send it; it drops cookies both
+ways, along with the page's origin, referrer and proxy headers; it follows redirects only to allowed
+hosts; it caps answers at 16 MiB and forwards `Range`; it answers CORS only for its configured
+origins (`https://uvxszi.github.io` and `http://localhost:*` by default), and refuses requests naming
+none; and it limits requests per address (Workers' rate limiting binding, else a count in memory).
+
+The page side (`extensions/relay.ts`):
+
+- The address is built in (`VITE_RAYGUN_RELAY`, which `.github/workflows/pages.yml` takes from the
+  repository variable `RAYGUN_WEB_RELAY` when set) or typed in Settings → Browse (`WebRelay`, web
+  only: Use a relay for sources, Relay address), kept in this browser's `localStorage`
+  (`raygun.web.relay`), not in the synced settings.
+- The sandbox's `fetch` tries the site first. A host that refuses (the browser's fetch fails) is
+  remembered for the session and asked through the relay from then on; a source in
+  `APP_ONLY_SOURCES` goes through the relay from the start. The sandbox doesn't call the relay
+  itself (its opaque origin is `null`): it asks the page, which checks the address against the
+  manifest's permissions again and sends it from Raygun's own origin. Pictures, songs and videos
+  are addresses the page's `<img>`, `<audio>` and `<video>` load straight from the site; they never
+  go through the relay.
+- With a relay set, app-only sources install from the catalogue and their descriptions say they
+  work through the relay; without one they keep "Needs the app". PDF books stay app-only.
+
+Privacy: the relay sees the requests sources make through it (searches, titles opened) and the
+browser's IP address, as the sites do, and whatever its host logs. Requests to sites that answer web
+pages never reach it.
+
 ## Installable
 
 The build adds `manifest.webmanifest`, icons and a service worker (`sw.js`, written by
@@ -236,7 +273,8 @@ Not in the browser, and why:
   another device), on-device AI (transcription, translation, OCR) and the apps' system integrations:
   they need the app; downloads and exports work through a linked app, landing on it.
 - Through a linked app, a video page link (`format: 'page'`) and trailers still open on the app.
-- Sources whose sites don't allow web pages, and sources in other formats: they need the app.
+- Sources whose sites don't allow web pages, and sources in other formats: they need the app
+  (the first, or a relay: see Relay).
 
 ### Hidden or marked in the browser
 

@@ -1,0 +1,216 @@
+{
+  "comment": "Written by tools/web-relay/build_allowlist.mjs from the first-party extensions; do not edit.",
+  "hosts": [
+    "*.archive.org",
+    "allendowney.github.io",
+    "api.europeana.eu",
+    "api.fyyd.de",
+    "api.listenbrainz.org",
+    "api.podcastindex.org",
+    "api.twitch.tv",
+    "api.wolframalpha.com",
+    "archive.org",
+    "catalog.archives.gov",
+    "chrismayfield.github.io",
+    "commons.wikimedia.org",
+    "cylinders.library.ucsb.edu",
+    "developer.nps.gov",
+    "en.wikibooks.org",
+    "en.wikipedia.org",
+    "en.wikisource.org",
+    "esahubble.org",
+    "esawebb.org",
+    "greenteapress.com",
+    "gutenberg.org",
+    "id.twitch.tv",
+    "images-api.nasa.gov",
+    "images-assets.nasa.gov",
+    "incompetech.com",
+    "labs.api.listenbrainz.org",
+    "librivox.org",
+    "loyalbooks.com",
+    "musicbrainz.org",
+    "noirlab.edu",
+    "openstax.org",
+    "opentextbc.ca",
+    "saylordotorg.github.io",
+    "standardebooks.org",
+    "svs.gsfc.nasa.gov",
+    "turnoff.us",
+    "wikimedia.org",
+    "ws.audioscrobbler.com",
+    "www.davidrevoy.com",
+    "www.eso.org",
+    "www.gnu.org",
+    "www.gutenberg.org",
+    "www.loc.gov",
+    "www.loyalbooks.com",
+    "www.peppercarrot.com",
+    "www.sandraandwoo.com",
+    "www.wikidata.org",
+    "xkcd.com"
+  ],
+  "post": [
+    "api.twitch.tv",
+    "id.twitch.tv"
+  ],
+  "sources": {
+    "*.archive.org": [
+      "dev.raygun.archive-books",
+      "dev.raygun.archive-comics",
+      "dev.raygun.great-78",
+      "dev.raygun.gutenberg-audiobooks",
+      "dev.raygun.internet-archive",
+      "dev.raygun.live-music-archive"
+    ],
+    "allendowney.github.io": [
+      "dev.raygun.green-tea-press"
+    ],
+    "api.europeana.eu": [
+      "dev.raygun.europeana"
+    ],
+    "api.fyyd.de": [
+      "dev.raygun.fyyd"
+    ],
+    "api.listenbrainz.org": [
+      "dev.raygun.listenbrainz"
+    ],
+    "api.podcastindex.org": [
+      "dev.raygun.podcast-index"
+    ],
+    "api.twitch.tv": [
+      "dev.raygun.twitch"
+    ],
+    "api.wolframalpha.com": [
+      "dev.raygun.wolfram-alpha"
+    ],
+    "archive.org": [
+      "dev.raygun.archive-books",
+      "dev.raygun.archive-comics",
+      "dev.raygun.great-78",
+      "dev.raygun.gutenberg-audiobooks",
+      "dev.raygun.internet-archive",
+      "dev.raygun.librivox",
+      "dev.raygun.live-music-archive"
+    ],
+    "catalog.archives.gov": [
+      "dev.raygun.nara"
+    ],
+    "chrismayfield.github.io": [
+      "dev.raygun.green-tea-press"
+    ],
+    "commons.wikimedia.org": [
+      "dev.raygun.blender-movies",
+      "dev.raygun.wikimedia-commons"
+    ],
+    "cylinders.library.ucsb.edu": [
+      "dev.raygun.ucsb-cylinders"
+    ],
+    "developer.nps.gov": [
+      "dev.raygun.nps"
+    ],
+    "en.wikibooks.org": [
+      "dev.raygun.wikibooks"
+    ],
+    "en.wikipedia.org": [
+      "dev.raygun.musicbrainz"
+    ],
+    "en.wikisource.org": [
+      "dev.raygun.wikisource"
+    ],
+    "esahubble.org": [
+      "dev.raygun.esa-hubble"
+    ],
+    "esawebb.org": [
+      "dev.raygun.esa-hubble"
+    ],
+    "greenteapress.com": [
+      "dev.raygun.green-tea-press"
+    ],
+    "gutenberg.org": [
+      "dev.raygun.gutenberg"
+    ],
+    "id.twitch.tv": [
+      "dev.raygun.twitch"
+    ],
+    "images-api.nasa.gov": [
+      "dev.raygun.nasa"
+    ],
+    "images-assets.nasa.gov": [
+      "dev.raygun.nasa"
+    ],
+    "incompetech.com": [
+      "dev.raygun.incompetech"
+    ],
+    "labs.api.listenbrainz.org": [
+      "dev.raygun.listenbrainz"
+    ],
+    "librivox.org": [
+      "dev.raygun.librivox"
+    ],
+    "loyalbooks.com": [
+      "dev.raygun.loyalbooks"
+    ],
+    "musicbrainz.org": [
+      "dev.raygun.listenbrainz",
+      "dev.raygun.musicbrainz"
+    ],
+    "noirlab.edu": [
+      "dev.raygun.eso"
+    ],
+    "openstax.org": [
+      "dev.raygun.openstax"
+    ],
+    "opentextbc.ca": [
+      "dev.raygun.bccampus"
+    ],
+    "saylordotorg.github.io": [
+      "dev.raygun.saylor"
+    ],
+    "standardebooks.org": [
+      "dev.raygun.standard-ebooks"
+    ],
+    "svs.gsfc.nasa.gov": [
+      "dev.raygun.nasa-svs"
+    ],
+    "turnoff.us": [
+      "dev.raygun.open-webcomics"
+    ],
+    "wikimedia.org": [
+      "dev.raygun.wikibooks"
+    ],
+    "ws.audioscrobbler.com": [
+      "dev.raygun.lastfm"
+    ],
+    "www.davidrevoy.com": [
+      "dev.raygun.open-webcomics"
+    ],
+    "www.eso.org": [
+      "dev.raygun.eso"
+    ],
+    "www.gnu.org": [
+      "dev.raygun.gnu-manuals"
+    ],
+    "www.gutenberg.org": [
+      "dev.raygun.gutenberg"
+    ],
+    "www.loc.gov": [
+      "dev.raygun.loc"
+    ],
+    "www.loyalbooks.com": [
+      "dev.raygun.loyalbooks"
+    ],
+    "www.peppercarrot.com": [
+      "dev.raygun.peppercarrot"
+    ],
+    "www.sandraandwoo.com": [
+      "dev.raygun.open-webcomics"
+    ],
+    "www.wikidata.org": [
+      "dev.raygun.musicbrainz"
+    ],
+    "xkcd.com": [
+      "dev.raygun.xkcd"
+    ]
+  }
+}

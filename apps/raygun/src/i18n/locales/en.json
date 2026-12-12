@@ -1195,6 +1195,14 @@
       "pages": "Pages to look through",
       "pagesHint": "At most, from each of those sources"
     },
+    "webRelay": {
+      "use": "Use a relay for sources",
+      "hint": "Sources whose sites don't let web pages read them work through a relay, which sees their requests",
+      "address": "Relay address",
+      "addressHint": "The address of a Raygun web relay (tools/web-relay). Empty uses the one this page was built with.",
+      "none": "None",
+      "invalid": "Use an https:// address without ? or #"
+    },
     "musicPlayback": "Music and audio",
     "resumeOnStart": "Open with what played last",
     "resumeOnStartHint": "Raygun opens on what played last, paused where it was.",

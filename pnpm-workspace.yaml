@@ -2,6 +2,7 @@ packages:
   - apps/*
   - packages/*
   - extensions/*
+  - tools/web-relay
 minimumReleaseAgeExclude:
   - eslint@10.14.0
   - framer-motion@14.9.0
