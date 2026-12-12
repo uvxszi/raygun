@@ -834,7 +834,19 @@ jobs:
   more-files:
     name: Add the other platforms' files
     needs:
-      [meta, windows, windows-more, linux, linux-riscv64, macos, flatpak, arch, freebsd, android, release]
+      [
+        meta,
+        windows,
+        windows-more,
+        linux,
+        linux-riscv64,
+        macos,
+        flatpak,
+        arch,
+        freebsd,
+        android,
+        release,
+      ]
     if: ${{ !cancelled() && needs.release.result == 'success' }}
     runs-on: ubuntu-24.04
     steps:
