@@ -350,11 +350,19 @@ jobs:
             gcc-riscv64-linux-gnu g++-riscv64-linux-gnu libc6-dev-riscv64-cross
           # The riscv64 libraries are unpacked, not installed: some setup scripts of theirs run
           # riscv64 programs (Python), which can't run here. Only their libraries, headers and
-          # pkg-config files are copied in, where apt would put them.
+          # pkg-config files are copied in, where apt would put them. apt picks them as if for a
+          # riscv64 system with nothing installed: beside amd64, libraries both have (libgcc-s1,
+          # libstdc++6) must be one version, and the ports often build a security update days
+          # after the archive ships it for amd64.
+          debs=$(mktemp -d)
+          : > "$debs/status"
+          mkdir -p "$debs/partial"
           apt-get install -y --no-install-recommends --download-only \
-            libwebkit2gtk-4.1-dev:riscv64 libgtk-3-dev:riscv64 librsvg2-dev:riscv64 libdbus-1-dev:riscv64
+            -o APT::Architecture=riscv64 -o APT::Architectures=riscv64 \
+            -o Dir::State::status="$debs/status" -o Dir::Cache::archives="$debs" \
+            libwebkit2gtk-4.1-dev libgtk-3-dev librsvg2-dev libdbus-1-dev
           root=$(mktemp -d)
-          for deb in /var/cache/apt/archives/*.deb; do
+          for deb in "$debs"/*.deb; do
             dpkg-deb -x "$deb" "$root"
           done
           mkdir -p /usr/lib/riscv64-linux-gnu /usr/share/pkgconfig
@@ -362,7 +370,8 @@ jobs:
             if [ -d "$dir" ]; then cp -a "$dir/." /usr/lib/riscv64-linux-gnu/; fi
           done
           cp -a "$root"/usr/lib/ld-linux-riscv64* "$root"/lib/ld-linux-riscv64* /usr/lib/ 2>/dev/null || true
-          cp -a "$root/usr/include/." /usr/include/
+          # Headers this system already has stay as they are (amd64 may be a version ahead).
+          cp -an "$root/usr/include/." /usr/include/
           if [ -d "$root/usr/share/pkgconfig" ]; then cp -a "$root/usr/share/pkgconfig/." /usr/share/pkgconfig/; fi
           ls /usr/lib/riscv64-linux-gnu/pkgconfig | head -50
 
