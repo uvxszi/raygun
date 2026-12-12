@@ -44,9 +44,12 @@ export const useVideoAudio = (
     video.muted = muted;
     const wanted =
       volume > 1 || !isAudioOff(audio) || (tuning !== undefined && !isTuningOff(tuning));
-    if (wanted && !graph.current && typeof AudioContext !== 'undefined') {
+    // A file whose site refuses web pages' reads (`data-opaque`, mediaEngine.ts) would be silent
+    // through Web Audio: it plays as it is.
+    if (wanted && !graph.current && !video.dataset.opaque && typeof AudioContext !== 'undefined') {
       try {
         graph.current = new VideoAudioGraph(video, () => setConnected(true));
+        video.dataset.soundGraph = '1';
       } catch {
         // No boost or smart audio: it plays as it is.
       }

@@ -42,6 +42,15 @@ const LEVEL_CUT_DB = 20;
  */
 export const DECLICK_MS = 15;
 
+const hostOf = (url: string): string | null => {
+  try {
+    const parsed = new URL(url);
+    return parsed.protocol === 'http:' || parsed.protocol === 'https:' ? parsed.host : null;
+  } catch {
+    return null;
+  }
+};
+
 const MEDIA_ERROR_MESSAGES: Record<number, string> = {
   1: 'Playback was aborted',
   2: 'A network error interrupted playback',
@@ -98,10 +107,23 @@ export const attachHls: AttachHls = async (media, url, failed) => {
   return { destroy: () => hls.destroy() };
 };
 
+/** An element and the sound path it plays through. */
+type Pair = { media: MediaElementLike; audio: DeckAudio };
+
 /** One of the two players: a crossfade plays both, the old one fading out. */
 type Deck = {
+  /** The pair it plays through now: `graph` (Web Audio, CORS asked for) or `plain`. */
   media: MediaElementLike;
   audio: DeckAudio;
+  graph: Pair;
+  /**
+   * An element that doesn't ask for CORS, playing as it is (no equalizer or measuring): for
+   * addresses whose site refuses web pages' reads, which a Web Audio element can't play at all.
+   */
+  plain: Pair | null;
+  /** Its load's address, autoplay and whether it moved to `plain` already. */
+  url: string | null;
+  autoplay: boolean;
   /** The load it plays, or null once it's stopped or fading out. */
   loadId: number | null;
   pendingStartMs: number;
@@ -152,9 +174,26 @@ export class Html5Engine {
     private readonly now: () => number = () => Date.now(),
     private readonly backend: SoundBackend = elementSound(),
     private readonly hls: AttachHls = attachHls,
+    plain: [MediaElementLike, MediaElementLike] | null = null,
   ) {
-    this.decks = [this.makeDeck(medias[0]), this.makeDeck(medias[1])];
+    const bare = plain ? elementSound() : null;
+    this.decks = [
+      this.makeDeck(
+        medias[0],
+        plain && bare ? { media: plain[0], audio: bare.deck(plain[0] as HTMLMediaElement) } : null,
+      ),
+      this.makeDeck(
+        medias[1],
+        plain && bare ? { media: plain[1], audio: bare.deck(plain[1] as HTMLMediaElement) } : null,
+      ),
+    ];
+    this.bare = bare;
   }
+
+  /** The plain elements' sound (their volume), when there are plain elements. */
+  private readonly bare: SoundBackend | null;
+  /** Hosts whose files a CORS-asking element couldn't play this run: they load plain at once. */
+  private readonly plainHosts = new Set<string>();
 
   /** Whether the loudness meter's timer runs (tests). */
   get metering() {
@@ -171,10 +210,15 @@ export class Html5Engine {
     this.meterTimer = null;
   }
 
-  private makeDeck(media: MediaElementLike): Deck {
+  private makeDeck(media: MediaElementLike, plain: Pair | null): Deck {
+    const graph: Pair = { media, audio: this.backend.deck(media as HTMLMediaElement) };
     const deck: Deck = {
       media,
-      audio: this.backend.deck(media as HTMLMediaElement),
+      audio: graph.audio,
+      graph,
+      plain,
+      url: null,
+      autoplay: false,
       loadId: null,
       pendingStartMs: 0,
       endMs: null,
@@ -222,9 +266,15 @@ export class Html5Engine {
       ['ended', () => this.finish(deck, false)],
       ['error', () => this.onError(deck)],
     ];
-    for (const [type, listener] of listeners) {
-      media.addEventListener(type, listener);
-      this.cleanups.push(() => media.removeEventListener(type, listener));
+    for (const element of plain ? [media, plain.media] : [media]) {
+      for (const [type, listener] of listeners) {
+        // Only the element the deck plays through now speaks for it.
+        const heard = () => {
+          if (deck.media === element) listener();
+        };
+        element.addEventListener(type, heard);
+        this.cleanups.push(() => element.removeEventListener(type, heard));
+      }
     }
     return deck;
   }
@@ -240,11 +290,13 @@ export class Html5Engine {
         break;
       case 'play':
         this.backend.resume();
+        this.deck.autoplay = true;
         this.play(this.deck);
         break;
       case 'pause':
         // A song still fading out stops with the one fading in.
         this.retire(this.decks[1 - this.current] as Deck, 0);
+        this.deck.autoplay = false;
         this.deck.media.pause();
         break;
       case 'seek':
@@ -252,6 +304,7 @@ export class Html5Engine {
         break;
       case 'setVolume':
         this.backend.setVolume(command.volume ?? 1);
+        this.bare?.setVolume(command.volume ?? 1);
         break;
       case 'setRate':
         // The default survives new sources, which reset the rate to it (M46.8).
@@ -338,6 +391,13 @@ export class Html5Engine {
     this.loadId = command.loadId;
     this.lastProgressAt = Number.NEGATIVE_INFINITY;
     this.backend.setVolume(command.volume ?? 1);
+    this.bare?.setVolume(command.volume ?? 1);
+    deck.url = command.url;
+    deck.autoplay = command.autoplay;
+    this.use(
+      deck,
+      !command.hls && this.plainHosts.has(hostOf(command.url) ?? '') ? deck.plain : deck.graph,
+    );
     if (!command.hls) {
       deck.media.src = command.url;
       this.emitFrom(deck, { type: 'buffering' });
@@ -444,8 +504,44 @@ export class Html5Engine {
     this.sendProgress(deck, true);
   }
 
+  /** Puts the deck on `pair` (when there is one), the other element let go. */
+  private use(deck: Deck, pair: Pair | null) {
+    if (!pair || deck.media === pair.media) return;
+    const left = deck.media;
+    left.pause();
+    if (left.src) {
+      left.removeAttribute('src');
+      left.load();
+    }
+    deck.media = pair.media;
+    deck.audio = pair.audio;
+    deck.audio.setGain(deck.gainDb);
+    deck.audio.setFade(deck.rampIn ? 0 : 1);
+  }
+
+  /**
+   * A file another site serves that a CORS-asking element couldn't load: that site likely refuses
+   * web pages' reads (Raygun on the web has no proxy), which an element that doesn't ask can still
+   * play. The deck moves to its plain element, from where it was.
+   */
+  private playPlain(deck: Deck): boolean {
+    const host = deck.url && !deck.stream ? hostOf(deck.url) : null;
+    if (!host || !deck.plain || deck.media === deck.plain.media || deck.loadId === null)
+      return false;
+    if (typeof location !== 'undefined' && host === location.host) return false;
+    this.plainHosts.add(host);
+    const at = deck.media.currentTime;
+    this.use(deck, deck.plain);
+    if (!deck.live && at > 0) deck.pendingStartMs = at * 1000;
+    deck.media.src = deck.url as string;
+    if (deck.autoplay) this.start(deck);
+    return true;
+  }
+
   private onError(deck: Deck) {
     const code = deck.media.error?.code ?? 0;
+    // Network or "unsupported/unreachable": what a CORS refusal looks like to the element.
+    if ((code === 2 || code === 4) && this.playPlain(deck)) return;
     this.emitFrom(deck, {
       type: 'error',
       message: MEDIA_ERROR_MESSAGES[code] ?? 'Playback failed',

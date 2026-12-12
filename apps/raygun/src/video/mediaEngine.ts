@@ -9,6 +9,7 @@ import type { VideoResolution } from '@raygun/bindings';
 import type { LiveAnchor, QualityRange, VariantInfo } from './protocol';
 import { pictureHeight } from './autoQuality';
 import { pickVariant } from './trackPicking';
+import { isWebBuild } from '../lib/webBuild';
 
 export type EngineTrack = {
   id: number;
@@ -157,10 +158,41 @@ const MEDIA_ERR_NETWORK = 2;
 const MEDIA_ERR_DECODE = 3;
 const MEDIA_ERR_SRC_NOT_SUPPORTED = 4;
 
+/**
+ * Whether a failed file may be tried again without asking for CORS: the element asked, the file
+ * is another site's, and no Web Audio graph holds the element (it would play it silent). Raygun on
+ * the web reaches sites directly, and many serve files without CORS headers; such a file plays
+ * then, without picture effects or sound tuning (`data-opaque`).
+ */
+const mayPlayOpaque = (video: HTMLVideoElement, url: string, code: number) => {
+  // The apps link files through their own proxy, which answers with CORS.
+  if (!isWebBuild()) return false;
+  if (code !== MEDIA_ERR_NETWORK && code !== MEDIA_ERR_SRC_NOT_SUPPORTED) return false;
+  if (!video.crossOrigin || video.dataset.opaque || video.dataset.soundGraph) return false;
+  try {
+    const parsed = new URL(url, location.href);
+    return /^https?:$/.test(parsed.protocol) && parsed.host !== location.host;
+  } catch {
+    return false;
+  }
+};
+
 const attachNative = (video: HTMLVideoElement, url: string, events: EngineEvents): MediaEngine => {
+  delete video.dataset.opaque;
+  video.crossOrigin = 'anonymous';
   const onError = () => {
     const error = video.error;
     if (!error) return;
+    if (mayPlayOpaque(video, url, error.code)) {
+      const at = video.currentTime;
+      video.dataset.opaque = '1';
+      video.removeAttribute('crossorigin');
+      if (at > 0) {
+        video.addEventListener('loadedmetadata', () => (video.currentTime = at), { once: true });
+      }
+      video.src = url;
+      return;
+    }
     const problem: StreamProblem =
       error.code === MEDIA_ERR_SRC_NOT_SUPPORTED || error.code === MEDIA_ERR_DECODE
         ? 'unsupported'

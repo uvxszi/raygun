@@ -161,7 +161,13 @@ export const VideoEffectsLayer: FC<Props> = ({
         } else {
           drawing.draw(video, params.current, time);
         }
-      } catch {
+      } catch (error) {
+        // A file from a site that refuses web pages' reads plays, but its frames can't be read.
+        if (error instanceof DOMException && error.name === 'SecurityError') {
+          stopped = true;
+          unavailable();
+          return;
+        }
         // A frame that can't be read yet; the next one draws.
       }
       if (time !== lastTime.current) boxFrames.frame(video);

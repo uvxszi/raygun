@@ -8,6 +8,7 @@ import { WebAudioSound, elementSound } from './soundGraph';
 import type { SoundBackend } from './soundGraph';
 import { createVideoDock, removeVideoDock } from './videoDock';
 import { YouTubeEmbedEngine } from './youtubeEngine';
+import { isWebBuild } from '../lib/webBuild';
 
 type WebviewEngine = { handle: (command: EngineCommand) => void; dispose: () => void };
 
@@ -47,7 +48,16 @@ export const useEngineHost = () => {
       deck.crossOrigin = 'anonymous';
       registerSink(deck);
     }
-    const html5 = new Html5Engine(decks, report, undefined, soundBackend());
+    // And two that don't ask for CORS, for files whose sites refuse web pages' reads (Raygun on
+    // the web reaches sites directly): they play as they are, without the equalizer.
+    const plain: [HTMLAudioElement, HTMLAudioElement] | null = isWebBuild()
+      ? [new Audio(), new Audio()]
+      : null;
+    for (const deck of plain ?? []) {
+      deck.preload = 'auto';
+      registerSink(deck);
+    }
+    const html5 = new Html5Engine(decks, report, undefined, soundBackend(), undefined, plain);
 
     const { frame } = createVideoDock();
     const youtube = new YouTubeEmbedEngine(

@@ -504,3 +504,65 @@ describe('Html5Engine', () => {
     expect(decks[0]?.gain).toBe(4);
   });
 });
+
+describe('files whose sites refuse web pages', () => {
+  const setupPlain = () => {
+    const medias = [new FakeMedia(), new FakeMedia()] as const;
+    const plain = [new FakeMedia(), new FakeMedia()] as const;
+    const { backend } = fakeSound();
+    const reports: EngineReport[] = [];
+    const engine = new Html5Engine(
+      medias as unknown as [MediaElementLike, MediaElementLike],
+      (report) => reports.push(report),
+      () => 0,
+      backend,
+      fakeHls().attach,
+      plain as unknown as [MediaElementLike, MediaElementLike],
+    );
+    const load = (url: string, loadId = 7) =>
+      engine.handle({
+        type: 'load',
+        loadId,
+        url,
+        hls: false,
+        title: 'Station',
+        artist: null,
+        artworkUrl: null,
+        startMs: 0,
+        autoplay: true,
+        volume: 1,
+        gainDb: 0,
+        endMs: null,
+        fadeMs: null,
+        measure: false,
+      } as LoadCommand);
+    return { medias, plain, reports, engine, load };
+  };
+
+  it('plays on the plain element when the CORS-asking one fails, and loads that site plain after', async () => {
+    const { medias, plain, reports, load } = setupPlain();
+    load('https://files.example.org/song.mp3');
+    expect(medias[0].src).toBe('https://files.example.org/song.mp3');
+    medias[0].error = { code: 4 };
+    medias[0].fire('error');
+    await Promise.resolve();
+    expect(plain[0].src).toBe('https://files.example.org/song.mp3');
+    expect(plain[0].play).toHaveBeenCalled();
+    expect(medias[0].src).toBe('');
+    expect(reports.some((report) => report.event.type === 'error')).toBe(false);
+
+    load('https://files.example.org/next.mp3', 8);
+    expect(plain[1].src).toBe('https://files.example.org/next.mp3');
+    expect(medias[1].src).toBe('');
+  });
+
+  it('reports the failure when the plain element fails too', () => {
+    const { medias, plain, reports, load } = setupPlain();
+    load('https://files.example.org/gone.mp3');
+    medias[0].error = { code: 4 };
+    medias[0].fire('error');
+    plain[0].error = { code: 4 };
+    plain[0].fire('error');
+    expect(reports.filter((report) => report.event.type === 'error')).toHaveLength(1);
+  });
+});
