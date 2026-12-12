@@ -11,9 +11,12 @@
 // (`?search=`, `/videos/archive/category/<slug>/`), and a video's page (`/videos/<id>/`) for its
 // text, credit and files. Pages are kept in memory, and a video's page is read once for its
 // details, episodes and files.
+//
+// ESO's Music Archive, the one music ESO releases under CC BY 4.0, is `music.ts`.
 import { defineProvider, fetchText, registerProvider, selectValue } from '@raygun/sdk';
 import type { MangaPage, SelectFilter, Video, VideoSubtitle } from '@raygun/sdk';
 
+import { registerMusic } from './music';
 import { hasPageAfter, tableRows, thumbnails, videoPage } from './pages';
 import type { Listed, VideoFile, VideoPage } from './pages';
 
@@ -383,3 +386,4 @@ const providerOf = (site: Site) =>
 
 registerProvider(providerOf(ESO));
 registerProvider(providerOf(NOIRLAB));
+registerMusic();

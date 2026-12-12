@@ -3095,6 +3095,21 @@ mod tests {
                 &["video.source"][..],
             ),
             (
+                include_str!("../../../extensions/eso/raygun-extension.json"),
+                include_str!("../../../extensions/eso/dist/index.js"),
+                &[
+                    "video.source",
+                    "music.metadata",
+                    "music.charts",
+                    "music.stream",
+                ][..],
+            ),
+            (
+                include_str!("../../../extensions/open-beelden/raygun-extension.json"),
+                include_str!("../../../extensions/open-beelden/dist/index.js"),
+                &["video.source"][..],
+            ),
+            (
                 include_str!("../../../extensions/fyyd/raygun-extension.json"),
                 include_str!("../../../extensions/fyyd/dist/index.js"),
                 &["podcast.directory"][..],

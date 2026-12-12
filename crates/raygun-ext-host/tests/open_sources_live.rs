@@ -2309,3 +2309,204 @@ async fn open_sources_live_eso() {
         assert!(played, "{provider}: none of the newest videos has a file");
     }
 }
+
+const ESO_MUSIC: &str = "dev.raygun.eso/music";
+const ESO_CHARTS: &str = "dev.raygun.eso/charts";
+
+/// ESO's bundle alone, its music snapshot dated `day` (an old day reads the archive's lists
+/// again), with time for the archive's pages.
+async fn eso_host_from(day: &str) -> ExtensionHost {
+    let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../extensions/eso");
+    let snapshot: serde_json::Value =
+        serde_json::from_str(&std::fs::read_to_string(dir.join("src/musicSnapshot.json")).unwrap())
+            .unwrap();
+    let shipped = snapshot["day"].as_str().unwrap();
+    let manifest = std::fs::read_to_string(dir.join("raygun-extension.json")).unwrap();
+    let code = std::fs::read_to_string(dir.join("dist/index.js"))
+        .unwrap()
+        .replace(&format!("\"{shipped}\""), &format!("\"{day}\""));
+    let host = ExtensionHost::start(HostConfig {
+        call_timeout: std::time::Duration::from_secs(90),
+        ..HostConfig::default()
+    })
+    .unwrap();
+    let infos = host
+        .load(vec![raygun_ext_host::ExtensionSource::built_in(&[
+            ("raygun-extension.json", &manifest),
+            ("dist/index.js", &code),
+        ])])
+        .await;
+    assert_eq!(
+        infos[0].status,
+        ExtensionStatus::Loaded,
+        "{:?}",
+        infos[0].error
+    );
+    host
+}
+
+/// ESO's Music Archive: search, a track's AAC served, albums, an artist's tracks and charts from
+/// the shipped list; then the archive's lists read again (an old snapshot), new tracks' pages
+/// read, and Stellardrone's non-commercial tracks still left out.
+#[tokio::test]
+#[ignore = "needs network access to www.eso.org"]
+async fn open_sources_live_eso_music() {
+    let host = host().await;
+    let rain = songs_from(&host, "dev.raygun.eso", "zero-project rain song").await;
+    let track = rain
+        .iter()
+        .find(|track| track.title == "The rain song")
+        .expect("zero-project's The rain song");
+    assert_eq!(track.artist.as_deref(), Some("zero-project"));
+    let (url, headers) = url_of(track);
+    assert!(url.ends_with(".aac"), "{url}");
+    assert_served("eso music", url, headers).await;
+
+    let albums = host.search_albums("biosphere", 10).await;
+    let biosphere = albums
+        .iter()
+        .find(|album| album.provider.extension_id == "dev.raygun.eso")
+        .expect("Biosphere");
+    let detail = host.music_album(ESO_MUSIC, &biosphere.id).await.unwrap();
+    println!("{} — {} tracks", biosphere.title, detail.tracks.len());
+    assert!(detail.tracks.len() >= 10);
+    let (url, headers) = url_of(&detail.tracks[0]);
+    assert_served("eso album", url, headers).await;
+
+    let releases = host.artist_releases("Johan B. Monell", 10).await;
+    assert!(
+        releases
+            .iter()
+            .any(|album| album.provider.extension_id == "dev.raygun.eso"),
+        "{releases:?}"
+    );
+    let charts = charts_of(&host, "dev.raygun.eso").await;
+    assert!(charts.iter().any(|chart| chart.group == ChartGroup::New));
+    let newest = host
+        .music_chart(ESO_CHARTS, "newest", None, 10)
+        .await
+        .unwrap();
+    assert_eq!(newest.len(), 10);
+    let (url, headers) = url_of(&newest[0]);
+    assert_served("eso newest", url, headers).await;
+
+    let host = eso_host_from("2020-01-01").await;
+    let started = std::time::Instant::now();
+    let found = songs_from(&host, "dev.raygun.eso", "zero-project").await;
+    println!("lists read again in {:?}", started.elapsed());
+    assert!(!found.is_empty());
+    assert!(
+        songs_from(&host, "dev.raygun.eso", "stellardrone")
+            .await
+            .is_empty()
+    );
+    let all = host
+        .music_chart(ESO_CHARTS, "archive", None, 500)
+        .await
+        .unwrap();
+    println!("{} tracks offered", all.len());
+    assert!(all.len() >= 380, "{}", all.len());
+}
+
+const OPEN_BEELDEN: &str = "dev.raygun.open-beelden/videos";
+
+/// Open Beelden alone, with time for its slow feeds.
+async fn open_beelden_host() -> ExtensionHost {
+    let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../extensions/open-beelden");
+    let host = ExtensionHost::start(HostConfig {
+        call_timeout: std::time::Duration::from_secs(90),
+        ..HostConfig::default()
+    })
+    .unwrap();
+    let infos = host
+        .load(vec![raygun_ext_host::ExtensionSource::installed(dir)])
+        .await;
+    assert_eq!(
+        infos[0].status,
+        ExtensionStatus::Loaded,
+        "{:?}",
+        infos[0].error
+    );
+    host
+}
+
+/// Asks again while Open Beelden is slow or busy (its feeds take up to a minute at times).
+async fn patiently<T, F, Fut>(label: &str, mut ask: F) -> T
+where
+    F: FnMut() -> Fut,
+    Fut: std::future::Future<Output = Result<T, String>>,
+{
+    for attempt in 1..=6 {
+        match ask().await {
+            Ok(answer) => return answer,
+            Err(error)
+                if attempt < 6
+                    && (error.contains("busy")
+                        || error.contains("in time")
+                        || error.contains("20 seconds")) =>
+            {
+                println!("{label}: {error}; asking again");
+                tokio::time::sleep(std::time::Duration::from_secs(10)).await;
+            }
+            Err(error) => panic!("{label}: {error}"),
+        }
+    }
+    unreachable!()
+}
+
+/// Open Beelden: Sound and Vision's films (published 1930 or earlier under the Public Domain
+/// Mark), the newest uploads, a collection, search with a decade, a title's licence and maker,
+/// and its MP4 served.
+#[tokio::test]
+#[ignore = "needs network access to www.openbeelden.nl"]
+async fn open_sources_live_open_beelden() {
+    let host = open_beelden_host().await;
+    let popular = patiently("popular", || {
+        host.manga_list(OPEN_BEELDEN, MangaList::Popular, 1)
+    })
+    .await;
+    assert_listing("open beelden popular", &popular);
+    let latest = patiently("latest", || {
+        host.manga_list(OPEN_BEELDEN, MangaList::Latest, 1)
+    })
+    .await;
+    assert_listing("open beelden latest", &latest);
+    let nature = BTreeMap::from([("collection".to_owned(), select("stichting_natuurbeelden"))]);
+    let listed = patiently("nature", || {
+        host.manga_search_filtered(OPEN_BEELDEN, "", 1, &nature)
+    })
+    .await;
+    assert_listing("open beelden nature", &listed);
+    let twenties = BTreeMap::from([("decade".to_owned(), select("1920"))]);
+    let found = patiently("search", || {
+        host.manga_search_filtered(OPEN_BEELDEN, "molen", 1, &twenties)
+    })
+    .await;
+    assert_listing("open beelden search", &found);
+
+    for (label, listing) in [("popular", &popular), ("nature", &listed)] {
+        let id = &listing.items[0].id;
+        let details = patiently("details", || host.manga_details(OPEN_BEELDEN, id)).await;
+        let description = details.description.unwrap_or_default();
+        println!(
+            "{label} {id}: {:?} {}\n{description}",
+            details.year, details.title
+        );
+        assert!(description.contains("Licence: "), "{description}");
+        assert!(description.contains("Made by: "), "{description}");
+        if label == "popular" {
+            assert!(details.year.is_some_and(|year| year <= 1930));
+            assert!(description.contains("Public Domain Mark"), "{description}");
+        } else {
+            assert!(description.contains("CC BY-SA"), "{description}");
+        }
+        let servers = patiently("servers", || host.video_servers(OPEN_BEELDEN, id)).await;
+        let videos = servers[0].videos.as_ref().expect("resolved at once");
+        println!(
+            "{:?}",
+            videos.iter().map(|video| &video.label).collect::<Vec<_>>()
+        );
+        assert!(videos[0].url.ends_with(".mp4"), "{}", videos[0].url);
+        assert_served("open beelden", &videos[0].url, &videos[0].headers).await;
+    }
+}

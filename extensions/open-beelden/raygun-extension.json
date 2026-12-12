@@ -1,0 +1,16 @@
+{
+  "id": "dev.raygun.open-beelden",
+  "name": "Open Beelden",
+  "version": "1.0.0",
+  "apiVersion": 1,
+  "runtime": "js",
+  "entry": "dist/index.js",
+  "description": "Open Images, the Netherlands Institute for Sound and Vision's open video platform: Polygoon newsreels, Haghefilm's films of the 1910s and 1920s, Stichting Natuurbeelden's nature footage and VPRO's and others' uploads. Only items under CC0, CC BY or CC BY-SA are offered, and items marked public domain only when published more than 95 years ago; each is credited to its maker with its licence.",
+  "author": "Raygun",
+  "website": "https://www.openbeelden.nl/",
+  "provides": ["video.source"],
+  "permissions": {
+    "net": ["www.openbeelden.nl"]
+  },
+  "contentRating": "safe"
+}
