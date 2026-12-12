@@ -477,6 +477,14 @@ impl<R: Runtime> NativeAudio<R> {
             .map_err(|error| error.to_string())
     }
 
+    /// Starts the built-in browser's process ahead of a tap, with its WebView loaded (M46.59).
+    #[cfg(target_os = "android")]
+    pub fn website_warm(&self) -> Result<(), String> {
+        self.run::<serde_json::Value>("websiteWarm", ())
+            .map(|_| ())
+            .map_err(|error| error.to_string())
+    }
+
     /// Tells the built-in browser how the downloads it started stand (`{"downloads": [...]}`),
     /// in a package-only broadcast that its process hears while it's open.
     #[cfg(target_os = "android")]

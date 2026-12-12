@@ -61,7 +61,7 @@
             android:configChanges="orientation|screenSize|smallestScreenSize|screenLayout|keyboardHidden|uiMode"
             android:exported="false"
             android:windowSoftInputMode="adjustResize"
-            android:theme="@style/Theme.AppCompat.NoActionBar" />
+            android:theme="@style/Theme.Raygun.Website" />
         <!-- A visible browser for passing a source's browser check by hand (experimental), in its
              own process with its own WebView data. -->
         <activity
@@ -84,6 +84,12 @@
             android:excludeFromRecents="true"
             android:noHistory="true"
             android:theme="@android:style/Theme.NoDisplay" />
+        <!-- Starts the browser's process and loads the WebView ahead, while Raygun lists the
+             sites, so a site opens sooner. -->
+        <service
+            android:name="app.raygun.audio.WebWarmService"
+            android:process=":web"
+            android:exported="false" />
         <!-- A website playing with the browser off screen: its media notification and session, in
              the browser's process. -->
         <service

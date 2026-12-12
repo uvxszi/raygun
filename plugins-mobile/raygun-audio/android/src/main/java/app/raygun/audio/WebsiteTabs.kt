@@ -1,11 +1,13 @@
 package app.raygun.audio
 
 import android.content.Context
+import android.graphics.Bitmap
 import android.graphics.Color
 import android.graphics.Typeface
 import android.graphics.drawable.ColorDrawable
 import android.graphics.drawable.GradientDrawable
 import android.net.Uri
+import android.os.Bundle
 import android.text.TextUtils
 import android.util.TypedValue
 import android.view.Gravity
@@ -19,8 +21,40 @@ import android.widget.PopupWindow
 import android.widget.ScrollView
 import android.widget.TextView
 
-/** One open page in the built-in browser: its WebView, and what the bar shows for it. */
-internal class BrowserTab(val id: Int, val webView: WebView, var opener: Int?) {
+/**
+ * One open page in the built-in browser: what the bar shows for it, and its WebView while it has
+ * one. Only a few tabs hold one ([live]); the others keep their history ([saved]), address, title
+ * and scroll, and get a WebView again when they're shown (M46.59).
+ */
+internal class BrowserTab(val id: Int, var opener: Int?) {
+    private var view: WebView? = null
+
+    /** Whether the tab holds a WebView now. */
+    val live: Boolean get() = view != null
+
+    /** Its WebView: only while [live] (the tab shown always is). */
+    val webView: WebView get() = view ?: error("tab $id has no WebView")
+
+    fun attach(made: WebView) {
+        view = made
+    }
+
+    /** Lets go of the WebView (the caller destroys it). */
+    fun detach(): WebView? = view.also { view = null }
+
+    /** Its WebView's state (history) while it has none. */
+    var saved: Bundle? = null
+
+    /** Where the page was scrolled to when the WebView went, put back once it loads again. */
+    var scrollY = 0
+    var restoreScroll = false
+
+    /** When it was last shown (uptime ms): the most recently shown keep their WebViews. */
+    var lastShown = 0L
+
+    /** The page's icon, when it said one. */
+    var icon: Bitmap? = null
+
     var title = ""
     /** The page's address as last known (before the WebView has one, the one asked for). */
     var address = ""
@@ -31,7 +65,7 @@ internal class BrowserTab(val id: Int, val webView: WebView, var opener: Int?) {
     /** A jump to another site held while the tab was out of sight, said when it's shown. */
     var heldJump: Uri? = null
 
-    val shownAddress: String get() = webView.url ?: address
+    val shownAddress: String get() = view?.url ?: address
 
     /** The host it's on, for the tab list. */
     val host: String get() = Uri.parse(shownAddress).host ?: shownAddress
@@ -189,9 +223,9 @@ internal class TabListPopup(
         if (window.isShowing) window.dismiss()
     }
 
-    /** After tabs open, close or change their titles; with one tab left there's nothing to list. */
+    /** After tabs open, close or change their titles. */
     fun refresh() {
-        if (tabs().size <= 1) {
+        if (tabs().isEmpty()) {
             dismiss()
             return
         }

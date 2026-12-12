@@ -865,6 +865,9 @@ export const bindingsMock = {
     websiteClearData: vi.fn(),
     websiteSiteScripts: vi.fn(),
     websiteSetSiteScripts: vi.fn(),
+    websiteBookmarks: vi.fn(),
+    websiteBookmarkRemove: vi.fn(),
+    websiteBookmarkOpen: vi.fn(),
     websiteDownloads: vi.fn(),
     websiteDownloadCancel: vi.fn(),
     websiteDownloadRetry: vi.fn(),
@@ -1827,6 +1830,7 @@ export const seedBindings = () => {
   commands.songMemoryUsage.mockResolvedValue(ok({ songs: 0, coverSources: 0 }));
   commands.websiteList.mockResolvedValue(ok([]));
   commands.websiteSiteScripts.mockResolvedValue(ok([]));
+  commands.websiteBookmarks.mockResolvedValue(ok([]));
   commands.websiteDownloads.mockResolvedValue([]);
   commands.websiteDownloadCancel.mockResolvedValue(null);
   for (const command of [
@@ -1837,6 +1841,8 @@ export const seedBindings = () => {
     commands.websiteOpen,
     commands.websiteClearData,
     commands.websiteSetSiteScripts,
+    commands.websiteBookmarkRemove,
+    commands.websiteBookmarkOpen,
     commands.websiteDownloadRetry,
     commands.websiteDownloadRemove,
     commands.websiteDownloadOpen,

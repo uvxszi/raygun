@@ -41,6 +41,31 @@ export const useSetWebsiteBlocking = () =>
     unwrapResult(commands.websiteSetBlockAds(id, on)),
   );
 
+const bookmarksKey = (id: string) => [...WEBSITES, 'bookmarks', id] as const;
+
+/** A site's bookmarks, added in the built-in browser (M46.59). */
+export const useWebsiteBookmarks = (id: string) =>
+  useQuery({
+    queryKey: bookmarksKey(id),
+    queryFn: () => unwrapResult(commands.websiteBookmarks(id)),
+  });
+
+export const useRemoveWebsiteBookmark = () => {
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: ({ id, url }: { id: string; url: string }) =>
+      unwrapResult(commands.websiteBookmarkRemove(id, url)),
+    onSuccess: (_, { id }) => void queryClient.invalidateQueries({ queryKey: bookmarksKey(id) }),
+  });
+};
+
+/** Opens a site in the built-in browser at one of its bookmarks. */
+export const useOpenWebsiteBookmark = () =>
+  useMutation({
+    mutationFn: ({ id, url }: { id: string; url: string }) =>
+      unwrapResult(commands.websiteBookmarkOpen(id, url)),
+  });
+
 export const useOpenWebsite = () =>
   useMutation({ mutationFn: (id: string) => unwrapResult(commands.websiteOpen(id)) });
 

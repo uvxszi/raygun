@@ -2,6 +2,8 @@ package app.raygun.audio
 
 import android.annotation.SuppressLint
 import android.app.Activity
+import android.app.ActivityManager
+import android.content.ComponentCallbacks2
 import android.content.BroadcastReceiver
 import android.content.ClipData
 import android.content.ClipboardManager
@@ -52,6 +54,7 @@ import androidx.core.content.ContextCompat
 import androidx.core.os.BundleCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
+import androidx.lifecycle.Lifecycle
 import androidx.webkit.JavaScriptReplyProxy
 import androidx.webkit.WebMessageCompat
 import androidx.webkit.WebViewCompat
@@ -128,8 +131,18 @@ class WebsiteActivity : AppCompatActivity() {
         private const val DESKTOP_AGENT =
             "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/140.0.0.0 Safari/537.36"
         private val EMPTY = ByteArray(0)
-        /** Tabs open at once, at most: each is a whole WebView. */
-        private const val MAX_TABS = 16
+        /** Tabs open at once, at most. Only a few hold a WebView ([LIVE_TABS]). */
+        private const val MAX_TABS = 100
+        /** Tabs holding a WebView, the one shown included; the others are made again when shown. */
+        private const val LIVE_TABS = 4
+        private const val LIVE_TABS_LOW_RAM = 2
+        /** The loading screen goes by now even when the first page hasn't painted, ms. */
+        private const val LOADING_MOST_MS = 8_000L
+        /** To every frame of a tab leaving the screen: its media pauses (the page bridge). */
+        private const val HIDE_MESSAGE = "{\"type\":\"hide\"}"
+        /** The same in the main frame's document and same-origin frames, without the bridge. */
+        private const val PAUSE_MEDIA = "(function(){function q(d){try{d.querySelectorAll('video,audio').forEach(function(m){try{m.pause()}catch(e){}});" +
+            "d.querySelectorAll('iframe').forEach(function(f){try{if(f.contentDocument)q(f.contentDocument)}catch(e){}})}catch(e){}}q(document)})()"
         /**
          * Tabs whose history is kept when the browser is made again; the others keep their page.
          * Few, as all of it goes through one Binder call when the browser leaves the screen.
@@ -160,6 +173,17 @@ class WebsiteActivity : AppCompatActivity() {
     /** Raygun's process kept as important as the browser while it's open. */
     private val link by lazy { BrowserLink(applicationContext) }
     private var tabList: TabListPopup? = null
+    private var bookmarkList: BookmarkListPopup? = null
+    /** The site's bookmarks (M46.59), as Raygun had them when the browser opened, then kept here. */
+    private var bookmarks: MutableList<Bookmark> = mutableListOf()
+    /** Pages' icons by host, for the bookmarks list. */
+    private val icons = mutableMapOf<String, Bitmap>()
+    private lateinit var moreButton: View
+    /** Shown from the tap until the first page paints. */
+    private var loading: View? = null
+    private val liveLimit by lazy {
+        if (getSystemService(ActivityManager::class.java)?.isLowRamDevice == true) LIVE_TABS_LOW_RAM else LIVE_TABS
+    }
     private var customView: View? = null
     private var customCallback: WebChromeClient.CustomViewCallback? = null
     /** The download sheet while it's shown, and the download it's about. */
@@ -248,14 +272,60 @@ class WebsiteActivity : AppCompatActivity() {
         val listPath = request.optString("blocklist").ifBlank { null }
         thread(name = "raygun-blocklist") { blocklist = Blocklist.load(listPath) }
         backgroundPlay = request.optBoolean("backgroundPlay", true)
-        bridgeCode = readScript(request.text("bridge"))
-        // The switches as they were when the browser is made again (Raygun keeps them too).
+        // The loading screen first (M46.59): the rest waits for its first frame.
+        val name = request.text("name")
+            ?: Uri.parse(request.optString("url").ifBlank { home }).host
+            ?: "the site"
+        loadingView(name, request.text("icon"), main).also {
+            loading = it
+            setContentView(it)
+        }
+        // The page bridge and site scripts are read while the WebView loads.
         val keptScripts = savedInstanceState?.getString("siteScripts")?.let { runCatching { JSONArray(it) }.getOrNull() }
-        siteScripts = parseSiteScripts(keptScripts ?: request.optJSONArray("siteScripts"))
+        val scriptList = keptScripts ?: request.optJSONArray("siteScripts")
+        var readBridge: String? = null
+        var readScripts = mutableListOf<SiteScript>()
+        val reading = thread(name = "raygun-site-files") {
+            readBridge = readScript(request.text("bridge"))
+            readScripts = parseSiteScripts(scriptList)
+        }
         suggestions = parseSuggestions(request.optJSONArray("suggestions"))
+        bookmarks = parseBookmarks(
+            savedInstanceState?.getString("bookmarks")?.let { runCatching { JSONArray(it) }.getOrNull() }
+                ?: request.optJSONArray("bookmarks"),
+        )
         savedInstanceState?.getStringArrayList("suggested")?.let { suggested.addAll(it) }
+        afterFirstFrame {
+            if (isFinishing || isDestroyed) return@afterFirstFrame
+            // Loads the WebView itself, the slow part of opening.
+            mobileAgent = runCatching { WebSettings.getDefaultUserAgent(this) }.getOrDefault("")
+            reading.join()
+            bridgeCode = readBridge
+            siteScripts = readScripts
+            build(request, savedInstanceState)
+        }
+    }
 
-        mobileAgent = runCatching { WebSettings.getDefaultUserAgent(this) }.getOrDefault("")
+    /** Runs `then` once the window has drawn its first frame (the loading screen). */
+    private fun afterFirstFrame(then: () -> Unit) {
+        val shown = loading ?: return then()
+        var done = false
+        shown.viewTreeObserver.addOnDrawListener {
+            if (done) return@addOnDrawListener
+            done = true
+            // After this frame is handed over, never within it.
+            main.post(then)
+        }
+        // A window that never draws (off screen at once) still gets its browser.
+        main.postDelayed({
+            if (!done) {
+                done = true
+                then()
+            }
+        }, 1_000)
+    }
+
+    private fun build(request: JSONObject, savedInstanceState: Bundle?) {
         CookieManager.getInstance().setAcceptCookie(true)
         link.hold()
         thread(name = "raygun-web-files") { forgetOldFiles() }
@@ -282,6 +352,18 @@ class WebsiteActivity : AppCompatActivity() {
             downloads.restore(savedInstanceState)
         }
         if (!restored) openTab(request.optString("url").ifBlank { home }, opener = null)
+        main.postDelayed({ hideLoading() }, LOADING_MOST_MS)
+        // What onStart did before the browser was made.
+        if (lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED)) started()
+    }
+
+    /** The loading screen fades out: the first page painted (or it took too long). */
+    private fun hideLoading() {
+        val shown = loading ?: return
+        loading = null
+        shown.animate().alpha(0f).setDuration(180).withEndAction {
+            (shown.parent as? ViewGroup)?.removeView(shown)
+        }.start()
     }
 
     /**
@@ -342,7 +424,8 @@ class WebsiteActivity : AppCompatActivity() {
         bar.addView(offersButton)
         bar.addView(iconButton(R.drawable.raygun_ic_reload, "Reload") { tab.webView.reload() })
         val (button, count) = tabCountButton { showTabs() }
-        tabsButton = button.apply { visibility = View.GONE }
+        // Always shown, with one tab too (M46.59).
+        tabsButton = button
         tabsCount = count
         bar.addView(button)
         downloads = DownloadList(
@@ -353,9 +436,8 @@ class WebsiteActivity : AppCompatActivity() {
             close = { closeSheet() },
         )
         bar.addView(downloads.button)
-        lateinit var more: View
-        more = iconButton(R.drawable.raygun_ic_more, "More") { showMenu(more) }
-        bar.addView(more)
+        moreButton = iconButton(R.drawable.raygun_ic_more, "More") { showMenu(moreButton) }
+        bar.addView(moreButton)
         column.addView(bar, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(56)))
 
         progress = ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal).apply {
@@ -395,6 +477,11 @@ class WebsiteActivity : AppCompatActivity() {
             visibility = View.GONE
         }
         root.addView(fullScreen)
+        // The loading screen stays over the page until it paints.
+        loading?.let { shown ->
+            (shown.parent as? ViewGroup)?.removeView(shown)
+            root.addView(shown, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
+        }
         setContentView(root)
         // The bar's icon buttons say their names when held.
         ControlTooltips.follow(root)
@@ -405,7 +492,8 @@ class WebsiteActivity : AppCompatActivity() {
 
     /**
      * Opens a tab at `url` (or from a kept `state`), after `opener` when a link opened it. Shown
-     * at once unless `show` is false (a long press's Open in new tab).
+     * at once unless `show` is false (a long press's Open in new tab). A tab made `live` gets its
+     * WebView now; others (tabs restored after the browser was made again) when they're shown.
      */
     private fun openTab(
         url: String?,
@@ -413,24 +501,91 @@ class WebsiteActivity : AppCompatActivity() {
         state: Bundle? = null,
         show: Boolean = true,
         referer: String? = null,
+        live: Boolean = true,
     ): BrowserTab? {
         if (tabs.size >= MAX_TABS) {
             showNotice("Close a tab to open another")
             return null
         }
+        val made = BrowserTab(nextTabId++, opener?.id)
+        made.address = url.orEmpty()
+        made.saved = state
+        made.lastShown = SystemClock.uptimeMillis()
+        tabs.add(made)
+        if (show) {
+            makeLive(made, referer)
+            switchTo(made)
+        } else {
+            if (live) {
+                makeLive(made, referer)
+                // Behind the one shown: it loads, but rests like every hidden tab.
+                made.webView.onPause()
+                trimLive()
+            }
+            onTabsChanged()
+        }
+        return made
+    }
+
+    /** Gives a tab its WebView (again): from its kept history, else its address. */
+    private fun makeLive(owner: BrowserTab, referer: String? = null) {
+        if (owner.live) return
         val view = PageWebView(this)
-        val made = BrowserTab(nextTabId++, view, opener?.id)
-        setUp(made)
+        owner.attach(view)
+        setUp(owner)
         view.visibility = View.GONE
         pages.addView(view, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
-        tabs.add(made)
-        made.address = url.orEmpty()
-        val restored = state != null && view.restoreState(state) != null
-        if (!restored && !url.isNullOrBlank()) {
-            if (referer != null) view.loadUrl(url, mapOf("Referer" to referer)) else view.loadUrl(url)
+        val state = owner.saved
+        owner.saved = null
+        owner.restoreScroll = owner.scrollY > 0
+        val restored = state != null && runCatching { view.restoreState(state) }.getOrNull() != null
+        if (!restored && owner.address.isNotBlank()) {
+            if (referer != null) view.loadUrl(owner.address, mapOf("Referer" to referer)) else view.loadUrl(owner.address)
         }
-        if (show) switchTo(made) else onTabsChanged()
-        return made
+    }
+
+    /**
+     * A hidden tab lets go of its WebView: its history, address and scroll stay with the tab, and
+     * what its page said through the bridge goes. Shown again, it's made anew ([makeLive]).
+     */
+    private fun release(owner: BrowserTab) {
+        if (!owner.live || (::tab.isInitialized && owner === tab)) return
+        val view = owner.webView
+        val state = Bundle()
+        owner.saved = if (runCatching { view.saveState(state) }.getOrNull() != null) state else null
+        owner.scrollY = view.scrollY
+        view.url?.let { owner.address = it }
+        forgetPage(owner)
+        owner.detach()
+        pages.removeView(view)
+        view.stopLoading()
+        view.destroy()
+    }
+
+    /** Keeps WebViews for the tab shown and the most recently shown, `limit` in all. */
+    private fun trimLive(limit: Int = liveLimit) {
+        tabs.filter { it.live && !(::tab.isInitialized && it === tab) }
+            .sortedByDescending { it.lastShown }
+            .drop((limit - 1).coerceAtLeast(0))
+            .forEach { release(it) }
+    }
+
+    /**
+     * A tab leaving the screen goes quiet: every frame's media pauses (the bridge's `hide`, and a
+     * script for the main frame and same-origin frames), then the WebView rests. Nothing plays
+     * again on its own when it's shown.
+     */
+    private fun quietTab(owner: BrowserTab) {
+        if (!owner.live) return
+        val page = owner.page
+        page.frames.forEach { it.tell(HIDE_MESSAGE) }
+        runCatching { owner.webView.evaluateJavascript(PAUSE_MEDIA, null) }
+        setKeep(owner, false)
+        if (page.media != null) {
+            page.media = null
+            mediaChanged(owner)
+        }
+        owner.webView.onPause()
     }
 
     @SuppressLint("SetJavaScriptEnabled")
@@ -485,8 +640,14 @@ class WebsiteActivity : AppCompatActivity() {
     private fun switchTo(next: BrowserTab) {
         val previous = if (::tab.isInitialized) tab else null
         tab = next
-        if (previous !== next) previous?.webView?.visibility = View.GONE
+        makeLive(next)
+        next.lastShown = SystemClock.uptimeMillis()
+        if (previous != null && previous !== next && previous.live) {
+            previous.webView.visibility = View.GONE
+            quietTab(previous)
+        }
         next.webView.visibility = View.VISIBLE
+        if (lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)) next.webView.onResume()
         if (previous != null && previous !== next && customView != null) hideCustomView()
         titleView.text = next.title
         hostView.text = Uri.parse(next.shownAddress).host ?: next.shownAddress
@@ -498,6 +659,7 @@ class WebsiteActivity : AppCompatActivity() {
             next.heldJump = null
             showHeldJump(next, held)
         }
+        trimLive()
         if (previous != null && previous !== next) report()
     }
 
@@ -514,10 +676,14 @@ class WebsiteActivity : AppCompatActivity() {
         if (closing === tab) {
             switchTo(tabs.firstOrNull { it.id == closing.opener } ?: tabs[minOf(index, tabs.size - 1)])
         }
-        forgetPage(closing)
-        pages.removeView(closing.webView)
-        closing.webView.stopLoading()
-        closing.webView.destroy()
+        if (closing.live) {
+            forgetPage(closing)
+            val view = closing.webView
+            closing.detach()
+            pages.removeView(view)
+            view.stopLoading()
+            view.destroy()
+        }
         onTabsChanged()
     }
 
@@ -525,12 +691,12 @@ class WebsiteActivity : AppCompatActivity() {
         openTab(home, opener = null)
     }
 
-    /** The tab button shows while more than one tab is open; the list follows changes. */
+    /** The tab button says how many tabs are open (from one on); the list follows changes. */
     private fun onTabsChanged() {
         val count = tabs.size
-        tabsButton.visibility = if (count > 1) View.VISIBLE else View.GONE
+        tabsCount.setTextSize(TypedValue.COMPLEX_UNIT_SP, if (count > 99) 8f else 11f)
         tabsCount.show(count.toString())
-        tabsButton.contentDescription = "$count tabs"
+        tabsButton.contentDescription = if (count == 1) "1 tab" else "$count tabs"
         tabList?.refresh()
     }
 
@@ -580,7 +746,7 @@ class WebsiteActivity : AppCompatActivity() {
      */
     override fun onCreateContextMenu(menu: ContextMenu, view: View, menuInfo: ContextMenu.ContextMenuInfo?) {
         super.onCreateContextMenu(menu, view, menuInfo)
-        val owner = tabs.firstOrNull { it.webView === view } ?: return
+        val owner = tabs.firstOrNull { it.live && it.webView === view } ?: return
         val link = linkAt(owner.webView)?.takeIf { isWeb(it) }
         val picture = pictureAt(owner.webView)
         val items = contextItems(link, picture)
@@ -699,7 +865,7 @@ class WebsiteActivity : AppCompatActivity() {
 
     private fun applyAgent() {
         val agent = if (desktop) DESKTOP_AGENT else mobileAgent
-        tabs.forEach { it.webView.settings.userAgentString = agent }
+        tabs.forEach { if (it.live) it.webView.settings.userAgentString = agent }
     }
 
     private fun updateShield() {
@@ -740,6 +906,12 @@ class WebsiteActivity : AppCompatActivity() {
         val view = tab.webView
         val menu = PopupMenu(this, anchor)
         menu.menu.add(0, 7, 0, "New tab")
+        if (canBookmark()) {
+            val page = view.url?.takeIf { isWeb(it) }
+            menu.menu.add(0, 8, 0, if (page != null && bookmarkOf(page) != null) "Edit bookmark" else "Add bookmark")
+                .isEnabled = page != null
+            menu.menu.add(0, 9, 0, "Bookmarks")
+        }
         menu.menu.add(0, 1, 1, "Forward").isEnabled = view.canGoForward()
         menu.menu.add(0, 2, 2, "Home")
         menu.menu.add(0, 3, 3, "Share link")
@@ -797,10 +969,89 @@ class WebsiteActivity : AppCompatActivity() {
                     view.reload()
                 }
                 7 -> newTab()
+                8 -> markCurrent()
+                9 -> showBookmarks()
             }
             true
         }
         menu.show()
+    }
+
+    // ---- Bookmarks (M46.59) ----
+
+    /** The user's sites have bookmarks; pages opened for sources don't. */
+    private fun canBookmark(): Boolean = siteId.isNotEmpty() && !siteId.startsWith("source-")
+
+    private fun bookmarkOf(url: String): Bookmark? = bookmarks.firstOrNull { sameAddress(it.url, url) }
+
+    /** To Raygun, which keeps the site's bookmarks. */
+    private fun sendBookmark(action: String, bookmark: Bookmark) {
+        val change = JSONObject().put("site", siteId).put("action", action).put("url", bookmark.url)
+        if (action != "remove") change.put("title", bookmark.title)
+        send(JSONObject().put("bookmark", change))
+        bookmarkList?.refresh()
+    }
+
+    /** The page shown, bookmarked (with a notice offering to edit), or its bookmark's sheet. */
+    private fun markCurrent() {
+        val url = tab.webView.url?.takeIf { isWeb(it) } ?: return
+        bookmarkOf(url)?.let { editBookmark(it) } ?: run {
+            val host = Uri.parse(url).host ?: url
+            val made = Bookmark(url, tab.title.trim().ifBlank { host })
+            bookmarks.add(made)
+            sendBookmark("add", made)
+            showNotice("Bookmarked", "Edit") { if (made in bookmarks) editBookmark(made) }
+        }
+    }
+
+    private fun editBookmark(bookmark: Bookmark) {
+        hostSheet(
+            bookmarkPanel(
+                bookmark,
+                onSave = { name ->
+                    closeSheet()
+                    val title = name.trim().ifBlank { bookmark.host }
+                    if (title != bookmark.title && bookmark in bookmarks) {
+                        bookmark.title = title
+                        sendBookmark("rename", bookmark)
+                    }
+                },
+                onRemove = {
+                    closeSheet()
+                    removeBookmark(bookmark)
+                },
+                onCancel = { closeSheet() },
+            ),
+        )
+    }
+
+    private fun removeBookmark(bookmark: Bookmark) {
+        if (!bookmarks.remove(bookmark)) return
+        sendBookmark("remove", bookmark)
+        showNotice("Bookmark removed", "Undo") {
+            if (bookmarks.none { it.url == bookmark.url }) {
+                bookmarks.add(bookmark)
+                sendBookmark("add", bookmark)
+            }
+        }
+    }
+
+    private fun showBookmarks() {
+        bookmarkList?.dismiss()
+        val list = BookmarkListPopup(
+            this,
+            bookmarks = { bookmarks },
+            icon = { host -> icons[host] },
+            currentMarked = { tab.webView.url?.let { bookmarkOf(it) } != null },
+            onOpen = { picked -> tab.webView.loadUrl(picked.url) },
+            onOpenNew = { picked -> openTab(picked.url, opener = null) },
+            onRename = { picked -> editBookmark(picked) },
+            onRemove = { picked -> removeBookmark(picked) },
+            onMarkCurrent = { markCurrent() },
+        )
+        list.onDismiss = { if (bookmarkList === list) bookmarkList = null }
+        bookmarkList = list
+        list.show(moreButton)
     }
 
     // ---- Downloads ----
@@ -818,7 +1069,7 @@ class WebsiteActivity : AppCompatActivity() {
         val download = JSONObject()
             .put("url", url)
             .put("userAgent", userAgent?.takeIf { it.isNotBlank() } ?: owner.webView.settings.userAgentString)
-            .put("referer", page ?: tabs.firstOrNull { it.id == owner.opener }?.webView?.url ?: home)
+            .put("referer", page ?: tabs.firstOrNull { it.id == owner.opener }?.shownAddress ?: home)
             .put("contentDisposition", disposition)
             .put("mime", type)
             .put("size", if (length > 0) length.toDouble() else JSONObject.NULL)
@@ -1061,8 +1312,22 @@ class WebsiteActivity : AppCompatActivity() {
             pageStarted(owner, url)
         }
 
+        override fun onPageCommitVisible(view: WebView, url: String) {
+            if (owner === tab) hideLoading()
+        }
+
+        override fun onReceivedError(view: WebView, request: WebResourceRequest, error: android.webkit.WebResourceError) {
+            if (request.isForMainFrame && owner === tab) hideLoading()
+        }
+
         override fun onPageFinished(view: WebView, url: String) {
             owner.address = url
+            // A tab made again goes back to where it was scrolled once its page is laid out.
+            if (owner.restoreScroll) {
+                owner.restoreScroll = false
+                val y = owner.scrollY
+                view.postDelayed({ if (owner.live && owner.webView === view) view.scrollTo(view.scrollX, y) }, 300)
+            }
             if (owner === tab) {
                 progress.visibility = View.GONE
                 report()
@@ -1076,9 +1341,16 @@ class WebsiteActivity : AppCompatActivity() {
         override fun onProgressChanged(view: WebView, newProgress: Int) {
             owner.progress = newProgress
             if (owner === tab) {
+                if (newProgress >= 80) hideLoading()
                 progress.progress = newProgress
                 progress.visibility = if (newProgress < 100) View.VISIBLE else View.GONE
             }
+        }
+
+        override fun onReceivedIcon(view: WebView, icon: Bitmap?) {
+            if (icon == null) return
+            owner.icon = icon
+            Uri.parse(view.url ?: owner.address).host?.let { icons[it] = icon }
         }
 
         override fun onReceivedTitle(view: WebView, title: String?) {
@@ -1175,7 +1447,8 @@ class WebsiteActivity : AppCompatActivity() {
 
     private val BrowserTab.pageView: PageWebView get() = webView as PageWebView
 
-    private val BrowserTab.page: TabPage get() = pageView.page
+    /** What the tab's page said through the bridge; a tab without a WebView has said nothing. */
+    private val BrowserTab.page: TabPage get() = if (live) pageView.page else TabPage()
 
     /**
      * What every page the tab loads gets: the bridge's listener and script (every frame), then
@@ -1256,7 +1529,7 @@ class WebsiteActivity : AppCompatActivity() {
     private fun forgetPage(closing: BrowserTab) {
         closing.page.clear()
         if (mediaTab === closing) {
-            mediaTab = tabs.firstOrNull { it.page.media?.playing == true } ?: tabs.firstOrNull { it.page.media != null }
+            mediaTab = shownMediaTab()
             showMedia()
         }
     }
@@ -1303,6 +1576,15 @@ class WebsiteActivity : AppCompatActivity() {
     private fun mediaReport(owner: BrowserTab, json: JSONObject, frame: JavaScriptReplyProxy) {
         val page = owner.page
         page.addFrame(frame)
+        if (::tab.isInitialized && owner !== tab) {
+            // A hidden tab plays nothing (M46.59): one that starts again is paused again.
+            if (json.optString("state") == "playing") frame.tell(HIDE_MESSAGE)
+            if (page.media != null) {
+                page.media = null
+                mediaChanged(owner)
+            }
+            return
+        }
         val media = parseMedia(json, frame)
         if (media == null) {
             if (json.optString("state") != "none") return
@@ -1422,6 +1704,7 @@ class WebsiteActivity : AppCompatActivity() {
         script.on = !script.on
         send(JSONObject().put("siteScripts", JSONObject().put("site", siteId).put("extension", script.id).put("on", script.on)))
         tabs.forEach { owner ->
+            if (!owner.live) return@forEach
             if (script.on) {
                 addScript(owner, script)
             } else {
@@ -1475,6 +1758,8 @@ class WebsiteActivity : AppCompatActivity() {
     private fun useScripts(read: MutableList<SiteScript>, installed: String?) {
         siteScripts = read
         tabs.forEach { owner ->
+            // Tabs without a WebView get the list as it is when they're made again.
+            if (!owner.live) return@forEach
             syncScripts(owner)
             owner.page.offers.removeAll { offer -> read.none { it.id == offer.extension && it.on } }
         }
@@ -1508,16 +1793,13 @@ class WebsiteActivity : AppCompatActivity() {
         }
     }
 
+    /** Only the tab shown plays, so only its media is the notification's (M46.59). */
+    private fun shownMediaTab(): BrowserTab? =
+        if (::tab.isInitialized && tab in tabs && tab.page.media != null) tab else null
+
     /** A tab's media changed: whether its page keeps playing off screen, and what the notification shows. */
     private fun mediaChanged(owner: BrowserTab) {
-        val media = owner.page.media
-        val current = mediaTab?.takeIf { it in tabs && it.page.media != null }
-        mediaTab = when {
-            media?.playing == true -> owner
-            media != null && current == null -> owner
-            current != null -> current
-            else -> tabs.firstOrNull { it.page.media?.playing == true } ?: tabs.firstOrNull { it.page.media != null }
-        }
+        mediaTab = shownMediaTab()
         keepFor(owner)
         showMedia()
     }
@@ -1528,8 +1810,11 @@ class WebsiteActivity : AppCompatActivity() {
      * again; on screen it goes, and off screen [restPages] lets it go.
      */
     private fun keepFor(owner: BrowserTab) {
+        if (!owner.live) return
         val keep = when {
             !backgroundPlay -> false
+            // Background play is the tab shown's only: hidden tabs are paused.
+            ::tab.isInitialized && owner !== tab -> false
             owner.page.media?.playing == true -> true
             onScreen -> false
             else -> owner.pageView.keepVisible
@@ -1554,6 +1839,7 @@ class WebsiteActivity : AppCompatActivity() {
     private fun restPages(paused: Boolean) {
         if (onScreen) return
         tabs.forEach { owner ->
+            if (!owner.live) return@forEach
             val media = owner.page.media
             if (media?.playing == true || (media != null && !paused) || !owner.pageView.keepVisible) return@forEach
             setKeep(owner, false)
@@ -1615,9 +1901,11 @@ class WebsiteActivity : AppCompatActivity() {
 
     override fun onSaveInstanceState(outState: Bundle) {
         super.onSaveInstanceState(outState)
+        if (!built) return
         if (tabs.isNotEmpty()) {
             // The shown tab and a few others keep their history; the rest their page.
-            val historied = (listOf(tab) + tabs.filter { it !== tab }).take(KEPT_HISTORIES).toSet()
+            val historied = (listOf(tab) + tabs.filter { it !== tab && it.live } + tabs.filter { !it.live })
+                .take(KEPT_HISTORIES).toSet()
             val saved = ArrayList<Bundle>()
             tabs.forEach { kept ->
                 val bundle = Bundle()
@@ -1625,10 +1913,10 @@ class WebsiteActivity : AppCompatActivity() {
                 bundle.putInt("opener", kept.opener ?: -1)
                 bundle.putString("title", kept.title)
                 bundle.putString("address", kept.shownAddress)
+                bundle.putInt("scrollY", if (kept.live) kept.webView.scrollY else kept.scrollY)
                 if (kept in historied) {
-                    val state = Bundle()
-                    kept.webView.saveState(state)
-                    bundle.putBundle("state", state)
+                    val state = if (kept.live) Bundle().also { kept.webView.saveState(it) } else kept.saved
+                    state?.let { bundle.putBundle("state", it) }
                 }
                 saved.add(bundle)
             }
@@ -1640,6 +1928,7 @@ class WebsiteActivity : AppCompatActivity() {
         downloads.save(outState)
         outState.putString("siteScripts", JSONArray().apply { siteScripts.forEach { put(it.json()) } }.toString())
         outState.putStringArrayList("suggested", ArrayList(suggested))
+        outState.putString("bookmarks", bookmarks.json().toString())
     }
 
     /** The tabs as they were before the activity was made again; false when none were kept. */
@@ -1649,8 +1938,10 @@ class WebsiteActivity : AppCompatActivity() {
         val made = mutableMapOf<Int, BrowserTab>()
         for (bundle in kept) {
             val address = bundle.getString("address").orEmpty().ifBlank { home }
-            val opened = openTab(address, opener = null, state = bundle.getBundle("state"), show = false) ?: continue
+            // Only the tab shown gets its WebView now; the others when they're shown.
+            val opened = openTab(address, opener = null, state = bundle.getBundle("state"), show = false, live = false) ?: continue
             opened.title = bundle.getString("title").orEmpty()
+            opened.scrollY = bundle.getInt("scrollY", 0)
             made[bundle.getInt("id")] = opened
         }
         if (tabs.isEmpty()) return false
@@ -1664,6 +1955,11 @@ class WebsiteActivity : AppCompatActivity() {
     override fun onStart() {
         super.onStart()
         onScreen = true
+        if (built) started()
+    }
+
+    /** On screen (again), or made while on screen. */
+    private fun started() {
         // Raygun tells the Downloads button how its downloads go while the browser is on screen.
         downloads.watch()
         stopStateTicks()
@@ -1678,25 +1974,41 @@ class WebsiteActivity : AppCompatActivity() {
 
     override fun onStop() {
         onScreen = false
-        downloads.unwatch()
-        sendState()
-        if (backgroundPlay) {
-            WebMedia.screen(mediaOwner, offScreen = true)
-            if (tabs.any { it.page.media != null }) startStateTicks()
+        if (built) {
+            downloads.unwatch()
+            sendState()
+            if (backgroundPlay) {
+                WebMedia.screen(mediaOwner, offScreen = true)
+                if (tabs.any { it.page.media != null }) startStateTicks()
+            }
         }
         super.onStop()
     }
 
     override fun onPause() {
-        report()
-        // A page that plays goes on off screen (background play): its WebView isn't paused.
-        tabs.forEach { if (!it.pageView.keepVisible) it.webView.onPause() }
+        if (built) {
+            report()
+            // A page that plays goes on off screen (background play): its WebView isn't paused.
+            tabs.forEach { if (it.live && !it.pageView.keepVisible) it.webView.onPause() }
+        }
         super.onPause()
     }
 
     override fun onResume() {
         super.onResume()
-        tabs.forEach { it.webView.onResume() }
+        // Only the tab shown: hidden tabs stay at rest.
+        if (built && ::tab.isInitialized) tab.webView.onResume()
+    }
+
+    /**
+     * Memory running low (or the process in the background list): hidden tabs let go of their
+     * WebViews. Only leaving the screen (`TRIM_MEMORY_UI_HIDDEN`) keeps them.
+     */
+    override fun onTrimMemory(level: Int) {
+        super.onTrimMemory(level)
+        @Suppress("DEPRECATION")
+        val low = level >= ComponentCallbacks2.TRIM_MEMORY_RUNNING_LOW && level != ComponentCallbacks2.TRIM_MEMORY_UI_HIDDEN
+        if (built && low) trimLive(1)
     }
 
     override fun onDestroy() {
@@ -1709,11 +2021,13 @@ class WebsiteActivity : AppCompatActivity() {
         downloads.clear()
         link.release()
         tabList?.dismiss()
+        bookmarkList?.dismiss()
         runCatching { unregisterReceiver(downloadReports) }
         runCatching { unregisterReceiver(scriptReports) }
         tabs.forEach { closing ->
-            (closing.webView.parent as? ViewGroup)?.removeView(closing.webView)
-            closing.webView.destroy()
+            val view = closing.detach() ?: return@forEach
+            (view.parent as? ViewGroup)?.removeView(view)
+            view.destroy()
         }
         tabs.clear()
         super.onDestroy()
@@ -1735,6 +2049,22 @@ class WebsiteDataActivity : Activity() {
             destroy()
         }
         finish()
+    }
+}
+
+/**
+ * Starts the browser's process and loads the WebView in it ahead of a tap (M46.59): asked for
+ * while Raygun lists the sites, then done. Android keeps the process a while, so the browser's
+ * window then opens without either wait.
+ */
+class WebWarmService : android.app.Service() {
+    override fun onBind(intent: Intent?): android.os.IBinder? = null
+
+    override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        WebProcess.init()
+        runCatching { WebSettings.getDefaultUserAgent(this) }
+        stopSelf(startId)
+        return START_NOT_STICKY
     }
 }
 

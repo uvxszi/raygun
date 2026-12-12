@@ -1,5 +1,5 @@
 import type { Website } from '@raygun/bindings';
-import { Pencil, RotateCcw, ShieldCheck, ShieldOff, Trash2 } from 'lucide-react';
+import { Bookmark, Pencil, RotateCcw, ShieldCheck, ShieldOff, Trash2 } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
 
 import type { MenuItem } from '../shell/contextMenuStore';
@@ -12,8 +12,8 @@ export type WebsiteMenuItem = Extract<MenuItem, { onSelect: () => void }>;
 const isItem = (item: MenuItem): item is WebsiteMenuItem => 'onSelect' in item;
 
 /**
- * A saved site's menu items (M46.3): edit it, pin it to quick access, switch its ad blocker,
- * start over from its home page, remove it. Editing and removing open the lists' own sheets
+ * A saved site's menu items (M46.3): its bookmarks (when the list offers them), edit it, pin it to
+ * quick access, switch its ad blocker, start over from its home page, remove it. Editing and removing open the lists' own sheets
  * (`WebsiteSheet`, `RemoveWebsiteSheet`); `reset` and `blocking` say when a change failed.
  */
 export const useWebsiteMenuItems = () => {
@@ -23,8 +23,11 @@ export const useWebsiteMenuItems = () => {
   const pinItems = usePinMenuItem();
   const items = (
     site: Website,
-    sheets: { edit: () => void; remove: () => void },
+    sheets: { edit: () => void; remove: () => void; bookmarks?: () => void },
   ): WebsiteMenuItem[] => [
+    ...(sheets.bookmarks
+      ? [{ label: t('websites.bookmarks'), icon: Bookmark, onSelect: sheets.bookmarks }]
+      : []),
     { label: t('websites.edit'), icon: Pencil, onSelect: sheets.edit },
     ...pinItems(websitePin(site)).filter(isItem),
     site.blockAds

@@ -30,6 +30,7 @@ pub mod track_durations;
 pub mod track_tags;
 pub mod video;
 pub mod video_downloads;
+pub mod website_bookmarks;
 pub mod websites;
 
 use std::path::Path;

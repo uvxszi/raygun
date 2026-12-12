@@ -1027,6 +1027,15 @@ class RaygunAudioPlugin(firstActivity: Activity) : Plugin(firstActivity) {
         invoke.resolve()
     }
 
+    /** Starts the browser's process ahead of a tap, with the WebView loaded ([WebWarmService]). */
+    @Command
+    fun websiteWarm(invoke: Invoke) {
+        val context = activity.applicationContext
+        runCatching { context.startService(Intent(context, WebWarmService::class.java)) }
+            .onFailure { android.util.Log.i("RaygunAudio", "the browser wasn't started ahead: ${it.message}") }
+        invoke.resolve()
+    }
+
     /** How the downloads the browser started stand, to its process (data only, no pages). */
     @Command
     fun websiteDownloads(invoke: Invoke) {

@@ -1714,6 +1714,12 @@ export const commands = {
 	 *  next time the site opens.
 	 */
 	websiteSetSiteScripts: (siteId: string, extensionId: string, on: boolean) => typedError<null, string>(__TAURI_INVOKE("website_set_site_scripts", { siteId, extensionId, on })),
+	/**  A site's bookmarks, for its menu in the app. */
+	websiteBookmarks: (id: string) => typedError<WebsiteBookmark[], string>(__TAURI_INVOKE("website_bookmarks", { id })),
+	/**  Removes one of a site's bookmarks. */
+	websiteBookmarkRemove: (id: string, url: string) => typedError<null, string>(__TAURI_INVOKE("website_bookmark_remove", { id, url })),
+	/**  Opens a site in the built-in browser at one of its bookmarks. */
+	websiteBookmarkOpen: (id: string, url: string) => typedError<null, string>(__TAURI_INVOKE("website_bookmark_open", { id, url })),
 	/**  Files saved from websites, newest first. */
 	websiteDownloads: () => __TAURI_INVOKE<WebsiteDownload[]>("website_downloads"),
 	/**  Stops a file download. */
@@ -9524,6 +9530,14 @@ export type Website = {
 	blockAds: boolean,
 	/**  The site-scripts extensions that run on its address, by name (turned off ones left out). */
 	scripts?: string[],
+};
+
+/**  A bookmark of the built-in browser (M46.59), one of a site's. */
+export type WebsiteBookmark = {
+	url: string,
+	title: string,
+	/**  When it was added, ms since the epoch. */
+	addedAt: number | null,
 };
 
 /**  A file saved from a site in Raygun's browser, as Downloads → Files lists it. */

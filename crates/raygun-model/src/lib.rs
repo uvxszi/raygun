@@ -7543,6 +7543,16 @@ pub struct Website {
     pub scripts: Vec<String>,
 }
 
+/// A bookmark of the built-in browser (M46.59), one of a site's.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct WebsiteBookmark {
+    pub url: String,
+    pub title: String,
+    /// When it was added, ms since the epoch.
+    pub added_at: f64,
+}
+
 /// An installed site-scripts extension, as Settings → Browse → Websites lists it.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Type)]
 #[serde(rename_all = "camelCase")]

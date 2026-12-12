@@ -259,10 +259,30 @@
     }
   }
 
+  // The tab left the screen (another tab shown): everything in this frame stops playing.
+  function hide() {
+    var all = document.querySelectorAll('video, audio');
+    for (var index = 0; index < all.length; index++) {
+      try {
+        all[index].pause();
+      } catch (error) {
+        /* a detached or odd element */
+      }
+    }
+    if (current && !current.paused) {
+      try {
+        current.pause();
+      } catch (error) {
+        /* gone */
+      }
+    }
+  }
+
   function receive(message) {
     if (!message || typeof message !== 'object') return;
     if (message.type === 'state') setState(message);
     else if (message.type === 'control') control(message);
+    else if (message.type === 'hide') hide();
   }
 
   if (android) {

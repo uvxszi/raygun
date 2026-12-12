@@ -257,6 +257,8 @@ pub async fn clear(db: &Db, part: Part) -> Result<u64, DbError> {
         Part::Websites => vec![
             "UPDATE website SET deleted = 1, updated_at_hlc = ?1, origin_device = ?2
              WHERE deleted = 0",
+            "UPDATE website_bookmark SET deleted = 1, updated_at_hlc = ?1, origin_device = ?2
+             WHERE deleted = 0",
         ],
         Part::Playlists => vec![
             "UPDATE music_playlist_item SET deleted = 1, updated_at_hlc = ?1, origin_device = ?2

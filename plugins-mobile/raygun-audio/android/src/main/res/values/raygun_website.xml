@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- The built-in browser's window: the bar's colour from the first frame, while its process
+         and the WebView start (no white flash before the loading screen). -->
+    <color name="raygun_website_background">#FF202124</color>
+    <style name="Theme.Raygun.Website" parent="Theme.AppCompat.NoActionBar">
+        <item name="android:windowBackground">@color/raygun_website_background</item>
+        <item name="android:colorBackground">@color/raygun_website_background</item>
+        <item name="android:statusBarColor">@color/raygun_website_background</item>
+        <item name="android:navigationBarColor">@color/raygun_website_background</item>
+    </style>
+</resources>

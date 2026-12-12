@@ -1007,6 +1007,14 @@ fn menu(app: &AppHandle, label: &str, site: &Arc<Site>) -> tauri::Result<Menu<Wr
     let home = item("home", "⌂ Home", None)?;
     let copy = item("copy", "Copy link", Some("CmdOrCtrl+Shift+C"))?;
     let browser = item("browser", "Open in your browser", None)?;
+    // Bookmarks (M46.59) are listed on the site's menu in Raygun.
+    let bookmark = MenuItem::with_id(
+        app,
+        id("bookmark"),
+        "Bookmark this page",
+        !site.id.starts_with(super::PAGE_PREFIX),
+        Some("CmdOrCtrl+D"),
+    )?;
     let block = CheckMenuItem::with_id(
         app,
         id("block"),
@@ -1034,6 +1042,7 @@ fn menu(app: &AppHandle, label: &str, site: &Arc<Site>) -> tauri::Result<Menu<Wr
             &item("home-key", "Home", Some("Alt+Home"))?,
             &PredefinedMenuItem::separator(app)?,
             &copy,
+            &bookmark,
             &browser,
             &PredefinedMenuItem::separator(app)?,
             &block,
@@ -1104,6 +1113,19 @@ fn menu_action(window: &WebviewWindow, site: &Site, action: &str) {
             if let Ok(mut clipboard) = arboard::Clipboard::new() {
                 let _ = clipboard.set_text(current().to_string());
             }
+            Ok(())
+        }
+        "bookmark" => {
+            let title = site.title.lock().expect("site poisoned").clone();
+            (site.send)(
+                serde_json::json!({ "bookmark": {
+                    "site": site.id,
+                    "action": "add",
+                    "url": current().as_str(),
+                    "title": title,
+                }})
+                .to_string(),
+            );
             Ok(())
         }
         "browser" => {

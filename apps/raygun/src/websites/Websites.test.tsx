@@ -77,6 +77,51 @@ describe('Websites', () => {
     await vi.waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument());
   });
 
+  it("lists a site's bookmarks, opens one in the browser and removes one", async () => {
+    const user = userEvent.setup();
+    commands.websiteList.mockResolvedValue(ok([SITE]));
+    commands.websiteBookmarks.mockResolvedValue(
+      ok([
+        { url: 'https://archive.org/details/a', title: 'Films', addedAt: 1 },
+        { url: 'https://archive.org/details/b', title: 'Records', addedAt: 2 },
+      ]),
+    );
+    await AppShellWrapper.mount('/browse?tab=sources');
+    const section = await screen.findByRole('region', { name: 'Websites' });
+    const menu = await within(section).findByRole('button', { name: 'Internet Archive options' });
+
+    await user.click(menu);
+    await user.click(screen.getByRole('menuitem', { name: 'Bookmarks' }));
+    const sheet = await screen.findByRole('dialog', { name: 'Internet Archive bookmarks' });
+    expect(commands.websiteBookmarks).toHaveBeenCalledWith('w1');
+    await user.click(await within(sheet).findByRole('button', { name: 'Remove Records' }));
+    expect(commands.websiteBookmarkRemove).toHaveBeenCalledWith(
+      'w1',
+      'https://archive.org/details/b',
+    );
+    const films = within(sheet).getByRole('button', { name: 'Open Films' });
+    expect(films).toHaveTextContent('archive.org/details/a');
+    await user.click(films);
+    expect(commands.websiteBookmarkOpen).toHaveBeenCalledWith(
+      'w1',
+      'https://archive.org/details/a',
+    );
+    await vi.waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument());
+  });
+
+  it('says when a site has no bookmarks yet', async () => {
+    const user = userEvent.setup();
+    commands.websiteList.mockResolvedValue(ok([SITE]));
+    await AppShellWrapper.mount('/browse?tab=sources');
+    const section = await screen.findByRole('region', { name: 'Websites' });
+    await user.click(
+      await within(section).findByRole('button', { name: 'Internet Archive options' }),
+    );
+    await user.click(screen.getByRole('menuitem', { name: 'Bookmarks' }));
+    const sheet = await screen.findByRole('dialog', { name: 'Internet Archive bookmarks' });
+    expect(await within(sheet).findByText(/No bookmarks yet/)).toBeInTheDocument();
+  });
+
   it("switches a site's own ad blocker and says when it's off", async () => {
     const user = userEvent.setup();
     commands.websiteList.mockResolvedValue(ok([SITE]));

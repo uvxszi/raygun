@@ -7,12 +7,14 @@ import { LetterAvatar } from '../shell/LetterAvatar';
 import { OverflowMenu } from '../shell/OverflowMenu';
 import { SourceIssue } from '../shell/SourceIssue';
 import { useWebsiteMenuItems } from './useWebsiteMenu';
+import { WebsiteBookmarksSheet } from './WebsiteBookmarks';
 import { RemoveWebsiteSheet, WebsiteSheet } from './WebsiteSheets';
 import { useOpenWebsite } from './useWebsites';
 
 /**
  * Saved websites as rows (M46.3): a tap opens one in the built-in browser; its ⋮ menu (or a
- * right-click) edits, pins to quick access, switches its ad blocker, starts over or removes it.
+ * right-click) lists its bookmarks, edits, pins to quick access, switches its ad blocker, starts
+ * over or removes it.
  */
 export const WebsiteList: FC<{ sites: Website[]; large?: boolean }> = ({ sites, large }) => {
   const { t } = useTranslation();
@@ -20,10 +22,15 @@ export const WebsiteList: FC<{ sites: Website[]; large?: boolean }> = ({ sites, 
   const { items, reset, blocking } = useWebsiteMenuItems();
   const [editing, setEditing] = useState<Website | null>(null);
   const [removing, setRemoving] = useState<Website | null>(null);
+  const [marks, setMarks] = useState<Website | null>(null);
   const opened = sites.find((site) => site.id === open.variables);
 
   const itemsFor = (site: Website) =>
-    items(site, { edit: () => setEditing(site), remove: () => setRemoving(site) });
+    items(site, {
+      edit: () => setEditing(site),
+      remove: () => setRemoving(site),
+      bookmarks: () => setMarks(site),
+    });
 
   return (
     <>
@@ -70,6 +77,7 @@ export const WebsiteList: FC<{ sites: Website[]; large?: boolean }> = ({ sites, 
       )}
       {editing && <WebsiteSheet site={editing} onClose={() => setEditing(null)} />}
       {removing && <RemoveWebsiteSheet site={removing} onClose={() => setRemoving(null)} />}
+      {marks && <WebsiteBookmarksSheet site={marks} onClose={() => setMarks(null)} />}
     </>
   );
 };

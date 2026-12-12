@@ -7,6 +7,7 @@
 //! the browser reports: where a site was left and whether its blocker is on.
 
 pub mod blocklist;
+pub mod bookmarks;
 #[cfg(not(target_os = "android"))]
 mod desktop;
 pub mod scripts;
@@ -145,10 +146,7 @@ impl WebsiteService {
             .ok()
             .and_then(|url| url.host_str().map(str::to_owned))
             .unwrap_or_default();
-        let images = self.app.state::<raygun_net::ImageLinks>();
-        let icon = (!host.is_empty()).then(|| {
-            images.kept_cover(&format!("https://{host}/favicon.ico"), &Default::default())
-        });
+        let icon = self.icon_of(&site.url);
         Website {
             id: site.id,
             name: site.name,
@@ -161,7 +159,42 @@ impl WebsiteService {
         }
     }
 
+    /// A site's icon (its `favicon.ico`) through the cover cache.
+    fn icon_of(&self, address: &str) -> Option<String> {
+        let host = url::Url::parse(address)
+            .ok()
+            .and_then(|url| url.host_str().map(str::to_owned))
+            .filter(|host| !host.is_empty())?;
+        let images = self.app.state::<raygun_net::ImageLinks>();
+        Some(images.kept_cover(&format!("https://{host}/favicon.ico"), &Default::default()))
+    }
+
+    /// Android: the browser's process starts ahead while the sites are listed, its WebView loaded,
+    /// so a tap opens a site sooner (M46.59). At most once a minute.
+    fn warm(&self) {
+        #[cfg(target_os = "android")]
+        {
+            use std::sync::atomic::{AtomicI64, Ordering};
+            static LAST: AtomicI64 = AtomicI64::new(0);
+            let now = now_ms();
+            if raygun_net::network_mode::offline()
+                || now.saturating_sub(LAST.load(Ordering::Relaxed)) < 60_000
+            {
+                return;
+            }
+            LAST.store(now, Ordering::Relaxed);
+            let app = self.app.clone();
+            tauri::async_runtime::spawn_blocking(move || {
+                let audio = app.state::<tauri_plugin_raygun_audio::NativeAudio<tauri::Wry>>();
+                if let Err(error) = audio.website_warm() {
+                    tracing::debug!(%error, "the browser wasn't started ahead");
+                }
+            });
+        }
+    }
+
     pub async fn list(&self) -> Result<Vec<Website>, String> {
+        self.warm();
         let context = self.scripts_context().await;
         Ok(store::list(&self.db())
             .await
@@ -214,6 +247,9 @@ impl WebsiteService {
 
     pub async fn remove(&self, id: &str) -> Result<(), String> {
         store::remove(&self.db(), id).await.map_err(to_message)?;
+        raygun_db::website_bookmarks::remove_site(&self.db(), id)
+            .await
+            .map_err(to_message)?;
         let pin = website_pin(id, "");
         crate::quick_access::remove(&self.app, &pin.to, &pin.search).await;
         Ok(())
@@ -252,7 +288,26 @@ impl WebsiteService {
             .map_err(to_message)?
             .ok_or("The site was removed")?;
         let url = site.last_url.as_deref().unwrap_or(&site.url).to_owned();
-        self.show(&site.id, &url, &site.url, site.block_ads).await
+        self.show(&site.id, &site.name, &url, &site.url, site.block_ads)
+            .await
+    }
+
+    /// Opens a site in the built-in browser at `url`, one of its pages (a bookmark).
+    pub async fn open_at(self: &Arc<Self>, id: &str, url: &str) -> Result<(), String> {
+        raygun_net::network_mode::check_online()?;
+        let site = store::get(&self.db(), id)
+            .await
+            .map_err(to_message)?
+            .ok_or("The site was removed")?;
+        let url = normalize(url)?;
+        self.show(
+            &site.id,
+            &site.name,
+            url.as_str(),
+            &site.url,
+            site.block_ads,
+        )
+        .await
     }
 
     /// Opens an address that isn't one of the user's sites, such as a source's website (M46.11).
@@ -260,12 +315,14 @@ impl WebsiteService {
     pub async fn open_page(self: &Arc<Self>, key: &str, url: &str) -> Result<(), String> {
         raygun_net::network_mode::check_online()?;
         let url = normalize(url)?;
-        self.show(key, url.as_str(), url.as_str(), true).await
+        self.show(key, &default_name(&url), url.as_str(), url.as_str(), true)
+            .await
     }
 
     async fn show(
         self: &Arc<Self>,
         id: &str,
+        name: &str,
         url: &str,
         home: &str,
         site_blocks_ads: bool,
@@ -288,6 +345,14 @@ impl WebsiteService {
             // The desktop browser's own profile (M46.6).
             "profile": self.dir.join("desktop").to_string_lossy(),
             "backgroundPlay": prefs.background_play,
+            // What the loading screen shows until the first page paints (M46.59).
+            "name": name,
+            "icon": self.icon_of(home),
+            "bookmarks": if id.starts_with(PAGE_PREFIX) {
+                Vec::new()
+            } else {
+                bookmarks::list(&self.db(), id).await.unwrap_or_default()
+            },
         });
         if cfg!(target_os = "android") {
             // Android's browser reads them in its own process.
@@ -324,7 +389,8 @@ impl WebsiteService {
             .or(site.last_url.as_deref())
             .unwrap_or(&site.url)
             .to_owned();
-        self.show(&site.id, &url, &site.url, site.block_ads).await
+        self.show(&site.id, &site.name, &url, &site.url, site.block_ads)
+            .await
     }
 
     #[cfg(target_os = "android")]
@@ -543,6 +609,10 @@ pub fn install(app: &AppHandle) {
             {
                 // A page's offer taken, a site's scripts switched, suggested ones installed.
                 if scripts::take_report(&app, &mut fields) {
+                    continue;
+                }
+                // A bookmark added, renamed or removed (M46.59).
+                if bookmarks::take_report(&app, &mut fields) {
                     continue;
                 }
                 if let Some(download) = fields.remove("download") {

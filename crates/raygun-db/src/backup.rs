@@ -190,6 +190,15 @@ const EXTRA: &[TableSpec] = &[
         ],
         kind: SyncKind::Library,
     },
+    // The browser's bookmarks (M46.59), after their sites.
+    TableSpec {
+        name: "website_bookmark",
+        key: "id",
+        columns: &[
+            "id", "site_id", "url", "title", "position", "added_at", STAMP[0], STAMP[1], STAMP[2],
+        ],
+        kind: SyncKind::Library,
+    },
     TableSpec {
         name: "video_progress",
         key: "id",
@@ -517,7 +526,7 @@ fn part_of(table: &str, row: &Value, owners: &Owners) -> Option<Part> {
         "extension_repo" | "stremio_addon" | "extension_setting" | "local_extension_install" => {
             Some(Part::Sources)
         }
-        "website" => Some(Part::Websites),
+        "website" | "website_bookmark" => Some(Part::Websites),
         "title" => text_field(row, "kind").and_then(|kind| Part::of_title_kind(&kind)),
         "unit" | "title_category" => owner("title_id", &owners.titles),
         "unit_progress" => owner("unit_id", &owners.units),
@@ -784,6 +793,7 @@ fn references(table: &str) -> &'static [&'static str] {
         "unit_progress" => &["unit_id"],
         "podcast_episode" => &["podcast_id"],
         "music_playlist_item" => &["playlist_id"],
+        "website_bookmark" => &["site_id"],
         _ => &[],
     }
 }
@@ -795,6 +805,7 @@ fn natural_key(table: &str, row: &Value) -> Option<(&'static [&'static str], boo
         "extension_repo" => Some((&["url"], true)),
         "stremio_addon" => Some((&["transport_url"], false)),
         "website" => Some((&["url"], false)),
+        "website_bookmark" => Some((&["site_id", "url"], false)),
         "video_progress" => Some((&["key"], false)),
         "title" => Some((&["source_id", "remote_id"], false)),
         "unit" => Some((&["title_id", "remote_id"], false)),
