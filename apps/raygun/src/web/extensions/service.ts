@@ -432,7 +432,9 @@ export class ExtensionsService {
       return; // Offline: the next start tries again.
     }
     this.context.setMeta(STARTERS, true);
-    this.context.setMeta(STARTERS_OFFERED, [...offered, ...due]);
+    // A starter Paraline doesn't list yet stays due, so it comes once Paraline lists it.
+    const listed = new Set((index.extensions ?? []).map((entry) => entry.id));
+    this.context.setMeta(STARTERS_OFFERED, [...offered, ...due.filter((id) => listed.has(id))]);
     const have = new Set(this.installed().map((extension) => extension.manifest.id));
     const wanted = (index.extensions ?? []).filter(
       (entry) => due.includes(entry.id) && !have.has(entry.id) && !this.unsupported(entry),

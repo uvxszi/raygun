@@ -24,6 +24,16 @@ export const STALL_MS = 3_000;
 export const READY_STALL_MS = 3_000;
 const MOVED_MS = 150;
 const UNHEARD_MS = 1_000;
+/**
+ * How long a live station that dropped waits before each try to connect again (ms); after the
+ * last it counts as failing, as any item that can't play does.
+ */
+export const LIVE_RETRY_MS = [1_000, 2_000, 4_000, 8_000, 15_000, 30_000, 30_000, 30_000];
+/** A live station playing this long (ms) since it was connected starts its tries afresh. */
+const LIVE_STEADY_MS = 30_000;
+
+/** A live item (a radio station): no length, no seeking, no end of its own. */
+export const isLive = (item: QueueItem | null | undefined) => item?.source.kind === 'station';
 
 export type Effect =
   | {
@@ -36,7 +46,9 @@ export type Effect =
     }
   | { type: 'engine'; command: EngineCommand }
   | { type: 'stateChanged' }
-  | { type: 'queueChanged' };
+  | { type: 'queueChanged' }
+  /** The live station of load `loadId` dropped: after `afterMs`, call `reconnect` with it. */
+  | { type: 'reconnect'; loadId: number; afterMs: number };
 
 type Watch = {
   started: boolean;
@@ -115,6 +127,14 @@ export class PlaybackCore {
   private looking = false;
   private skipped: string | null = null;
   private onDevice = false;
+  /** What the live station says plays now (its ICY title). */
+  private streamTitle: string | null = null;
+  /** A `reconnect` effect is on its way. */
+  private reconnecting = false;
+  /** Tries to connect the live station again since it last played steadily. */
+  private liveRetries = 0;
+  /** The live station dropped while paused: the next Play connects it again. */
+  private liveDropped = false;
 
   constructor(
     seed: bigint,
@@ -129,6 +149,11 @@ export class PlaybackCore {
 
   started() {
     return this.watch.started;
+  }
+
+  /** Whether the current item is live (a radio station). */
+  live() {
+    return isLive(this.currentItem());
   }
 
   endsUnheard() {
@@ -148,7 +173,7 @@ export class PlaybackCore {
   }
 
   setEnd(loadId: number, endMs: number | null) {
-    if (loadId === this.loadId) this.endMs = endMs;
+    if (loadId === this.loadId && !this.live()) this.endMs = endMs;
   }
 
   setOnDevice(loadId: number, onDevice: boolean) {
@@ -178,6 +203,8 @@ export class PlaybackCore {
     }
     if (nowMs - watch.sinceMs < STALL_MS) return [];
     watch.sinceMs = null;
+    // A live stream can't be sought back into: it's connected again.
+    if (this.live()) return this.liveDroppedNow('The station stopped sending sound');
     return [
       engine({ type: 'seek', positionMs: this.positionMs }),
       engine({ type: 'play' }),
@@ -254,7 +281,70 @@ export class PlaybackCore {
       waiting: this.waiting(),
       // Smart Shuffle is a Smart Chip of the apps: the page has none.
       smartShuffle: false,
+      live: this.live(),
+      streamTitle: this.live() ? this.streamTitle : null,
+      reconnecting: this.reconnecting && this.cursor !== null,
     };
+  }
+
+  /** What the live station of load `loadId` says plays now; null when it says nothing. */
+  setStreamTitle(loadId: number, title: string | null): Effect[] {
+    const said = title?.trim() || null;
+    if (loadId !== this.loadId || !this.live() || this.streamTitle === said) return [];
+    this.streamTitle = said;
+    const station = this.currentItem()?.title ?? '';
+    return [engine({ type: 'nowPlaying', title: station, artist: said }), STATE_CHANGED];
+  }
+
+  /**
+   * The live station of load `loadId` is connected again after its `reconnect` wait, unless the
+   * queue moved on or the listener paused meanwhile (then the next Play connects it).
+   */
+  reconnect(loadId: number): Effect[] {
+    if (loadId !== this.loadId || !this.reconnecting || !this.live()) return [];
+    const cursor = this.cursor;
+    if (cursor === null) return [];
+    if (this.held) {
+      this.reconnecting = false;
+      this.liveDropped = true;
+      return [STATE_CHANGED];
+    }
+    const retries = this.liveRetries;
+    const effects = this.loadAt(cursor, 0, true);
+    this.liveRetries = retries;
+    this.reconnecting = true;
+    return [...effects, STATE_CHANGED];
+  }
+
+  /** Load `loadId` can't play and trying again won't help: it fails at once, a station too. */
+  fail(loadId: number, message: string): Effect[] {
+    if (loadId !== this.loadId || this.cursor === null) return [];
+    this.reconnecting = false;
+    this.liveRetries = 0;
+    return this.onError(message);
+  }
+
+  /**
+   * The live station stopped (its stream ended, failed or stood still): it's connected again
+   * after a wait that grows with each try; only after the last does it count as failing.
+   */
+  private liveDroppedNow(message: string): Effect[] {
+    if (this.held) {
+      this.liveDropped = true;
+      this.reconnecting = false;
+      return this.setStatus('paused');
+    }
+    if (this.liveRetries >= LIVE_RETRY_MS.length) {
+      this.liveRetries = 0;
+      this.reconnecting = false;
+      return this.onError(message);
+    }
+    const afterMs = LIVE_RETRY_MS[this.liveRetries] ?? 30_000;
+    this.liveRetries += 1;
+    this.reconnecting = true;
+    this.watch = freshWatch();
+    this.status = 'buffering';
+    return [{ type: 'reconnect', loadId: this.loadId, afterMs }, STATE_CHANGED];
   }
 
   setRate(rate: number): Effect[] {
@@ -451,6 +541,16 @@ export class PlaybackCore {
     this.watch.nudges = 0;
     const cursor = this.cursor;
     if (cursor === null) return this.items.length > 0 ? this.loadAt(0, 0, true) : [];
+    // A live station resumes where it is now, not where it paused: it's connected again.
+    if (
+      this.live() &&
+      (this.liveDropped ||
+        this.status === 'paused' ||
+        this.status === 'idle' ||
+        this.status === 'ended')
+    ) {
+      return this.loadAt(cursor, 0, true);
+    }
     if (this.status === 'ended') return this.loadAt(cursor, 0, true);
     if (this.status === 'error') return this.loadAt(cursor, this.positionMs, true);
     const effects: Effect[] = [engine({ type: 'play' })];
@@ -462,6 +562,11 @@ export class PlaybackCore {
   pause(): Effect[] {
     if (this.cursor === null) return [];
     this.held = true;
+    if (this.reconnecting) {
+      // The wait to connect a live station again ends here; Play connects it.
+      this.reconnecting = false;
+      this.liveDropped = true;
+    }
     const effects: Effect[] = [engine({ type: 'pause' })];
     if (this.status === 'playing' || this.status === 'loading' || this.status === 'buffering') {
       effects.push(...this.setStatus('paused'));
@@ -487,7 +592,8 @@ export class PlaybackCore {
     const cursor = this.cursor;
     if (cursor === null) return [];
     if (this.status === 'ended') return this.loadAt(cursor, 0, true);
-    if (this.positionMs > RESTART_THRESHOLD_MS) return this.seek(0);
+    // A live station has no start to go back to: Previous is the item before.
+    if (this.positionMs > RESTART_THRESHOLD_MS && !this.live()) return this.seek(0);
     if (cursor > 0) return this.loadAt(cursor - 1, 0, true);
     if (this.repeat === 'all' && this.order.length > 1) {
       return this.loadAt(this.order.length - 1, 0, true);
@@ -496,7 +602,8 @@ export class PlaybackCore {
   }
 
   seek(positionMs: number): Effect[] {
-    if (this.cursor === null) return [];
+    // A live station plays what's on now: nothing to seek.
+    if (this.cursor === null || this.live()) return [];
     const upper = this.durationMs ?? Number.MAX_VALUE;
     this.positionMs = Math.min(upper, Math.max(0, positionMs));
     this.watch.sinceMs = null;
@@ -588,8 +695,11 @@ export class PlaybackCore {
     const event = report.event;
     switch (event.type) {
       case 'progress': {
+        const live = this.live();
         this.positionMs = event.positionMs ?? 0;
-        if (event.durationMs !== null) this.durationMs = event.durationMs;
+        // A live stream has no length, whatever an engine guesses.
+        if (event.durationMs !== null && !live) this.durationMs = event.durationMs;
+        if (live && this.positionMs >= LIVE_STEADY_MS) this.liveRetries = 0;
         this.watch.ready = true;
         return [STATE_CHANGED, ...this.crossfadeIfDue()];
       }
@@ -598,6 +708,8 @@ export class PlaybackCore {
         this.error = null;
         this.skipped = null;
         this.looking = false;
+        this.reconnecting = false;
+        this.liveDropped = false;
         this.watch.started = true;
         this.watch.nudging = false;
         if (this.held) return [engine({ type: 'pause' }), ...this.setStatus('paused')];
@@ -609,9 +721,11 @@ export class PlaybackCore {
         this.watch.ready = false;
         return this.held ? [] : this.setStatus('buffering');
       case 'ended':
-        return this.onEnded();
+        return this.live()
+          ? this.liveDroppedNow('The station stopped sending sound')
+          : this.onEnded();
       case 'error':
-        return this.onError(event.message);
+        return this.live() ? this.liveDroppedNow(event.message) : this.onError(event.message);
       case 'loudness':
         return [];
     }
@@ -622,6 +736,7 @@ export class PlaybackCore {
     if (cursor === null) return [];
     if (
       this.crossfadeMs <= 0 ||
+      this.live() ||
       this.status !== 'playing' ||
       this.repeat === 'one' ||
       this.stopAfterCurrent
@@ -635,6 +750,8 @@ export class PlaybackCore {
     if (cursor + 1 < this.order.length) next = cursor + 1;
     else if (this.repeat === 'all' && this.order.length > 1) next = 0;
     else return [];
+    // A live station starts on its own, not faded into.
+    if (isLive(this.itemAt(next))) return [];
     const fadeMs = Math.min(this.crossfadeMs, Math.max(0, end - this.positionMs));
     return this.loadAt(next, 0, true).map((effect) =>
       effect.type === 'load' ? { ...effect, fadeMs } : effect,
@@ -680,6 +797,10 @@ export class PlaybackCore {
     this.looking = false;
     this.onDevice = false;
     this.skipped = null;
+    this.streamTitle = null;
+    this.reconnecting = false;
+    this.liveRetries = 0;
+    this.liveDropped = false;
     return [engine({ type: 'stop' }), STATE_CHANGED];
   }
 
@@ -688,14 +809,21 @@ export class PlaybackCore {
     this.held = !autoplay;
     this.loadId = (this.loadId + 1) >>> 0;
     this.status = autoplay ? 'loading' : 'paused';
-    this.positionMs = startMs;
     this.sourceLabel = null;
     this.looking = false;
     this.onDevice = false;
     this.watch = freshWatch();
     const item = { ...this.itemAt(cursor) };
-    this.durationMs = item.durationMs;
+    // A live station has no length and plays from what's on now.
+    const live = isLive(item);
+    if (live) startMs = 0;
+    this.positionMs = startMs;
+    this.durationMs = live ? null : item.durationMs;
     this.endMs = null;
+    this.streamTitle = null;
+    this.reconnecting = false;
+    this.liveRetries = 0;
+    this.liveDropped = false;
     if (this.consecutiveErrors === 0) {
       this.error = null;
       this.skipped = null;

@@ -276,7 +276,12 @@ synced); linking and syncing with the apps; Search → Music and playback throug
 that allow web pages; charts on Home; books and videos from those sources (Browse, Search, title
 pages, the book reader, the video player, the library, Continue watching); podcasts (search, top
 shows, subscriptions, episodes, playback, progress) and audiobooks (LibriVox, Gutenberg
-audiobooks: search, a book's page, chapters, playback, resuming); songs with a stream
+audiobooks: search, a book's page, chapters, playback, resuming); internet radio (Radio Browser:
+`/radio`'s lists, countries, languages and tags, Search → Audio → Stations, live playback that
+connects a dropped station again, a click reported per play and none in incognito;
+`web/core/radio.ts`; stations play from their own addresses, so a station's "now playing" title,
+which the apps read from the stream at their proxy, isn't shown, and on the published https page
+an http-only station plays only where the browser can upgrade it to https); songs with a stream
 address or a YouTube id; the queue and its restore; YouTube's player; installing as a web app.
 With a linked app reachable, also its sources in every format, catalogues, searches, readers'
 pages and downloads to that device.

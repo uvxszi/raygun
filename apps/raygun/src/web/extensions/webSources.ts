@@ -25,6 +25,7 @@ export const WEB_STARTER_SOURCES = [
   'dev.raygun.fyyd',
   'dev.raygun.librivox', // chapters read from the Internet Archive, as its feeds refuse pages
   'dev.raygun.gutenberg-audiobooks',
+  'dev.raygun.radio-browser',
 ];
 
 /** Starters added after the first list, installed at the next start of browsers set up before. */
@@ -33,6 +34,7 @@ export const LATER_STARTERS = new Set([
   'dev.raygun.fyyd',
   'dev.raygun.librivox',
   'dev.raygun.gutenberg-audiobooks',
+  'dev.raygun.radio-browser',
 ]);
 
 /** First-party sources whose sites don't let web pages read what they need. */
@@ -63,6 +65,7 @@ export const WEB_KINDS = new Set([
   'video.source',
   'podcast.directory',
   'audiobook.directory',
+  'radio.directory',
 ]);
 
 export const NEEDS_APP_SITE =

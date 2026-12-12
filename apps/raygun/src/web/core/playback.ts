@@ -15,7 +15,7 @@ import type {
 
 import { uuidV7Of } from './context';
 import type { CoreContext } from './context';
-import { PlaybackCore } from './playbackCore';
+import { PlaybackCore, isLive } from './playbackCore';
 import type { Effect } from './playbackCore';
 
 /** What a song plays from, once found. */
@@ -127,6 +127,22 @@ export type PlaybackDeps = {
   youTubeEmbed: () => string;
   /** Every state change, with the item playing (podcasts follow where listening got to). */
   changed?: (state: PlaybackState, item: QueueItem | null) => void;
+  /** A live station started playing: once per listen, not on each reconnect (radio.rs `heard`). */
+  stationPlayed?: (item: QueueItem) => void;
+};
+
+/** What a page offline says when a station drops (raygun-net's `OFFLINE_MESSAGE`). */
+const OFFLINE_MESSAGE = 'This browser is offline';
+
+const offline = () => typeof navigator !== 'undefined' && navigator.onLine === false;
+
+/** An address whose path names an HLS playlist (raygun-net's `names_hls`). */
+const namesHls = (url: string) => {
+  try {
+    return new URL(url).pathname.toLowerCase().endsWith('.m3u8');
+  } catch {
+    return false;
+  }
 };
 
 export class PlaybackService {
@@ -136,6 +152,8 @@ export class PlaybackService {
   private sleepTimer: ReturnType<typeof setTimeout> | null = null;
   private watchTimer: ReturnType<typeof setInterval> | null = null;
   private lastSaved = 0;
+  /** The queue item of the live station whose directory last heard it played. */
+  private stationHeard: string | null = null;
 
   constructor(
     private readonly context: CoreContext,
@@ -240,10 +258,24 @@ export class PlaybackService {
   report(report: EngineReport) {
     const current = report.loadId === this.core.currentLoadId;
     const event = report.event;
+    const live = current && this.core.live();
+    // A station that drops while offline isn't connected again: it's passed over at once.
+    if (live && offline() && (event.type === 'error' || event.type === 'ended')) {
+      this.apply(this.core.fail(report.loadId, OFFLINE_MESSAGE));
+      return;
+    }
+    if (live && event.type === 'playing') {
+      const item = this.core.currentItem();
+      if (item && this.stationHeard !== item.id) {
+        this.stationHeard = item.id;
+        this.deps.stationPlayed?.(item);
+      }
+    }
     let counted = false;
-    if (current && event.type === 'progress') {
+    // A live station isn't a song played: no play counts or history.
+    if (current && !live && event.type === 'progress') {
       counted = this.plays.progress(report.loadId, event.positionMs ?? 0, event.durationMs);
-    } else if (current && event.type === 'ended') {
+    } else if (current && !live && event.type === 'ended') {
       counted = this.plays.ended(report.loadId);
     }
     const played = counted ? this.core.currentItem() : null;
@@ -298,6 +330,11 @@ export class PlaybackService {
         case 'queueChanged':
           queue = true;
           break;
+        case 'reconnect': {
+          const { loadId, afterMs } = effect;
+          setTimeout(() => this.apply(this.core.reconnect(loadId)), Math.max(0, afterMs));
+          break;
+        }
       }
     }
     if (queue) this.context.emit('queueEvent', this.core.queue());
@@ -339,14 +376,15 @@ export class PlaybackService {
           fadeMs,
         });
         break;
-      case 'url':
+      case 'url': {
+        const live = isLive(item);
         this.core.setOnDevice(loadId, found.onDevice === true);
         this.apply(this.core.setSourceLabel(loadId, found.label ?? null));
         this.context.emit('engineCommandEvent', {
           type: 'load',
           loadId,
           url: found.url,
-          ...(found.hls ? { hls: true } : {}),
+          ...(found.hls || (live && namesHls(found.url)) ? { hls: true } : {}),
           title: item.title,
           artist: item.artist,
           artworkUrl: item.artworkUrl,
@@ -355,10 +393,12 @@ export class PlaybackService {
           volume,
           gainDb: null,
           endMs: null,
-          fadeMs,
+          fadeMs: live ? 0 : fadeMs,
           measure: false,
+          ...(live ? { live: true } : {}),
         });
         break;
+      }
     }
     const rate = this.core.getRate();
     if (rate !== 1) this.context.emit('engineCommandEvent', { type: 'setRate', rate });

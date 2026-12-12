@@ -22,6 +22,9 @@ import type {
   QuickAccessItem,
   QuickAccessList,
   QuickAccessNames,
+  RadioFacetKind,
+  RadioRequest,
+  RadioStation,
   RailPin,
   SettingChange,
   SettingValue,
@@ -38,6 +41,7 @@ import { isLinkText, parseInvite } from '../sync/protocol';
 import { connectWebRtc } from '../sync/webrtc';
 import { CatalogService, mediumOf } from './catalog';
 import { ChartsService } from './charts';
+import { RadioService } from './radio';
 import { CollectionsService, queueItemOf } from './collections';
 import { SyncedRows, createContext, fail } from './context';
 import type { CoreContext } from './context';
@@ -202,6 +206,13 @@ export const createWebCore = async (options: WebCoreOptions): Promise<WebCore> =
     },
     youTubeEmbed: () => options.youTubeEmbed,
     changed: (state, item) => podcasts.onPlayback(state, item),
+    stationPlayed: (item) => radio.heard(item),
+  });
+
+  const radio = new RadioService(extensions, {
+    settings: () => settings.stored(),
+    incognito: () => incognito().on,
+    replace: (items, startIndex) => playback.replace(items, startIndex, false),
   });
 
   const podcasts = new PodcastsService(context, extensions, {
@@ -618,6 +629,12 @@ export const createWebCore = async (options: WebCoreOptions): Promise<WebCore> =
     audiobook_directory: ({ list, query, page }) =>
       podcasts.bookDirectory(String(list ?? 'popular'), String(query ?? ''), Number(page) || 1),
 
+    radio_stations: ({ request }) => radio.stations(request as RadioRequest),
+    radio_facets: ({ kind, query }) => radio.facets(kind as RadioFacetKind, String(query ?? '')),
+    radio_play: ({ stations, startIndex }) => {
+      radio.play(stations as RadioStation[], Number(startIndex) || 0);
+      return null;
+    },
     music_charts: ({ region }) => charts.charts((region as string | null) ?? null),
     music_chart: ({ providerId, chartId, region }) =>
       charts.chart(String(providerId), String(chartId), (region as string | null) ?? null),

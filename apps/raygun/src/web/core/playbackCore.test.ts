@@ -1,6 +1,6 @@
 import type { QueueItemInput } from '@raygun/bindings';
 
-import { PlaybackCore } from './playbackCore';
+import { LIVE_RETRY_MS, PlaybackCore } from './playbackCore';
 import type { Effect } from './playbackCore';
 
 const songs = (count: number): QueueItemInput[] =>
@@ -109,5 +109,72 @@ describe('the playback core (ported from raygun-playback)', () => {
     core.next();
     expect(core.report({ loadId: old, event: { type: 'ended' } })).toEqual([]);
     expect(current(core)).toBe('Song 1');
+  });
+
+  it('plays a station live: no length or seeking, connected again with growing waits', () => {
+    const core = coreWith();
+    const station: QueueItemInput = {
+      title: 'Radio One',
+      artist: null,
+      album: null,
+      durationMs: null,
+      artworkUrl: null,
+      mediaKind: 'audio',
+      source: { kind: 'station', url: 'https://radio.example/live', stationId: 's1' },
+    };
+    core.replace([station, ...songs(1)], 0, false, 40_000);
+    expect(core.state()).toMatchObject({ live: true, positionMs: 0, durationMs: null });
+    const load = core.currentLoadId;
+    core.report({ loadId: load, event: { type: 'playing' } });
+    core.report({
+      loadId: load,
+      event: { type: 'progress', positionMs: 5_000, durationMs: 60_000 },
+    });
+    expect(core.state().durationMs).toBeNull();
+    expect(core.seek(1_000)).toEqual([]);
+
+    const waits: number[] = [];
+    for (let attempt = 0; attempt < LIVE_RETRY_MS.length; attempt += 1) {
+      const effects = core.report({
+        loadId: core.currentLoadId,
+        event: { type: 'error', message: 'dropped' },
+      });
+      const reconnect = effects.find((effect) => effect.type === 'reconnect');
+      if (reconnect?.type !== 'reconnect') throw new Error('no reconnect');
+      waits.push(reconnect.afterMs);
+      expect(core.state().reconnecting).toBe(true);
+      expect(loaded(core.reconnect(reconnect.loadId))).toEqual(['Radio One']);
+    }
+    expect(waits).toEqual(LIVE_RETRY_MS);
+    // After the last try it fails like any item that can't play, and the queue moves on.
+    core.report({ loadId: core.currentLoadId, event: { type: 'error', message: 'gone' } });
+    expect(current(core)).toBe('Song 0');
+    expect(core.state().live).toBe(false);
+  });
+
+  it('connects a paused station again on Play', () => {
+    const core = coreWith();
+    core.replace(
+      [
+        {
+          title: 'Radio',
+          artist: null,
+          album: null,
+          durationMs: null,
+          artworkUrl: null,
+          mediaKind: 'audio',
+          source: { kind: 'station', url: 'https://radio.example/live' },
+        },
+      ],
+      0,
+      false,
+    );
+    core.report({ loadId: core.currentLoadId, event: { type: 'playing' } });
+    core.pause();
+    expect(loaded(core.play())).toEqual(['Radio']);
+    expect(
+      core.setStreamTitle(core.currentLoadId, ' Artist - Song ').map((effect) => effect.type),
+    ).toEqual(['engine', 'stateChanged']);
+    expect(core.state().streamTitle).toBe('Artist - Song');
   });
 });
