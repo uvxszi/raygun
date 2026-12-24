@@ -5,7 +5,7 @@ import android.text.SpannableStringBuilder
 import androidx.media3.common.C
 import androidx.media3.common.text.Cue
 import kotlin.concurrent.thread
-import kotlin.math.ceil
+import kotlin.math.floor
 
 /**
  * The time subtitles are read at: the playhead moved back by the delay (positive shows lines
@@ -33,16 +33,18 @@ internal const val CLOCK_MIN_WAIT_MS = 1L
 internal const val CLOCK_MAX_WAIT_MS = 250L
 
 /**
- * How long until the lines change: the media time to the next edge at the playing `speed`,
- * rounded up (a look a moment early would see the old lines and wait again), kept between
+ * How long until the lines change: the media time to the next edge at the playing `speed`. The
+ * player says its position in whole milliseconds, cut down, so it may be almost one further: the
+ * look is at the first millisecond the edge can have come (at worst a moment early, and then it
+ * waits again; waiting for the whole time was 1 ms late at speeds like 1.5×). Kept between
  * [CLOCK_MIN_WAIT_MS] and [CLOCK_MAX_WAIT_MS] (so a seek or a new delay is seen soon even when no
  * line is near).
  */
 internal fun waitMs(nextEdgeUs: Long?, atUs: Long, speed: Float): Long {
     if (nextEdgeUs == null) return CLOCK_MAX_WAIT_MS
     val media = (nextEdgeUs - atUs) / 1000.0
-    val wall = media / speed.coerceAtLeast(0.1f)
-    return ceil(wall).toLong().coerceIn(CLOCK_MIN_WAIT_MS, CLOCK_MAX_WAIT_MS)
+    val wall = floor((media - 1) / speed.coerceAtLeast(0.1f)) + 1
+    return wall.toLong().coerceIn(CLOCK_MIN_WAIT_MS, CLOCK_MAX_WAIT_MS)
 }
 
 /**

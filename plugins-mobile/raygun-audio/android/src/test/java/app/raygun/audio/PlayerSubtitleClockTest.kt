@@ -41,11 +41,12 @@ class PlayerSubtitleClockTest {
     @Test
     fun theDelayIsInTheVideosTimeAtAnySpeed() {
         // Two seconds of delay: the line at 1 s shows at 3 s of the video, whatever the speed;
-        // from 2.9 s it's 100 ms of video away: 50 ms at 2×, 200 ms at 0.5×.
+        // from 2.9 s it's 100 ms of video away: 50 ms at 2×, at 0.5× 200 ms or, as the position is
+        // cut down to whole milliseconds, just over 198.
         val atUs = subtitleTimeMs(2_900, 2_000) * 1000
         assertTrue(timedAt(lines, atUs).isEmpty())
         assertEquals(50L, waitMs(nextEdgeUs(lines, atUs), atUs, 2f))
-        assertEquals(200L, waitMs(nextEdgeUs(lines, atUs), atUs, 0.5f))
+        assertEquals(199L, waitMs(nextEdgeUs(lines, atUs), atUs, 0.5f))
         assertEquals(listOf(lines[0]), timedAt(lines, subtitleTimeMs(3_000, 2_000) * 1000))
         // A negative delay at 2×: the line at 5 s shows at 4.5 s of the video.
         val earlyUs = subtitleTimeMs(4_400, -500) * 1000
@@ -75,10 +76,13 @@ class PlayerSubtitleClockTest {
 
     @Test
     fun theWaitFollowsThePlayingSpeed() {
-        // 100 ms of media away: 100 ms at 1×, 50 ms at 2×, 200 ms at 0.5×.
+        // 100 ms of media away: 100 ms at 1×, 50 ms at 2×; at slower speeds the first moment the
+        // edge can have come, the position being up to a millisecond further than it says.
         assertEquals(100L, waitMs(1_100_000, 1_000_000, 1f))
         assertEquals(50L, waitMs(1_100_000, 1_000_000, 2f))
-        assertEquals(200L, waitMs(1_100_000, 1_000_000, 0.5f))
+        assertEquals(199L, waitMs(1_100_000, 1_000_000, 0.5f))
+        assertEquals(67L, waitMs(1_100_000, 1_000_000, 1.5f))
+        assertEquals(1L, waitMs(1_002_000, 1_000_000, 1.5f))
         // Never longer than a look every quarter second, never a busy loop.
         assertEquals(CLOCK_MAX_WAIT_MS, waitMs(9_000_000, 1_000_000, 1f))
         assertEquals(CLOCK_MAX_WAIT_MS, waitMs(null, 1_000_000, 1f))
