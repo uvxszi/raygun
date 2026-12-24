@@ -15,12 +15,14 @@ import { useMangaLibrary } from '../manga/useManga';
 import { useTitleMenuItems } from '../music/cardMenus';
 import { PickTarget } from '../select/PickTarget';
 import { usePickList } from '../select/usePickList';
+import { withSelect } from '../select/withSelect';
 import { refreshLibraries } from '../select/bulkActions';
 import { CardMenu } from '../shell/CardMenu';
 import { useRail } from '../shell/useRail';
 import { ContinuePickBar } from './ContinuePickBar';
-import type { PickAction } from './ContinuePickBar';
 import { HomeCarousel, HomeSection } from './HomeSection';
+import { pickMenuItem, withSelectAll } from './pickActions';
+import type { PickAction } from './pickActions';
 
 /** Most titles in Continue reading. */
 const CONTINUE_READING = 12;
@@ -52,10 +54,10 @@ const byMedium = (items: ContinueReadingItem[]) => {
 };
 
 /**
- * Home's Continue reading (Mihon's History, as a row). Cards are picked with a hold, a right or
- * Ctrl-click or their circle; the bar then takes them out of the row (their places kept), marks
- * them read, downloads their next chapter, pins them to quick access or takes them out of the
- * library.
+ * Home's Continue reading (Mihon's History, as a row). A card's ⋮ takes it out of the row (its
+ * place kept). Cards are picked with a hold, a right or Ctrl-click, their circle or Select; the
+ * bar then takes them out of the row, marks them read, downloads their next chapter, pins them to
+ * quick access or takes them out of the library.
  */
 export const ContinueReadingRow: FC<{ id: string }> = ({ id }) => {
   const { t } = useTranslation();
@@ -85,18 +87,19 @@ export const ContinueReadingRow: FC<{ id: string }> = ({ id }) => {
     }
   };
   const count = picked.length;
-  const actions: PickAction[] = [
-    {
-      label: t('home.continue.remove'),
-      icon: EyeOff,
-      run: async () => {
-        await unwrapResult(
-          commands.continueHide(picked.map((item) => `reading:${item.entry.titleId}`)),
-        );
-        await refresh();
-        return t('home.continue.removed', { count });
-      },
+  const removal = (chosen: ContinueReadingItem[]): PickAction => ({
+    label: t('home.continue.remove'),
+    icon: EyeOff,
+    run: async () => {
+      await unwrapResult(
+        commands.continueHide(chosen.map((item) => `reading:${item.entry.titleId}`)),
+      );
+      await client.invalidateQueries({ queryKey: CONTINUE_READING_KEY });
+      return t('home.continue.removed', { count: chosen.length });
     },
+  });
+  const actions: PickAction[] = [
+    removal(picked),
     {
       label: t('home.continue.markRead'),
       icon: CheckCheck,
@@ -147,7 +150,12 @@ export const ContinueReadingRow: FC<{ id: string }> = ({ id }) => {
   ];
 
   return (
-    <HomeSection id={id} title={t('home.continueReading')} testId="continue-reading">
+    <HomeSection
+      id={id}
+      title={t('home.continueReading')}
+      testId="continue-reading"
+      menu={(lines) => withSelectAll(lines, t, count === items.length ? null : picks.selectAll)}
+    >
       {picks.selecting && (
         <ContinuePickBar
           label={t('home.continue.actions', { name: t('home.continueReading') })}
@@ -159,8 +167,9 @@ export const ContinueReadingRow: FC<{ id: string }> = ({ id }) => {
         />
       )}
       <HomeCarousel>
-        {items.map(({ medium: kind, entry }) => {
-          const medium = kind as Medium;
+        {items.map((item) => {
+          const { entry } = item;
+          const medium = item.medium as Medium;
           return (
             <li key={entry.titleId} className="w-28 shrink-0">
               <PickTarget
@@ -174,20 +183,6 @@ export const ContinueReadingRow: FC<{ id: string }> = ({ id }) => {
                   aria-label={entry.title}
                   className="relative flex flex-col gap-1.5"
                 >
-                  {!picks.selecting && (
-                    <CardMenu
-                      label={t('menu.options', { name: entry.title })}
-                      items={() =>
-                        menu({
-                          medium,
-                          sourceId: entry.sourceId,
-                          id: entry.remoteId,
-                          title: entry.title,
-                          coverUrl: entry.coverUrl,
-                        })
-                      }
-                    />
-                  )}
                   <span className="relative">
                     <MangaCover
                       url={entry.coverUrl}
@@ -198,6 +193,27 @@ export const ContinueReadingRow: FC<{ id: string }> = ({ id }) => {
                       <span className="bg-primary text-background absolute right-1.5 bottom-1.5 rounded-md px-1.5 text-xs font-bold">
                         {entry.unread}
                       </span>
+                    )}
+                    {/* After the cover, or it would be drawn under it. */}
+                    {!picks.selecting && (
+                      <CardMenu
+                        label={t('menu.options', { name: entry.title })}
+                        items={() => [
+                          ...withSelect(
+                            menu({
+                              medium,
+                              sourceId: entry.sourceId,
+                              id: entry.remoteId,
+                              title: entry.title,
+                              coverUrl: entry.coverUrl,
+                            }),
+                            t,
+                            () => picks.toggle(entry.titleId),
+                          ),
+                          { kind: 'separator' },
+                          pickMenuItem(removal([item])),
+                        ]}
+                      />
                     )}
                   </span>
                   <span className="line-clamp-2 text-sm font-medium">{entry.title}</span>

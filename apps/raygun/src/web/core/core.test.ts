@@ -177,6 +177,9 @@ describe('the web core behind the bindings', () => {
     await vi.waitFor(() => expect(states.at(-1)?.status).toBe('playing'));
     const history = ok(await commands.historyRecent(10));
     expect(history.map((entry) => entry.track.title)).toEqual(['Streamed']);
+    // Taken out of Recently played, every play of it.
+    expect(ok(await commands.historyRemove([history[0]!.track.trackKey, 'unknown']))).toBe(1);
+    expect(ok(await commands.historyRecent(10))).toEqual([]);
     stopEngine();
     stopState();
   });

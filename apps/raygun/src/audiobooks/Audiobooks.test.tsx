@@ -1,5 +1,5 @@
 import type { AudiobookResult, AudiobookView, PodcastEpisode } from '@raygun/bindings';
-import { screen, within } from '@testing-library/react';
+import { screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 
 import { AppShellWrapper } from '../shell/AppShell.test-wrapper';
@@ -265,9 +265,10 @@ describe('Audiobooks', () => {
     expect(commands.podcastPlay).toHaveBeenCalledWith('e7');
     await user.click(
       within(row).getByRole('button', {
-        name: 'Remove Episode Seven from Continue listening',
+        name: 'Options for Pride and Prejudice: Chapter 4',
       }),
     );
-    expect(commands.podcastForgetPosition).toHaveBeenCalledWith('e7');
+    await user.click(screen.getByRole('menuitem', { name: 'Remove from Continue' }));
+    await waitFor(() => expect(commands.continueHide).toHaveBeenCalledWith(['listening:b1']));
   });
 });

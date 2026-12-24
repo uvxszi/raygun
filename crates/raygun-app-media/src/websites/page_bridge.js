@@ -27,11 +27,26 @@
       typeof window.chrome.webview.postMessage === 'function'
     );
 
+  /**
+   * WebView2 asks the window library's own handler first, and stops there when it fails, as it
+   * does on anything but text in its own shape: so the message goes inside one of those, without
+   * the key that would make it a command.
+   */
+  function asText(message) {
+    return JSON.stringify({
+      cmd: 'raygun_page',
+      callback: 0,
+      error: 0,
+      payload: null,
+      __TAURI_INVOKE_KEY__: '',
+      raygunBridge: message,
+    });
+  }
+
   function post(message) {
     try {
       if (android) window.raygunBridge.postMessage(JSON.stringify(message));
-      // An object, not text: the app's own messages are text, and this isn't one of them.
-      else if (desktop) window.chrome.webview.postMessage({ raygunBridge: message });
+      else if (desktop) window.chrome.webview.postMessage(asText(message));
     } catch (error) {
       /* the browser isn't listening */
     }

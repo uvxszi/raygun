@@ -120,6 +120,11 @@ class MainActivity : TauriActivity() {
     WebAwake.paused()
   }
 
+  override fun onStop() {
+    super.onStop()
+    WebAwake.stopped()
+  }
+
   /**
    * Edge-to-edge windows aren't resized for the on-screen keyboard, so bottom sheets and forms
    * would sit under it. Shrink the content by the keyboard's height instead.

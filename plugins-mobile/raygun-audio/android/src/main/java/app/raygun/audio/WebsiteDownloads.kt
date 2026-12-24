@@ -145,6 +145,11 @@ internal class DownloadList(
     /** Shows a panel at the window's foot, and closes it. */
     private val host: (View) -> Unit,
     private val close: () -> Unit,
+    /** The videos on the page shown, and the options for one of them. */
+    private val videos: () -> List<PageVideo> = { emptyList() },
+    /** Whether the page has a video that has to be played before it can be downloaded. */
+    private val videoWaits: () -> Boolean = { false },
+    private val onVideo: (PageVideo) -> Unit = {},
 ) {
     private companion object {
         /** Rows kept, the newest. */
@@ -182,6 +187,15 @@ internal class DownloadList(
         visibility = View.GONE
     }
 
+    /** Shown while the page has videos to download and nothing downloads. */
+    private val dot = View(activity).apply {
+        background = GradientDrawable().apply {
+            shape = GradientDrawable.OVAL
+            setColor(ACCENT)
+        }
+        visibility = View.GONE
+    }
+
     /** The toolbar's button. */
     val button: FrameLayout = FrameLayout(activity).apply {
         val ripple = TypedValue()
@@ -200,12 +214,17 @@ internal class DownloadList(
             topMargin = activity.dp(4)
             marginEnd = activity.dp(2)
         })
+        addView(dot, FrameLayout.LayoutParams(activity.dp(8), activity.dp(8), Gravity.TOP or Gravity.END).apply {
+            topMargin = activity.dp(8)
+            marginEnd = activity.dp(8)
+        })
         layoutParams = LinearLayout.LayoutParams(activity.dp(44), activity.dp(44))
     }
 
     /** The panel while it's open: its rows' column. */
     private var panelRows: LinearLayout? = null
     private var panelEmpty: TextView? = null
+    private var panelVideos: LinearLayout? = null
 
     /** A download handed to Raygun just now, with its request (kept until Raygun says more). */
     fun add(ticket: String, name: String, folder: String, request: JSONObject) {
@@ -356,8 +375,38 @@ internal class DownloadList(
         val running = rows.count(DownloadWords::running)
         badge.visibility = if (running > 0) View.VISIBLE else View.GONE
         badge.show(if (running > 9) "9+" else running.toString())
-        button.contentDescription = if (running > 0) "Downloads, $running running" else "Downloads"
         renderPanel()
+        videosChanged()
+    }
+
+    /** The page shown has other videos now (or another page is shown). */
+    fun videosChanged() {
+        val found = videos()
+        val running = rows.count(DownloadWords::running)
+        dot.visibility = if (found.isNotEmpty() && running == 0) View.VISIBLE else View.GONE
+        button.contentDescription = when {
+            running > 0 -> "Downloads, $running running"
+            found.size == 1 -> "Downloads, 1 video on this page"
+            found.isNotEmpty() -> "Downloads, ${found.size} videos on this page"
+            else -> "Downloads"
+        }
+        val column = panelVideos ?: return
+        column.removeAllViews()
+        val waits = videoWaits()
+        if (found.isEmpty() && !waits) return
+        column.addView(label(13f, bold = true).apply { text = "Videos on this page" })
+        column.addView(label(13f).apply {
+            text = if (waits) VideoWords.PLAY_FIRST else "You can also hold a video on the page"
+            alpha = 0.7f
+            maxLines = 2
+        })
+        found.forEach { video -> column.addView(activity.videoRow(video) { onVideo(video) }, LinearLayout.LayoutParams(-1, -2)) }
+        if (rows.isNotEmpty()) {
+            column.addView(label(13f, bold = true).apply {
+                text = "Downloaded here"
+                setPadding(0, activity.dp(12), 0, 0)
+            })
+        }
     }
 
     // ---- The panel ----
@@ -370,7 +419,7 @@ internal class DownloadList(
         ellipsize = TextUtils.TruncateAt.END
     }
 
-    private fun showPanel() {
+    fun showPanel() {
         val panel = LinearLayout(activity).apply {
             orientation = LinearLayout.VERTICAL
             background = rounded(PANEL, activity.dp(20).toFloat())
@@ -389,13 +438,18 @@ internal class DownloadList(
         head.addView(activity.iconButton(R.drawable.raygun_ic_close, "Close", size = 40) { closePanel() })
         panel.addView(head)
         val column = LinearLayout(activity).apply { orientation = LinearLayout.VERTICAL }
+        val found = LinearLayout(activity).apply { orientation = LinearLayout.VERTICAL }
         val scroll = object : ScrollView(activity) {
             override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
                 val most = (resources.displayMetrics.heightPixels * 0.6f).toInt()
                 super.onMeasure(widthMeasureSpec, MeasureSpec.makeMeasureSpec(most, MeasureSpec.AT_MOST))
             }
         }
-        scroll.addView(column)
+        scroll.addView(LinearLayout(activity).apply {
+            orientation = LinearLayout.VERTICAL
+            addView(found, LinearLayout.LayoutParams(-1, -2))
+            addView(column, LinearLayout.LayoutParams(-1, -2))
+        })
         panel.addView(scroll, LinearLayout.LayoutParams(-1, -2).apply { topMargin = activity.dp(8) })
         val empty = label(14f).apply {
             text = "Files you download from this site show here"
@@ -407,14 +461,17 @@ internal class DownloadList(
         host(panel)
         panelRows = column
         panelEmpty = empty
+        panelVideos = found
         views.clear()
         renderPanel()
+        videosChanged()
     }
 
     /** The host closed the panel (Back, a tap outside). */
     fun panelClosed() {
         panelRows = null
         panelEmpty = null
+        panelVideos = null
     }
 
     private fun closePanel() {

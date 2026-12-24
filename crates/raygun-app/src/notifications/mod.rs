@@ -1052,9 +1052,14 @@ fn files(app: &AppHandle) -> Vec<Download> {
                 title: file.name,
                 subtitle: file.site,
                 phase,
-                done: file.done_bytes,
-                total: file.total_bytes,
-                unit: Unit::Bytes,
+                // A video from a page is made into its file once it's all here.
+                done: file.converting.unwrap_or(file.done_bytes),
+                total: file.converting.map(|_| 1.0).or(file.total_bytes),
+                unit: if file.converting.is_some() {
+                    Unit::Fraction
+                } else {
+                    Unit::Bytes
+                },
                 bytes: None,
                 left_ms: None,
                 speed: file.bytes_per_second,

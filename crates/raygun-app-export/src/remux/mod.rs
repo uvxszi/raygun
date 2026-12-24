@@ -228,6 +228,8 @@ pub enum Source {
     },
     /// One downloaded file.
     File(PathBuf),
+    /// A picture and its sound as two files (a DASH stream whose tracks are whole files).
+    Pair { video: PathBuf, audio: PathBuf },
     /// One downloaded file with stretches left out (`cuts`, seconds from its start): their
     /// samples are dropped and what follows moves back to close each gap (a song download without
     /// its video's non-music parts).
@@ -248,13 +250,25 @@ impl Source {
             let (video, audio) = master_parts(&playlist).ok_or_else(|| {
                 Error::Invalid("The saved stream's playlist is unreadable".into())
             })?;
+            // Tracks that are one file each are read as they are, no playlist between.
+            let whole = |name: &str| !name.ends_with(".m3u8");
+            if let Some(audio) = &audio
+                && whole(&video)
+                && whole(audio)
+            {
+                return Ok(Self::Pair {
+                    video: crate::hls::safe_join(dir, &video)?,
+                    audio: crate::hls::safe_join(dir, audio)?,
+                });
+            }
             let read = |name: &str| -> Result<Join> {
-                if name.contains(['/', '\\']) || name.contains("..") {
-                    return Err(Error::Invalid(
-                        "The saved playlist points outside its folder".into(),
-                    ));
+                let path = crate::hls::safe_join(dir, name)?;
+                if whole(name) {
+                    // Beside a track in parts, a whole one counts as a single part.
+                    let list = format!("#EXTM3U\n#EXTINF:0,\n{name}\n#EXT-X-ENDLIST\n");
+                    return Join::parse(&list).map_err(Error::Invalid);
                 }
-                Join::parse(&std::fs::read_to_string(dir.join(name))?).map_err(Error::Invalid)
+                Join::parse(&std::fs::read_to_string(path)?).map_err(Error::Invalid)
             };
             return Ok(Self::Hls {
                 dir: dir.to_owned(),
@@ -280,6 +294,9 @@ impl Source {
                 })
             }
             Self::File(path) => open_file(path),
+            Self::Pair { video, audio } => {
+                Ok(Box::new(Merge::new(open_file(video)?, open_file(audio)?)))
+            }
             Self::Cut { file, cuts } => Ok(Box::new(Cut::new(open_file(file)?, cuts))),
         }
     }
@@ -683,7 +700,7 @@ pub fn probe(source: &Source) -> Result<Probe> {
     }
     found.seconds = match source {
         Source::Hls { video, .. } => video.seconds(),
-        Source::File(_) | Source::Cut { .. } => demux.seconds(),
+        Source::File(_) | Source::Cut { .. } | Source::Pair { .. } => demux.seconds(),
     };
     found.skipped = demux.skipped();
     Ok(found)

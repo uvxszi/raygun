@@ -73,6 +73,7 @@ const file = (state: WebsiteDownload['state']): WebsiteDownload => ({
   totalBytes: null,
   bytesPerSecond: null,
   resumable: true,
+  converting: null,
   folder: 'Download/Raygun',
   shown: 'Download/Raygun/book.pdf',
   error: null,

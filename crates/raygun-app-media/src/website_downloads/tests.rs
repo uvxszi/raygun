@@ -475,6 +475,7 @@ fn stored(id: &str, state: WebsiteDownloadState, ticket: Option<&str>) -> Stored
             total_bytes: Some(1000.0),
             bytes_per_second: None,
             resumable: false,
+            converting: None,
             folder: "Download/Raygun".into(),
             shown: None,
             error: None,
@@ -485,6 +486,7 @@ fn stored(id: &str, state: WebsiteDownloadState, ticket: Option<&str>) -> Stored
         validator: Validator::default(),
         saved: None,
         ticket: ticket.map(str::to_owned),
+        video: None,
     }
 }
 

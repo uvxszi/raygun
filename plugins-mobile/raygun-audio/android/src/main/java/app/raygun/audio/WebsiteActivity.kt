@@ -14,6 +14,7 @@ import android.content.pm.ActivityInfo
 import android.graphics.Bitmap
 import android.graphics.Color
 import android.graphics.Typeface
+import android.graphics.drawable.ColorDrawable
 import android.media.AudioManager
 import android.net.Uri
 import android.os.Build
@@ -52,6 +53,7 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AppCompatActivity
 import androidx.core.content.ContextCompat
 import androidx.core.os.BundleCompat
+import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
 import androidx.lifecycle.Lifecycle
@@ -138,6 +140,12 @@ class WebsiteActivity : AppCompatActivity() {
         private const val LIVE_TABS_LOW_RAM = 2
         /** The loading screen goes by now even when the first page hasn't painted, ms. */
         private const val LOADING_MOST_MS = 8_000L
+        /** Set when Raygun's own loading page shows behind the browser. */
+        const val EXTRA_OVER_LOADING = "overLoading"
+        /** Whether the status bar's icons are dark over that page. */
+        const val EXTRA_DARK_ICONS = "darkIcons"
+        /** Out of sight, but still drawn. */
+        private const val BARELY_THERE = 0.01f
         /** To every frame of a tab leaving the screen: it goes quiet (the page bridge's `hide`). */
         private const val HIDE_MESSAGE = "{\"type\":\"hide\"}"
         /** To every frame of a tab shown again: animations and pictures come back, sound doesn't. */
@@ -178,8 +186,17 @@ class WebsiteActivity : AppCompatActivity() {
     /** Pages' icons by host, for the bookmarks list. */
     private val icons = mutableMapOf<String, Bitmap>()
     private lateinit var moreButton: View
-    /** Shown from the tap until the first page paints. */
+    /** The bar and the pages under it. */
+    private var content: View? = null
+    /**
+     * Opened from Raygun, whose own loading page shows (websites/OpeningPage.tsx): this window
+     * stays see-through over it until the first page paints ([appear]).
+     */
+    private var seeThrough = false
+    /** Without one behind (Android 10 and older, or made again): shown until the first page paints. */
     private var loading: View? = null
+    /** The last tab was closed by hand: the site opens at its address next time, with no tabs. */
+    private var emptied = false
     private val liveLimit by lazy {
         if (getSystemService(ActivityManager::class.java)?.isLowRamDevice == true) LIVE_TABS_LOW_RAM else LIVE_TABS
     }
@@ -188,6 +205,8 @@ class WebsiteActivity : AppCompatActivity() {
     /** The download sheet while it's shown, and the download it's about. */
     private var sheet: View? = null
     private var offered: JSONObject? = null
+    /** The sheet for a video on the page while it's shown: Raygun's answer goes to it. */
+    private var videoSheet: VideoSheet? = null
 
     /** The folder picker for "Choose folder…"; its grant is the app's, so Raygun's process can write there. */
     private val pickFolder = registerForActivityResult(ActivityResultContracts.OpenDocumentTree()) { tree ->
@@ -211,7 +230,11 @@ class WebsiteActivity : AppCompatActivity() {
     /** Raygun's word on this browser's downloads, from its process. */
     private val downloadReports = object : BroadcastReceiver() {
         override fun onReceive(context: Context, intent: Intent) {
-            intent.getStringExtra(EXTRA_REPORT)?.let { downloads.update(it) }
+            val json = intent.getStringExtra(EXTRA_REPORT) ?: return
+            downloads.update(json)
+            // What a video that was pressed can be saved as.
+            val answer = runCatching { JSONObject(json) }.getOrNull()?.optJSONObject("video") ?: return
+            videoSheet?.takeIf { it.ticket == answer.optString("ticket") }?.answer(answer)
         }
     }
 
@@ -271,13 +294,21 @@ class WebsiteActivity : AppCompatActivity() {
         val listPath = request.optString("blocklist").ifBlank { null }
         thread(name = "raygun-blocklist") { blocklist = Blocklist.load(listPath) }
         backgroundPlay = request.optBoolean("backgroundPlay", true)
-        // The loading screen first (M46.59): the rest waits for its first frame.
-        val name = request.text("name")
-            ?: Uri.parse(request.optString("url").ifBlank { home }).host
-            ?: "the site"
-        loadingView(name, request.text("icon"), main).also {
-            loading = it
-            setContentView(it)
+        seeThrough = savedInstanceState == null &&
+            Build.VERSION.SDK_INT >= Build.VERSION_CODES.R &&
+            intent.getBooleanExtra(EXTRA_OVER_LOADING, false)
+        if (seeThrough) {
+            darkBarIcons(intent.getBooleanExtra(EXTRA_DARK_ICONS, false))
+        } else {
+            solidWindow()
+            // The loading screen first (M46.59): the rest waits for its first frame.
+            val name = request.text("name")
+                ?: Uri.parse(request.optString("url").ifBlank { home }).host
+                ?: "the site"
+            loadingView(name, request.text("icon"), main).also {
+                loading = it
+                setContentView(it)
+            }
         }
         // The page bridge and site scripts are read while the WebView loads.
         val keptScripts = savedInstanceState?.getString("siteScripts")?.let { runCatching { JSONArray(it) }.getOrNull() }
@@ -307,7 +338,11 @@ class WebsiteActivity : AppCompatActivity() {
 
     /** Runs `then` once the window has drawn its first frame (the loading screen). */
     private fun afterFirstFrame(then: () -> Unit) {
-        val shown = loading ?: return then()
+        // See-through: once the window is up, so Back already closes it.
+        val shown = loading ?: run {
+            main.post(then)
+            return
+        }
         var done = false
         shown.viewTreeObserver.addOnDrawListener {
             if (done) return@addOnDrawListener
@@ -345,7 +380,7 @@ class WebsiteActivity : AppCompatActivity() {
         onBackPressedDispatcher.addCallback(this, object : OnBackPressedCallback(true) {
             override fun handleOnBackPressed() = back()
         })
-        val restored = savedInstanceState != null && restoreTabs(savedInstanceState)
+        val restored = if (savedInstanceState != null) restoreTabs(savedInstanceState) else openKeptTabs(request)
         if (savedInstanceState != null) {
             offered = savedInstanceState.getString("offered")?.let { runCatching { JSONObject(it) }.getOrNull() }
             downloads.restore(savedInstanceState)
@@ -358,11 +393,42 @@ class WebsiteActivity : AppCompatActivity() {
 
     /** The loading screen fades out: the first page painted (or it took too long). */
     private fun hideLoading() {
+        appear()
         val shown = loading ?: return
         loading = null
         shown.animate().alpha(0f).setDuration(180).withEndAction {
             (shown.parent as? ViewGroup)?.removeView(shown)
         }.start()
+    }
+
+    /** The browser fades in over Raygun's loading page, then covers it for good. */
+    private fun appear() {
+        if (!seeThrough) return
+        seeThrough = false
+        darkBarIcons(false)
+        val root = content ?: return solidWindow()
+        root.animate().alpha(1f).setDuration(180).withEndAction { solidWindow() }.start()
+    }
+
+    /** Dark over a light page, light over the browser's own dark bar. */
+    private fun darkBarIcons(dark: Boolean) {
+        WindowCompat.getInsetsController(window, window.decorView).apply {
+            isAppearanceLightStatusBars = dark
+            isAppearanceLightNavigationBars = dark
+        }
+    }
+
+    /** An ordinary window: nothing shows through, and Raygun behind it rests. */
+    private fun solidWindow() {
+        window.setBackgroundDrawable(ColorDrawable(LOADING_BACKGROUND))
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) setTranslucent(false)
+    }
+
+    /** Closed before it showed: nothing slides away. */
+    override fun finish() {
+        super.finish()
+        @Suppress("DEPRECATION")
+        if (seeThrough) overridePendingTransition(0, 0)
     }
 
     /**
@@ -433,6 +499,9 @@ class WebsiteActivity : AppCompatActivity() {
             send = { request -> send(request) },
             host = { panel -> hostSheet(panel) },
             close = { closeSheet() },
+            videos = { if (::tab.isInitialized) tab.page.videos.list() else emptyList() },
+            videoWaits = { ::tab.isInitialized && tab.page.videos.waiting },
+            onVideo = { video -> offerVideo(tab, video) },
         )
         bar.addView(downloads.button)
         moreButton = iconButton(R.drawable.raygun_ic_more, "More") { showMenu(moreButton) }
@@ -481,6 +550,9 @@ class WebsiteActivity : AppCompatActivity() {
             (shown.parent as? ViewGroup)?.removeView(shown)
             root.addView(shown, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
         }
+        // See-through until the first page paints; drawn all the same, or the page wouldn't paint.
+        if (seeThrough) root.alpha = BARELY_THERE
+        content = root
         setContentView(root)
         // The bar's icon buttons say their names when held.
         ControlTooltips.follow(root)
@@ -629,6 +701,21 @@ class WebsiteActivity : AppCompatActivity() {
         }
         // A long press on a link or a picture: what browsers offer ([onCreateContextMenu]).
         registerForContextMenu(view)
+        // Held on a video with no menu of its own: its download options.
+        owner.pageView.onHold = { since ->
+            val video = owner.page.videos.held(since)
+            if (video != null) {
+                // Words beside the video the hold may have selected, and their handles over the sheet.
+                view.evaluateJavascript("getSelection().removeAllRanges()", null)
+                view.clearFocus()
+                offerVideo(owner, video)
+            } else if (owner.page.videos.heldWaiting(since)) {
+                showNotice(VideoWords.PLAY_FIRST)
+            } else if (owner.page.videos.heldProtected(since)) {
+                showNotice(VideoWords.PROTECTED)
+            }
+            video != null
+        }
         addFileReading(view)
         addPageScripts(owner)
     }
@@ -686,6 +773,7 @@ class WebsiteActivity : AppCompatActivity() {
         val index = tabs.indexOf(closing)
         if (index < 0) return
         if (tabs.size == 1) {
+            emptied = true
             finish()
             return
         }
@@ -770,6 +858,14 @@ class WebsiteActivity : AppCompatActivity() {
         val picture = pictureAt(owner.webView)
         val items = contextItems(link, picture)
         if (items.isEmpty()) return
+        owner.pageView.menuShown = true
+        // A link or picture over a video (a poster, a preview): the video too.
+        owner.page.videos.held(owner.pageView.downAt)?.let { video ->
+            menu.add(0, items.size + 1, items.size, "Download video").setOnMenuItemClickListener {
+                offerVideo(owner, video)
+                true
+            }
+        }
         menu.setHeaderTitle(link ?: picture?.takeIf { isWeb(it) } ?: "Image")
         items.forEachIndexed { index, item ->
             menu.add(0, index + 1, index, item.title).setOnMenuItemClickListener {
@@ -933,6 +1029,8 @@ class WebsiteActivity : AppCompatActivity() {
         }
         menu.menu.add(0, 1, 1, "Forward").isEnabled = view.canGoForward()
         menu.menu.add(0, 2, 2, "Home")
+        val videos = tab.page.videos.list()
+        if (videos.isNotEmpty()) menu.menu.add(0, 10, 3, if (videos.size == 1) "Download video…" else "Download videos…")
         menu.menu.add(0, 3, 3, "Share link")
         menu.menu.add(0, 4, 4, "Open in another browser")
         menu.menu.add(0, 5, 5, "Desktop site").apply {
@@ -990,6 +1088,7 @@ class WebsiteActivity : AppCompatActivity() {
                 7 -> newTab()
                 8 -> markCurrent()
                 9 -> showBookmarks()
+                10 -> if (videos.size == 1) offerVideo(tab, videos.first()) else downloads.showPanel()
             }
             true
         }
@@ -1071,6 +1170,62 @@ class WebsiteActivity : AppCompatActivity() {
         list.onDismiss = { if (bookmarkList === list) bookmarkList = null }
         bookmarkList = list
         list.show(moreButton)
+    }
+
+    // ---- Videos ----
+
+    /** The options for a video on the page: Raygun looks at it and the sheet shows what there is. */
+    private fun offerVideo(owner: BrowserTab, video: PageVideo) {
+        if (owner !in tabs || !owner.live) return
+        val agent = owner.webView.settings.userAgentString
+        val cookies = { address: String ->
+            CookieManager.getInstance().getCookie(address)?.takeIf { it.isNotBlank() }
+        }
+        val shown = VideoSheet(
+            this,
+            video,
+            UUID.randomUUID().toString(),
+            agent,
+            cookies,
+            onDownload = { request, folder -> takeVideo(owner, video, request, folder) },
+            onClose = { closeSheet() },
+        )
+        hostSheet(shown.panel)
+        videoSheet = shown
+        if (!video.madeByPage) send(JSONObject().put("videoAsk", video.ask(shown.ticket, agent, cookies)))
+    }
+
+    /** The video as picked: a file the page made is read from it first. */
+    private fun takeVideo(owner: BrowserTab, video: PageVideo, request: JSONObject, folder: Boolean) {
+        closeSheet()
+        val go = {
+            if (folder) {
+                chooseFolder(request)
+            } else {
+                startDownload(request, JSONObject().put("kind", "downloads"))
+            }
+        }
+        val made = video.blob?.takeIf { video.madeByPage } ?: return go()
+        if (owner !in tabs || !owner.live) return
+        showNotice("Reading the file…")
+        pageFiles.read(owner.webView, made) { read, error ->
+            if (read == null) {
+                showNotice(error ?: "This video can't be saved from here")
+                return@read
+            }
+            notice.visibility = View.GONE
+            request.put("localFile", read.file.path).put("size", read.written.toDouble())
+            go()
+        }
+    }
+
+    /** Asks for a folder; the download goes on with it. */
+    private fun chooseFolder(download: JSONObject) {
+        offered = download
+        runCatching { pickFolder.launch(null) }.onFailure {
+            offered = null
+            showNotice("No folder picker on this phone")
+        }
     }
 
     // ---- Downloads ----
@@ -1197,11 +1352,7 @@ class WebsiteActivity : AppCompatActivity() {
         }.apply { (layoutParams as LinearLayout.LayoutParams).topMargin = dp(18) })
         panel.addView(choice("Choose folder…", false) {
             closeSheet()
-            offered = download
-            runCatching { pickFolder.launch(null) }.onFailure {
-                offered = null
-                showNotice("No folder picker on this phone")
-            }
+            chooseFolder(download)
         })
         panel.addView(choice(getString(android.R.string.cancel), false) { closeSheet() })
         hostSheet(panel)
@@ -1229,7 +1380,14 @@ class WebsiteActivity : AppCompatActivity() {
 
     private fun closeSheet() {
         if (::downloads.isInitialized) downloads.panelClosed()
+        videoSheet?.closed()
+        videoSheet = null
         val shown = sheet ?: return
+        // A name typed in the sheet: its keyboard goes with it.
+        shown.findFocus()?.let { field ->
+            getSystemService(android.view.inputmethod.InputMethodManager::class.java)
+                ?.hideSoftInputFromWindow(field.windowToken, 0)
+        }
         (shown.parent as? ViewGroup)?.removeView(shown)
         sheet = null
     }
@@ -1244,7 +1402,7 @@ class WebsiteActivity : AppCompatActivity() {
         download.put("destination", destination).put("ticket", ticket)
         send(JSONObject().put("download", download))
         val folder = if (destination.optString("kind") == "folder") destination.optString("name") else "Download/Raygun"
-        downloads.add(ticket, download.optString("name"), folder, download)
+        downloads.add(ticket, download.text("shownName") ?: download.optString("name"), folder, download)
     }
 
     /** To Raygun's process: reports, downloads and questions about them. */
@@ -1292,10 +1450,16 @@ class WebsiteActivity : AppCompatActivity() {
     private fun sameSite(owner: BrowserTab, host: String?): Boolean = Blocklist.site(host) == owner.pageSite
 
     private inner class Client(private val owner: BrowserTab) : WebViewClient() {
+        /** Kept here, as requests are heard of off the main thread. */
+        private val notes = owner.page.videos
+
         override fun shouldInterceptRequest(view: WebView, request: WebResourceRequest): WebResourceResponse? {
-            if (!blockAds || request.isForMainFrame) return null
+            if (request.isForMainFrame) return null
             val host = request.url.host ?: return null
-            if (sameSite(owner, host) || !blocklist.blocks(host)) return null
+            if (!blockAds || sameSite(owner, host) || !blocklist.blocks(host)) {
+                notes.note(request.url.toString())
+                return null
+            }
             countRequest()
             return WebResourceResponse("text/plain", "utf-8", ByteArrayInputStream(EMPTY))
         }
@@ -1573,6 +1737,11 @@ class WebsiteActivity : AppCompatActivity() {
                     owner.page.addOffer(offer)
                     if (owner === tab) updateOffersButton()
                 }
+                "videos" -> {
+                    owner.page.videos.report(json, sourceOrigin, owner.shownAddress)
+                    if (owner === tab) downloads.videosChanged()
+                }
+                "videoTouch" -> owner.page.videos.touch(json, sourceOrigin, owner.shownAddress)
                 "withdraw" -> if (withdrawOffers(owner.page, json, sourceOrigin) && owner === tab) updateOffersButton()
             }
         }
@@ -1667,6 +1836,7 @@ class WebsiteActivity : AppCompatActivity() {
     private fun updateOffersButton() {
         if (!::tab.isInitialized) return
         offersButton.visibility = if (tab.page.offers.isEmpty()) View.GONE else View.VISIBLE
+        downloads.videosChanged()
     }
 
     private fun showOffers() {
@@ -1913,8 +2083,9 @@ class WebsiteActivity : AppCompatActivity() {
         if (siteId.isEmpty() || !::tab.isInitialized) return
         val json = JSONObject()
             .put("id", siteId)
-            .put("url", tab.webView.url ?: tab.address.ifBlank { home })
+            .put("url", if (emptied) home else tab.webView.url ?: tab.address.ifBlank { home })
             .put("blockAds", blockAds)
+            .put("tabs", keptTabsJson(if (emptied) emptyList() else tabs.map { it.kept() }, shown = tab.id))
         send(json)
     }
 
@@ -1948,6 +2119,32 @@ class WebsiteActivity : AppCompatActivity() {
         outState.putString("siteScripts", JSONArray().apply { siteScripts.forEach { put(it.json()) } }.toString())
         outState.putStringArrayList("suggested", ArrayList(suggested))
         outState.putString("bookmarks", bookmarks.json().toString())
+    }
+
+    /**
+     * The tabs the site was left with, at the one shown then, or at the page asked for (a
+     * bookmark), in the tab that has it or one of its own. False when none were kept.
+     */
+    private fun openKeptTabs(request: JSONObject): Boolean {
+        val open = request.optJSONObject("tabs") ?: return false
+        val made = mutableMapOf<Int, BrowserTab>()
+        val list = parseKeptTabs(open.optJSONArray("list"))
+        for (kept in list) {
+            // Only the tab shown gets its WebView now; the others when they're shown.
+            val opened = openTab(kept.url, opener = null, show = false, live = false) ?: break
+            opened.title = kept.title
+            opened.scrollY = kept.scrollY
+            made[kept.id] = opened
+        }
+        if (tabs.isEmpty()) return false
+        for (kept in list) made[kept.id]?.opener = made[kept.opener]?.id
+        val asked = open.text("openAt")
+        val shown = if (asked == null) made[open.optInt("shown")] else tabs.firstOrNull { sameAddress(it.address, asked) }
+        when {
+            shown != null -> switchTo(shown)
+            asked == null || openTab(asked, opener = null) == null -> switchTo(tabs.last())
+        }
+        return true
     }
 
     /** The tabs as they were before the activity was made again; false when none were kept. */

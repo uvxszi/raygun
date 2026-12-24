@@ -16,6 +16,8 @@ import { useMemo, useState } from 'react';
 import type { FC, ReactNode } from 'react';
 import { useTranslation } from 'react-i18next';
 
+import { unwrapResult } from '../lib/commandResult';
+import { openInBrowser } from '../websites/browserOpening';
 import { CategoryPicker } from '../manga/CategoryPicker';
 import { MangaCover } from '../manga/MangaCover';
 import { FindInOtherSourcesButton, OtherSources } from '../manga/OtherSources';
@@ -295,7 +297,11 @@ export const VideoTitlePage: FC = () => {
                 label={t('watch.openInBrowser')}
                 icon={ExternalLink}
                 // Raygun's browser (M46.38): a new window does nothing in the app.
-                onClick={() => void commands.catalogOpenPage(view.sourceId, view.url)}
+                onClick={() =>
+                  void openInBrowser({ name: view.title, icon: view.coverUrl }, () =>
+                    unwrapResult(commands.catalogOpenPage(view.sourceId, view.url)),
+                  ).catch(() => undefined)
+                }
               />
             )}
             {view.sourceId !== LOCAL_VIDEO && (

@@ -15,6 +15,7 @@ import { DownloadMenu } from '../manga/DownloadMenu';
 import { useNeedsApp } from '../shell/useNeedsApp';
 import { SelectionTopBar } from '../manga/LibrarySelection';
 import { FindInOtherSourcesButton, OtherSources } from '../manga/OtherSources';
+import { openInBrowser } from '../websites/browserOpening';
 import { unwrapResult } from '../lib/commandResult';
 import { ResumeFab, TitleHero } from '../shell/TitleHero';
 import { TopBar, TopBarAction } from '../shell/TopBar';
@@ -79,7 +80,9 @@ export const MangaTitlePage: FC<{ medium?: ReadingMedium }> = ({ medium = 'manga
   // nothing in the app's window.
   const website = useMutation({
     mutationFn: () =>
-      unwrapResult(commands.catalogOpenPage(view?.sourceId ?? source, view?.url ?? null)),
+      openInBrowser({ name: view?.title ?? known?.title, icon: view?.coverUrl }, () =>
+        unwrapResult(commands.catalogOpenPage(view?.sourceId ?? source, view?.url ?? null)),
+      ),
   });
 
   // Escape stops selecting.

@@ -237,6 +237,8 @@ export const DEFAULT_SETTINGS: Settings = {
     customListUrl: null,
     desktop: false,
     backgroundPlay: true,
+    videoDownloads: true,
+    keepTabs: true,
     scriptsOff: {},
   },
   layout: LAYOUT_DEFAULTS,

@@ -51,6 +51,7 @@ import { useNotificationRoutes } from '../permissions/useNotificationRoutes';
 import { ContextMenuHost } from './ContextMenu';
 import { RevealHost } from './RevealHost';
 import { SafeStartNotice } from './SafeStartNotice';
+import { OpeningPage } from '../websites/OpeningPage';
 import { ToastHost } from './Toast';
 import { ControlLabels } from './ControlLabels';
 import { useHorizontalWheel } from './useHorizontalWheel';
@@ -255,6 +256,7 @@ export const AppShell: FC = () => {
         <MenuSheets />
         <ContextMenuHost />
         <RevealHost />
+        <OpeningPage />
         <ToastHost />
         <ConnectPrompt />
         <WhatsNewOnStart />

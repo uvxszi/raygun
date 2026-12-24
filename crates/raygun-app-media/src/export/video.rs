@@ -183,6 +183,7 @@ pub fn mime_of(name: &str) -> &'static str {
         "mkv" => "video/x-matroska",
         "webm" => "video/webm",
         "ts" => "video/mp2t",
+        "mov" => "video/quicktime",
         "m4a" => "audio/mp4",
         "mp3" => "audio/mpeg",
         "mp4" | "m4v" => "video/mp4",
@@ -215,7 +216,7 @@ const VIDEO_FORMATS: [ExportFormat; 4] = [
 ];
 
 /// The MP3 bitrate: the Downloads audio quality, as songs saved as MP3 (Best is 320 kbps).
-async fn mp3_kbps(app: &AppHandle) -> u32 {
+pub(crate) async fn mp3_kbps(app: &AppHandle) -> u32 {
     let db = app.state::<AppDb>().inner().0.clone();
     crate::settings::load(&db)
         .await
@@ -446,7 +447,7 @@ fn folder_bytes(dir: &Path) -> u64 {
 
 /// What a download holds, by Raygun's own reader (anything it can't read is re-encoded by an
 /// engine that can).
-async fn remux_info(folder: PathBuf, file: String) -> MediaInfo {
+pub(crate) async fn remux_info(folder: PathBuf, file: String) -> MediaInfo {
     tauri::async_runtime::spawn_blocking(move || {
         let bytes = folder_bytes(&folder);
         match remux::Source::of_download(&folder, &file).and_then(|source| remux::probe(&source)) {

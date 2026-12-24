@@ -400,6 +400,8 @@ export const createWebCore = async (options: WebCoreOptions): Promise<WebCore> =
       collections.clearHistory();
       return null;
     },
+    history_remove: ({ trackKeys }) => collections.forgetPlays(trackKeys as string[]),
+    continue_hide: ({ keys }) => podcasts.hideFromContinue(keys as string[]),
     recent_contexts: () => collections.recentContexts(),
     recent_contexts_add: ({ context: played }) => {
       const kept = settings.stored().privacy.recentlyPlayed && !incognito().on;

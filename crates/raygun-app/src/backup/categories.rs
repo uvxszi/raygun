@@ -350,7 +350,11 @@ pub async fn clear(
                 .await
                 .map_err(to_message)?;
             if part == Part::Websites {
-                // The built-in browser's cookies, storage and cache (its tabs' sites) go too.
+                // The built-in browser's cookies, storage and cache go too, and sites' tabs.
+                let websites = app.state::<Arc<crate::websites::WebsiteService>>();
+                if let Err(error) = websites.forget_tabs().await {
+                    tracing::warn!(%error, "the sites' tabs weren't forgotten");
+                }
                 let browser = app.clone();
                 let cleared = tauri::async_runtime::spawn_blocking(move || {
                     browser

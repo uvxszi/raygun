@@ -7,16 +7,7 @@ import { useTranslation } from 'react-i18next';
 
 import { showToast } from '../shell/toastStore';
 import { useDragScroll } from '../shell/useDragScroll';
-
-/** Something the picked items of a Home row can have done to them. */
-export type PickAction = {
-  label: string;
-  icon: LucideIcon;
-  /** Asked first, in the bar (taking things out of the library). */
-  confirm?: string;
-  /** Does it; what it did, said in a toast. */
-  run: () => Promise<string | null>;
-};
+import type { PickAction } from './pickActions';
 
 /**
  * The bar of a Home row's picked items (Continue reading, Continue listening, Recently played):

@@ -5,6 +5,8 @@ import type { FC, ReactNode } from 'react';
 import { useTranslation } from 'react-i18next';
 
 import { CARD_MENU_CLASS, CardPlayButton } from '../manga/CardPlayButton';
+import { withSelectAll } from '../home/pickActions';
+import { withSelect } from '../select/withSelect';
 import { Carousel } from '../shell/Carousel';
 import type { MenuItem } from '../shell/contextMenuStore';
 import { MenuButton } from '../shell/MenuButton';
@@ -30,7 +32,7 @@ const Poster: FC<{ url: string | null }> = ({ url }) => (
 /**
  * A video started and not finished: the play button resumes it, the rest of the card opens its
  * title's page (a link played on its own opens its own), and ⋮ has the rest (removing it is
- * there, asked first). A long press, its circle or Ctrl/Shift-click picks it.
+ * there, asked first). A long press, its circle, Select in ⋮ or Ctrl/Shift-click picks it.
  */
 const Card: FC<{
   item: ContinueWatching;
@@ -110,7 +112,7 @@ const Card: FC<{
       {!selection.selecting && (
         <MenuButton
           label={t('menu.options', { name: item.title })}
-          items={() => menu(item)}
+          items={() => withSelect(menu(item), t, () => pick(false))}
           className={CARD_MENU_CLASS}
           iconSize={15}
         />
@@ -143,7 +145,7 @@ export const ContinueWatchingRow: FC<{ menu?: () => MenuItem[] }> = ({ menu }) =
             <MenuButton
               horizontal
               label={t('menu.more', { name: t('watch.continue') })}
-              items={menu}
+              items={() => withSelectAll(menu(), t, selection.toggleAll)}
               className="text-muted hover:text-foreground hover:bg-surface ml-auto grid size-8 place-items-center rounded-full"
             />
           )}

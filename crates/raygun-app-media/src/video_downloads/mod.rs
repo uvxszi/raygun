@@ -47,7 +47,7 @@ const MAX_TEXT_BYTES: usize = 16 * 1024 * 1024;
 /// How often progress is written and reported while a download runs.
 const PROGRESS_EVERY: Duration = Duration::from_millis(700);
 /// The playable file of an HLS download.
-const HLS_INDEX: &str = "index.m3u8";
+pub(crate) const HLS_INDEX: &str = "index.m3u8";
 /// Downloads that run at once.
 const PARALLEL: usize = 2;
 /// The link an episode queued without one is downloading from, kept beside its files so a
@@ -333,6 +333,7 @@ impl VideoDownloadService {
             client: &self.client,
             dir: &dir,
             headers,
+            cookies: &[],
             preferred: self.preferred_quality().await,
             stopped: &stopped,
             progress: &progress,
@@ -1019,7 +1020,7 @@ fn folder_bytes(dir: &Path) -> u64 {
         .sum()
 }
 
-enum Failure {
+pub(crate) enum Failure {
     /// Paused or removed while running.
     Stopped,
     Error(String),
@@ -1031,11 +1032,11 @@ fn io_failure(error: std::io::Error) -> Failure {
 
 /// How far a download got: bytes for a file, segments for HLS.
 #[derive(Default)]
-struct Progress {
-    bytes: AtomicU64,
+pub(crate) struct Progress {
+    pub(crate) bytes: AtomicU64,
     total_bytes: AtomicU64,
-    parts: AtomicUsize,
-    total_parts: AtomicUsize,
+    pub(crate) parts: AtomicUsize,
+    pub(crate) total_parts: AtomicUsize,
 }
 
 impl Progress {
@@ -1054,17 +1055,19 @@ impl Progress {
 }
 
 /// One running download: where it saves, with what, and how far it got.
-struct Job<'a> {
-    client: &'a reqwest::Client,
-    dir: &'a Path,
-    headers: &'a std::collections::BTreeMap<String, String>,
+pub(crate) struct Job<'a> {
+    pub(crate) client: &'a reqwest::Client,
+    pub(crate) dir: &'a Path,
+    pub(crate) headers: &'a std::collections::BTreeMap<String, String>,
+    /// `Cookie` headers by the host each is for (a site's own videos): no other host gets them.
+    pub(crate) cookies: &'a [(String, String)],
     /// The preferred resolution, for choosing an HLS variant.
-    preferred: VideoResolution,
+    pub(crate) preferred: VideoResolution,
     /// Paused or removed: stop, keeping what was saved.
-    stopped: &'a (dyn Fn() -> bool + Sync),
-    progress: &'a Progress,
+    pub(crate) stopped: &'a (dyn Fn() -> bool + Sync),
+    pub(crate) progress: &'a Progress,
     /// The torrent engine, for torrents' videos.
-    torrents: Option<&'a crate::torrents::TorrentService>,
+    pub(crate) torrents: Option<&'a crate::torrents::TorrentService>,
 }
 
 impl Job<'_> {
@@ -1230,6 +1233,12 @@ impl Job<'_> {
             let plan = hls::plan_media(&text, url, "").map_err(Failure::Error)?;
             plans.push((HLS_INDEX, plan));
         }
+        self.plans(&plans).await?;
+        Ok(HLS_INDEX.to_owned())
+    }
+
+    /// Saves planned playlists: every file they name, then each playlist under its name.
+    pub(crate) async fn plans(&self, plans: &[(&str, hls::MediaPlan)]) -> Result<(), Failure> {
         let files: Vec<hls::Fetch> = plans
             .iter()
             .flat_map(|(_, plan)| plan.files.iter().cloned())
@@ -1245,10 +1254,10 @@ impl Job<'_> {
             self.progress.parts.fetch_add(1, Ordering::SeqCst);
         }
         drop(fetches);
-        for (name, plan) in &plans {
+        for (name, plan) in plans {
             self.write(name, plan.playlist.as_bytes()).await?;
         }
-        Ok(HLS_INDEX.to_owned())
+        Ok(())
     }
 
     /// Saves one segment, key or map, unless an earlier run already did.
@@ -1337,7 +1346,7 @@ impl Job<'_> {
         saved
     }
 
-    async fn text(&self, url: &str) -> Result<String, Failure> {
+    pub(crate) async fn text(&self, url: &str) -> Result<String, Failure> {
         let response = self.get(url).send().await.map_err(network_failure)?;
         let status = response.status();
         if !status.is_success() {
@@ -1355,7 +1364,7 @@ impl Job<'_> {
         Ok(String::from_utf8_lossy(&bytes).into_owned())
     }
 
-    async fn write(&self, name: &str, bytes: &[u8]) -> Result<(), Failure> {
+    pub(crate) async fn write(&self, name: &str, bytes: &[u8]) -> Result<(), Failure> {
         tokio::fs::write(self.dir.join(name), bytes)
             .await
             .map_err(io_failure)
@@ -1365,6 +1374,14 @@ impl Job<'_> {
         let mut request = self.client.get(url);
         for (name, value) in self.headers {
             request = request.header(name, value);
+        }
+        if !self.cookies.is_empty()
+            && let Some(host) = url::Url::parse(url)
+                .ok()
+                .and_then(|url| url.host_str().map(str::to_owned))
+            && let Some((_, cookies)) = self.cookies.iter().find(|(known, _)| *known == host)
+        {
+            request = request.header(reqwest::header::COOKIE, cookies);
         }
         request
     }

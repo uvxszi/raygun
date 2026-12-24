@@ -18,6 +18,8 @@ export type TrackMenuExtras = {
   favorite?: boolean;
   /** Shown in one of Home's rows: the menu offers Not interested. */
   notInterested?: boolean;
+  /** The list's own lines, last (Select, Remove from Recently played). */
+  listLines?: MenuItem[];
 };
 
 /** A song's menu items (M46.8), for its ⋮ menu (M46.36). */

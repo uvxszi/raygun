@@ -5426,7 +5426,8 @@ pub async fn website_blocklist_update(
 /// Clears the built-in browser's cookies, storage and cache.
 #[tauri::command]
 #[specta::specta]
-pub fn website_clear_data(websites: Websites<'_>) -> Result<(), String> {
+pub async fn website_clear_data(websites: Websites<'_>) -> Result<(), String> {
+    websites.forget_tabs().await?;
     websites.clear_data()
 }
 

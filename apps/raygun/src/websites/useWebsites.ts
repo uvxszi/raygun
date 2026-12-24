@@ -1,7 +1,10 @@
 import { commands } from '@raygun/bindings';
+import type { Website } from '@raygun/bindings';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
+import type { QueryClient } from '@tanstack/react-query';
 
 import { unwrapResult } from '../lib/commandResult';
+import { openInBrowser } from './browserOpening';
 
 const WEBSITES = ['websites'] as const;
 
@@ -10,6 +13,12 @@ export const useWebsites = () =>
     queryKey: WEBSITES,
     queryFn: () => unwrapResult(commands.websiteList()),
   });
+
+/** What the loading page shows of a site, from the list already here. */
+const siteNamed = (queryClient: QueryClient, id: string) => {
+  const site = queryClient.getQueryData<Website[]>(WEBSITES)?.find((entry) => entry.id === id);
+  return { name: site?.name, icon: site?.icon };
+};
 
 const useWebsiteMutation = <Args, Result>(run: (args: Args) => Promise<Result>) => {
   const queryClient = useQueryClient();
@@ -60,14 +69,26 @@ export const useRemoveWebsiteBookmark = () => {
 };
 
 /** Opens a site in the built-in browser at one of its bookmarks. */
-export const useOpenWebsiteBookmark = () =>
-  useMutation({
+export const useOpenWebsiteBookmark = () => {
+  const queryClient = useQueryClient();
+  return useMutation({
+    networkMode: 'always',
     mutationFn: ({ id, url }: { id: string; url: string }) =>
-      unwrapResult(commands.websiteBookmarkOpen(id, url)),
+      openInBrowser(siteNamed(queryClient, id), () =>
+        unwrapResult(commands.websiteBookmarkOpen(id, url)),
+      ),
   });
+};
 
-export const useOpenWebsite = () =>
-  useMutation({ mutationFn: (id: string) => unwrapResult(commands.websiteOpen(id)) });
+/** Opens a site in the built-in browser, behind Raygun's loading page until it shows. */
+export const useOpenWebsite = () => {
+  const queryClient = useQueryClient();
+  return useMutation({
+    networkMode: 'always',
+    mutationFn: (id: string) =>
+      openInBrowser(siteNamed(queryClient, id), () => unwrapResult(commands.websiteOpen(id))),
+  });
+};
 
 export const useBlocklist = () =>
   useQuery({

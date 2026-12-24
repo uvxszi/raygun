@@ -11,14 +11,17 @@
 //! ([`browser`]).
 
 pub mod browser;
+pub mod dash;
 #[cfg(not(target_os = "android"))]
 pub mod desktop;
 pub mod fetch;
 pub mod names;
 #[cfg(test)]
 mod tests;
+pub mod video;
 
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -32,6 +35,7 @@ use crate::catalog::now_ms;
 use crate::events::WebsiteDownloadsEvent;
 use crate::startup::AppDb;
 use fetch::{Failure, Origin, Validator};
+use video::VideoPick;
 
 const STORE_KEY: &str = "web.downloads";
 /// Downloads running at once; the rest wait.
@@ -42,6 +46,8 @@ const RETRIES: u32 = 3;
 const KEEP: usize = 200;
 /// Progress events per download, at most this often.
 const PROGRESS_EVERY: Duration = Duration::from_millis(250);
+/// How the folder of a picked video's parts ends, after the download's id.
+const PARTS: &str = ".video";
 
 /// Where a finished file goes.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -102,11 +108,20 @@ pub struct FileRequest {
     /// [`fetch::Origin::local_file`].
     #[serde(default)]
     pub local_file: Option<String>,
+    /// A video picked on the page, in the quality and format picked ([`video`]); `name` is then
+    /// its title.
+    #[serde(default)]
+    pub video: Option<VideoPick>,
 }
 
 impl FileRequest {
     /// The name it's saved under (before telling it apart from files already there).
     pub fn file_name(&self) -> String {
+        if let Some(video) = &self.video {
+            let title = self.name.as_deref().unwrap_or_default().trim();
+            let title = if title.is_empty() { "Video" } else { title };
+            return crate::export::names::file_name(title, &video.extension());
+        }
         names::file_name(
             &self.url,
             self.content_disposition.as_deref(),
@@ -131,6 +146,9 @@ pub struct Stored {
     /// The browser's name for it, when the browser started it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     ticket: Option<String>,
+    /// The picked video, when it's more than its file as it is.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    video: Option<VideoPick>,
 }
 
 struct Entry {
@@ -205,6 +223,7 @@ impl WebsiteDownloadService {
                 }
             }
             service.changed("");
+            service.sweep();
             service.pump();
             // A browser open before Raygun started hands over what it couldn't yet, and asks to
             // be told again.
@@ -245,7 +264,7 @@ impl WebsiteDownloadService {
     }
 
     /// A download the browser asked for; it starts when one of the running slots is free.
-    pub fn add(self: &Arc<Self>, request: FileRequest) -> String {
+    pub fn add(self: &Arc<Self>, mut request: FileRequest) -> String {
         // The browser hands a request over again until it hears of it (Raygun may not have been
         // running then): one already taken stays as it is.
         if let Some(ticket) = request
@@ -259,6 +278,11 @@ impl WebsiteDownloadService {
         }
         let id = uuid::Uuid::now_v7().to_string();
         let name = request.file_name();
+        if let Some(video) = &request.video {
+            request.mime = Some(crate::export::video::mime_of(&name).to_owned());
+            // A guess until its parts say more, right for a file saved as it is.
+            request.size = request.size.filter(|_| video.plain());
+        }
         let site = request
             .referer
             .as_deref()
@@ -276,24 +300,34 @@ impl WebsiteDownloadService {
             total_bytes: request.size.filter(|size| *size > 0.0),
             bytes_per_second: None,
             resumable: false,
+            converting: None,
             folder: request.destination.shown(),
             shown: None,
             error: None,
             created_at: now_ms() as f64,
         };
+        let mut origin = Origin {
+            url: request.url,
+            user_agent: request.user_agent,
+            referer: request.referer,
+            cookies: request.cookies,
+            local_file: request.local_file,
+        };
+        let video = match request.video {
+            Some(video) if video.plain() => {
+                origin = video.origin(&origin);
+                None
+            }
+            video => video,
+        };
         let stored = Stored {
             item,
-            origin: Origin {
-                url: request.url,
-                user_agent: request.user_agent,
-                referer: request.referer,
-                cookies: request.cookies,
-                local_file: request.local_file,
-            },
+            origin,
             destination: request.destination,
             validator: Validator::default(),
             saved: None,
             ticket: request.ticket.filter(|ticket| !ticket.is_empty()),
+            video,
         };
         {
             let mut entries = self.entries.lock().expect("downloads poisoned");
@@ -328,7 +362,7 @@ impl WebsiteDownloadService {
                 let _ = cancel.send(true);
             }
             None => {
-                let _ = std::fs::remove_file(self.partial(id));
+                self.drop_partial(id);
                 self.changed(id);
             }
         }
@@ -376,7 +410,8 @@ impl WebsiteDownloadService {
         if let Some(ticket) = &removed.stored.ticket {
             self.feed.say(browser::BrowserDownload::gone(ticket));
         }
-        let _ = std::fs::remove_file(self.partial(id));
+        // One that runs drops its own when it stops.
+        self.drop_partial(id);
         let mut result = Ok(());
         if delete_file && let Some(saved) = removed.stored.saved.clone() {
             result = self.delete_saved(&saved).await;
@@ -468,6 +503,32 @@ impl WebsiteDownloadService {
 
     fn partial(&self, id: &str) -> PathBuf {
         self.partials.join(format!("{id}.part"))
+    }
+
+    /// Where a picked video's parts are kept until they're joined.
+    fn parts(&self, id: &str) -> PathBuf {
+        self.partials.join(format!("{id}{PARTS}"))
+    }
+
+    fn drop_partial(&self, id: &str) {
+        let _ = std::fs::remove_file(self.partial(id));
+        let _ = std::fs::remove_dir_all(self.parts(id));
+    }
+
+    /// Parts no download owns any more (the app ended while one was being removed) go.
+    fn sweep(&self) {
+        let known: Vec<String> = self.list().into_iter().map(|item| item.id).collect();
+        let Ok(folder) = std::fs::read_dir(&self.partials) else {
+            return;
+        };
+        for entry in folder.flatten() {
+            let name = entry.file_name().to_string_lossy().into_owned();
+            if let Some(id) = name.strip_suffix(PARTS)
+                && !known.iter().any(|known| known == id)
+            {
+                let _ = std::fs::remove_dir_all(entry.path());
+            }
+        }
     }
 
     /// Runs `change` on a download; `None` when it isn't in the list.
@@ -635,20 +696,31 @@ impl WebsiteDownloadService {
 
     async fn run(self: Arc<Self>, stored: Stored, mut cancel: watch::Receiver<bool>) {
         let id = stored.item.id.clone();
-        let partial = self.partial(&id);
+        let mut partial = self.partial(&id);
         let mut validator = stored.validator.clone();
         let mut attempt = 0;
         let outcome = loop {
             let mut progress = self.progress(&id);
-            let result = fetch::fetch(
-                &self.client,
-                &stored.origin,
-                &partial,
-                &mut validator,
-                &mut cancel,
-                &mut progress,
-            )
-            .await;
+            let result = match &stored.video {
+                Some(video) => self
+                    .fetch_video(&stored, video, &mut validator, &mut cancel, &mut progress)
+                    .await
+                    .map(|(path, bytes)| {
+                        partial = path;
+                        fetch::Fetched { bytes, mime: None }
+                    }),
+                None => {
+                    fetch::fetch(
+                        &self.client,
+                        &stored.origin,
+                        &partial,
+                        &mut validator,
+                        &mut cancel,
+                        &mut progress,
+                    )
+                    .await
+                }
+            };
             // Kept as it goes, so a restart can carry on.
             let resumable = validator.ranges;
             let kept = validator.clone();
@@ -703,10 +775,12 @@ impl WebsiteDownloadService {
             }),
         };
         let cancelled = *cancel.borrow();
+        let done = outcome.is_ok();
         self.update(&id, |entry| {
             entry.cancel = None;
             let item = &mut entry.stored.item;
             item.bytes_per_second = None;
+            item.converting = None;
             match outcome {
                 Ok((placed, bytes)) => {
                     item.state = WebsiteDownloadState::Done;
@@ -727,10 +801,109 @@ impl WebsiteDownloadService {
             }
         });
         if cancelled {
-            let _ = std::fs::remove_file(self.partial(&id));
+            self.drop_partial(&id);
+        } else if done && stored.video.is_some() {
+            let _ = std::fs::remove_dir_all(self.parts(&id));
         }
         self.changed(&id);
         self.pump();
+    }
+
+    /// Fetches a picked video and makes it the file asked for; its path and size.
+    async fn fetch_video(
+        self: &Arc<Self>,
+        stored: &Stored,
+        video: &VideoPick,
+        validator: &mut Validator,
+        cancel: &mut watch::Receiver<bool>,
+        progress: &mut (dyn FnMut(u64, Option<u64>) + Send),
+    ) -> Result<(PathBuf, u64), Failure> {
+        use crate::export::{convert::pipeline, video as exports};
+
+        let id = stored.item.id.clone();
+        let dir = self.parts(&id);
+        let file = video::fetch(
+            &self.client,
+            video,
+            &stored.origin,
+            &dir,
+            validator,
+            cancel,
+            progress,
+        )
+        .await?;
+        let kbps = exports::mp3_kbps(&self.app).await;
+        // A stream is always made into a file.
+        let target = video
+            .format
+            .target(kbps)
+            .unwrap_or(crate::export::remux::Target::Mp4);
+        self.converting(&id, Some(0.0));
+        let title = Path::new(&stored.item.name)
+            .file_stem()
+            .map(|stem| stem.to_string_lossy().into_owned())
+            .unwrap_or_default();
+        let request = pipeline::Request {
+            source: pipeline::Source {
+                info: exports::remux_info(dir.clone(), file.clone()).await,
+                dir: dir.clone(),
+                file,
+            },
+            target,
+            subtitles: Vec::new(),
+            title,
+            work: dir.join("made"),
+        };
+        let stop = Arc::new(AtomicBool::new(false));
+        let shown = {
+            let (service, id) = (self.clone(), id.clone());
+            let last = Mutex::new(Instant::now());
+            Arc::new(move |part: f64| {
+                let mut last = last.lock().expect("progress poisoned");
+                if last.elapsed() >= PROGRESS_EVERY {
+                    *last = Instant::now();
+                    service.converting(&id, Some(part));
+                }
+            })
+        };
+        let made = pipeline::convert(&self.app, &request, stop.clone(), shown);
+        tokio::pin!(made);
+        let made = tokio::select! {
+            made = &mut made => made,
+            () = fetch::cancelled(cancel) => {
+                // Told to stop, it ends its converter and its files before it answers.
+                stop.store(true, Ordering::SeqCst);
+                let _ = made.await;
+                return Err(Failure::Cancelled);
+            }
+        };
+        self.converting(&id, None);
+        let made = made.map_err(|reason| {
+            tracing::warn!(%reason, "a site's video wasn't converted");
+            Failure::Permanent(format!("The video couldn't be made into a file: {reason}"))
+        })?;
+        let bytes = tokio::fs::metadata(&made.path)
+            .await
+            .map(|meta| meta.len())
+            .map_err(|error| Failure::Permanent(format!("The file couldn't be read: {error}")))?;
+        Ok((made.path, bytes))
+    }
+
+    fn converting(&self, id: &str, part: Option<f64>) {
+        self.update(id, |entry| {
+            entry.stored.item.converting = part.map(|part| part.clamp(0.0, 1.0));
+            entry.stored.item.bytes_per_second = None;
+        });
+        self.emit(id);
+    }
+
+    /// Finds out what a video on a page can be saved as.
+    pub async fn inspect(&self, ask: &video::VideoAsk) -> video::VideoAnswer {
+        let preferred = crate::settings::load(&self.db())
+            .await
+            .map(|settings| settings.video_player.preferred_resolution)
+            .unwrap_or_default();
+        video::inspect(&self.client, ask, preferred).await
     }
 
     /// The progress callback for one run: the entry's bytes and speed, sent at most 4× a second.
@@ -931,6 +1104,32 @@ pub fn take_ask(app: &AppHandle, ask: serde_json::Value) {
     }
 }
 
+/// The browser's question about a video that was pressed (`{"videoAsk": …}` reports); the
+/// answer goes back as `{"video": …}`.
+#[cfg_attr(not(target_os = "android"), allow(dead_code))]
+pub fn take_video_ask(app: &AppHandle, ask: serde_json::Value) {
+    let ask = match serde_json::from_value::<video::VideoAsk>(ask) {
+        Ok(ask) => ask,
+        Err(error) => {
+            tracing::warn!(%error, "unreadable question about a video");
+            return;
+        }
+    };
+    let Some(service) = app.try_state::<Arc<WebsiteDownloadService>>() else {
+        return;
+    };
+    let (service, app) = (service.inner().clone(), app.clone());
+    tauri::async_runtime::spawn(async move {
+        let answer = service.inspect(&ask).await;
+        tracing::info!(
+            qualities = answer.qualities.len(),
+            error = answer.error.as_deref().unwrap_or_default(),
+            "a site's video was looked at"
+        );
+        browser_platform::answer(&app, &answer).await;
+    });
+}
+
 /// Addresses Raygun downloads itself.
 fn fetchable(url: &str) -> bool {
     url.starts_with("https://") || url.starts_with("http://") || url.starts_with("data:")
@@ -967,6 +1166,17 @@ mod browser_platform {
         }
     }
 
+    /// What a video the person pressed can be saved as.
+    pub async fn answer(app: &AppHandle, answer: &super::video::VideoAnswer) {
+        let value = serde_json::json!({ "video": answer });
+        let app = app.clone();
+        let _ = tauri::async_runtime::spawn_blocking(move || {
+            app.state::<tauri_plugin_raygun_audio::NativeAudio<tauri::Wry>>()
+                .website_downloads(&value)
+        })
+        .await;
+    }
+
     /// Raygun is running: a browser that handed over downloads before sends them again and asks
     /// to be told how they go.
     pub async fn hello(app: &AppHandle) {
@@ -995,6 +1205,9 @@ mod browser_platform {
         })
         .await;
     }
+
+    /// Desktop windows ask in place (`websites::desktop`).
+    pub async fn answer(_app: &AppHandle, _answer: &super::video::VideoAnswer) {}
 
     /// Desktop windows are Raygun's own: nothing to tell.
     pub async fn hello(_app: &AppHandle) {}

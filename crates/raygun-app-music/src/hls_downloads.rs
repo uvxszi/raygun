@@ -24,10 +24,13 @@ pub struct MediaPlan {
 }
 
 /// A variant stream of a master playlist.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Variant {
     pub url: String,
     pub bandwidth: Option<u64>,
+    /// `AVERAGE-BANDWIDTH`, nearer to its size than the peak above.
+    pub average: Option<u64>,
+    pub codecs: Option<String>,
     /// Height in pixels, from `RESOLUTION`.
     pub height: Option<u32>,
     /// The `AUDIO` group it plays with.
@@ -64,6 +67,9 @@ pub fn parse_master(text: &str, base: &str) -> Result<Master, String> {
             pending = Some(Variant {
                 url: String::new(),
                 bandwidth: attribute(attributes, "BANDWIDTH").and_then(|value| value.parse().ok()),
+                average: attribute(attributes, "AVERAGE-BANDWIDTH")
+                    .and_then(|value| value.parse().ok()),
+                codecs: attribute(attributes, "CODECS"),
                 height: attribute(attributes, "RESOLUTION")
                     .and_then(|value| video_quality::resolution_height(&value)),
                 audio_group: attribute(attributes, "AUDIO"),
@@ -442,6 +448,7 @@ v00003.mp4
             bandwidth: Some(2_500_000),
             height: Some(720),
             audio_group: Some("aac".into()),
+            ..Variant::default()
         };
         let master = local_master(&variant, "video.m3u8", "audio.m3u8");
         assert!(master.contains("URI=\"audio.m3u8\""));

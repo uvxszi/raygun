@@ -9,7 +9,10 @@ import android.os.SystemClock
 import android.text.TextUtils
 import android.util.Log
 import android.util.TypedValue
+import android.view.HapticFeedbackConstants
+import android.view.MotionEvent
 import android.view.View
+import android.view.ViewConfiguration
 import android.view.ViewGroup
 import android.webkit.WebView
 import android.widget.FrameLayout
@@ -22,6 +25,7 @@ import androidx.webkit.WebViewFeature
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
+import kotlin.math.hypot
 
 /** The page bridge's name in pages (`raygunBridge`), as the bridge script calls it. */
 internal const val BRIDGE_NAME = "raygunBridge"
@@ -42,6 +46,9 @@ private const val MAX_FRAMES = 32
 private const val MAX_OFFERS = 20
 
 private const val MAX_ADDRESS = 2048
+
+/** How long after a long press's time a menu for a link or picture may still come up, ms. */
+private const val MENU_WAIT_MS = 150L
 private const val MAX_TEXT = 300
 
 private val OFFER_KINDS = setOf("video", "song", "playlist")
@@ -147,6 +154,9 @@ internal class TabPage {
     /** What the page offers to Raygun, newest first. */
     val offers = ArrayList<PageOffer>()
 
+    /** The videos the page has, to download. */
+    val videos = PageVideos()
+
     var bridge: ScriptHandler? = null
 
     /** Site scripts registered in this tab, by extension id. */
@@ -172,6 +182,7 @@ internal class TabPage {
     fun clear() {
         frames.clear()
         offers.clear()
+        videos.clear()
         media = null
     }
 }
@@ -200,6 +211,56 @@ internal class PageWebView(context: Context) : WebView(context) {
                 setRendererPriorityPolicy(WebView.RENDERER_PRIORITY_IMPORTANT, false)
             }
         }
+
+    /**
+     * A finger held still on the page for longer than a menu takes to come up, with the moment it
+     * came down (`uptimeMillis`): true takes the press, and the page's own touch ends.
+     */
+    var onHold: ((Long) -> Boolean)? = null
+
+    /** When the last finger came down. */
+    var downAt = 0L
+        private set
+
+    /** A menu came up for this press: it isn't a hold too. */
+    var menuShown = false
+    private var downX = 0f
+    private var downY = 0f
+    private var taken = false
+    private val slop = ViewConfiguration.get(context).scaledTouchSlop
+    private val held = Runnable {
+        if (menuShown || onHold?.invoke(downAt) != true) return@Runnable
+        taken = true
+        val now = SystemClock.uptimeMillis()
+        val cancel = MotionEvent.obtain(downAt, now, MotionEvent.ACTION_CANCEL, downX, downY, 0)
+        super.dispatchTouchEvent(cancel)
+        cancel.recycle()
+        performHapticFeedback(HapticFeedbackConstants.LONG_PRESS)
+    }
+
+    override fun dispatchTouchEvent(event: MotionEvent): Boolean {
+        when (event.actionMasked) {
+            MotionEvent.ACTION_DOWN -> {
+                taken = false
+                menuShown = false
+                downAt = event.downTime
+                downX = event.x
+                downY = event.y
+                removeCallbacks(held)
+                if (onHold != null) postDelayed(held, ViewConfiguration.getLongPressTimeout() + MENU_WAIT_MS)
+            }
+            MotionEvent.ACTION_MOVE ->
+                if (hypot(event.x - downX, event.y - downY) > slop) removeCallbacks(held)
+            else -> removeCallbacks(held)
+        }
+        // The rest of a press that was taken isn't the page's.
+        return taken || super.dispatchTouchEvent(event)
+    }
+
+    override fun onDetachedFromWindow() {
+        removeCallbacks(held)
+        super.onDetachedFromWindow()
+    }
 
     override fun onWindowVisibilityChanged(visibility: Int) {
         windowShown = visibility
@@ -429,7 +490,7 @@ internal fun parseMedia(message: JSONObject, frame: JavaScriptReplyProxy): PageM
 
 // ---- The offers sheet ----
 
-private fun Context.sheetText(size: Float, bold: Boolean = false): TextView = TextView(this).apply {
+internal fun Context.sheetText(size: Float, bold: Boolean = false): TextView = TextView(this).apply {
     setTextColor(Color.WHITE)
     setTextSize(TypedValue.COMPLEX_UNIT_SP, size)
     if (bold) typeface = Typeface.DEFAULT_BOLD
@@ -438,14 +499,14 @@ private fun Context.sheetText(size: Float, bold: Boolean = false): TextView = Te
 }
 
 /** A ScrollView no taller than `max()` pixels. */
-private class ShortScroll(context: Context, private val max: () -> Int) : ScrollView(context) {
+internal class ShortScroll(context: Context, private val max: () -> Int) : ScrollView(context) {
     override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
         super.onMeasure(widthMeasureSpec, MeasureSpec.makeMeasureSpec(max(), MeasureSpec.AT_MOST))
     }
 }
 
 /** Pills in rows: as many to a row as fit, the rest on the next. */
-private class PillRows(context: Context) : ViewGroup(context) {
+internal class PillRows(context: Context) : ViewGroup(context) {
     private val gap = context.dp(8)
 
     override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {

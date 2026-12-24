@@ -6693,6 +6693,10 @@ pub struct WebsiteDownload {
     pub bytes_per_second: Option<f64>,
     /// The server takes ranges: a stopped download carries on where it was.
     pub resumable: bool,
+    /// It's all here and is being made into the file that was asked for (a video's MP4, its
+    /// sound alone): how far, 0 to 1.
+    #[serde(default)]
+    pub converting: Option<f64>,
     /// Where it goes, as the user sees it ("Download/Raygun", a picked folder's name).
     pub folder: String,
     /// Where it is once saved, as the user sees it.
@@ -7535,6 +7539,11 @@ pub struct WebsitePrefs {
     /// A page that plays keeps playing while the browser is off screen (Android: a media
     /// notification with its controls; desktop: a minimized window).
     pub background_play: bool,
+    /// Any video on a page can be downloaded: held on Android, right-clicked on Windows, or
+    /// picked from the browser's list of the page's videos.
+    pub video_downloads: bool,
+    /// A site opens with the tabs it was left with, at the one shown last (Android).
+    pub keep_tabs: bool,
     /// Site scripts turned off on a site: extension ids by the site's id.
     pub scripts_off: std::collections::BTreeMap<String, Vec<String>>,
 }
@@ -7548,6 +7557,8 @@ impl Default for WebsitePrefs {
             custom_list_url: None,
             desktop: false,
             background_play: true,
+            video_downloads: true,
+            keep_tabs: true,
             scripts_off: std::collections::BTreeMap::new(),
         }
     }

@@ -599,6 +599,19 @@ export class CollectionsService {
     }
   }
 
+  /** Takes songs out of Recently played (every play of them); how many were in it. */
+  forgetPlays(trackKeys: string[]): number {
+    const keys = new Set(trackKeys);
+    const forgotten = new Set<string>();
+    const stamp = this.rows.stamp();
+    for (const row of this.rows.live<HistoryRow>('music_play_history')) {
+      if (!keys.has(row.track_key)) continue;
+      this.rows.write('music_play_history', { ...row, deleted: 1 }, stamp);
+      forgotten.add(row.track_key);
+    }
+    return forgotten.size;
+  }
+
   /** Appends a play (the playback service decides when a song counts as played). */
   recordPlay(track: TrackInput) {
     this.rows.write('music_play_history', {

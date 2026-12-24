@@ -24,6 +24,8 @@ const WEBSITE_DEFAULTS: Prefs = {
   customListUrl: null,
   desktop: false,
   backgroundPlay: true,
+  videoDownloads: true,
+  keepTabs: true,
   scriptsOff: {},
 };
 
@@ -37,7 +39,8 @@ export const WebsiteSettings: FC = () => {
   const clear = useClearWebsiteData();
   const [customUrl, setCustomUrl] = useState<string | null>(null);
   // Desktop sites are desktop sites already.
-  const android = (usePlatform() ?? 'android') === 'android';
+  const platform = usePlatform() ?? 'android';
+  const android = platform === 'android';
   const prefs: Prefs = { ...WEBSITE_DEFAULTS, ...settings.data?.websites };
   if (!settings.data) return null;
   const busy = update.isPending;
@@ -125,6 +128,15 @@ export const WebsiteSettings: FC = () => {
             onChange={(desktop) => change({ desktop })}
           />
         )}
+        {android && (
+          <PrefSwitch
+            title={t('websites.keepTabs')}
+            summary={t('websites.keepTabsHint')}
+            checked={prefs.keepTabs}
+            disabled={busy}
+            onChange={(keepTabs) => change({ keepTabs })}
+          />
+        )}
         <PrefSwitch
           title={t('websites.backgroundPlay')}
           summary={t(
@@ -134,6 +146,17 @@ export const WebsiteSettings: FC = () => {
           disabled={busy}
           onChange={(backgroundPlay) => change({ backgroundPlay })}
         />
+        {(android || platform === 'windows') && (
+          <PrefSwitch
+            title={t('websites.videoDownloads')}
+            summary={t(
+              android ? 'websites.videoDownloadsHint' : 'websites.videoDownloadsHintDesktop',
+            )}
+            checked={prefs.videoDownloads}
+            disabled={busy}
+            onChange={(videoDownloads) => change({ videoDownloads })}
+          />
+        )}
         {customUrl !== null && (
           <Sheet title={t('websites.lists.custom')} onClose={() => setCustomUrl(null)}>
             <form

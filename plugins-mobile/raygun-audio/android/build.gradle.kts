@@ -58,4 +58,6 @@ dependencies {
     // tauri-android ships it at run time.
     compileOnly("com.fasterxml.jackson.core:jackson-databind:2.15.3")
     testImplementation("junit:junit:4.13.2")
+    // The real one: unit tests only get empty stand-ins of Android's.
+    testImplementation("org.json:json:20240303")
 }

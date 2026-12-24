@@ -3,6 +3,7 @@ import type { FC, ReactNode } from 'react';
 import { useTranslation } from 'react-i18next';
 
 import { Carousel } from '../shell/Carousel';
+import type { MenuItem } from '../shell/contextMenuStore';
 import { MenuButton } from '../shell/MenuButton';
 import { useHomeRowActions } from './homeRows';
 import type { RowLink } from './homeRows';
@@ -17,6 +18,8 @@ type HomeSectionProps = {
   source?: string | null;
   /** The heading's own buttons (Clear history), before Show all. */
   extra?: ReactNode;
+  /** The ⋯ menu with the row's own lines in it (Select all). */
+  menu?: (items: MenuItem[]) => MenuItem[];
   testId?: string;
   children: ReactNode;
 };
@@ -31,6 +34,7 @@ export const HomeSection: FC<HomeSectionProps> = ({
   all,
   source,
   extra,
+  menu,
   testId,
   children,
 }) => {
@@ -69,7 +73,7 @@ export const HomeSection: FC<HomeSectionProps> = ({
           <MenuButton
             horizontal
             label={t('menu.more', { name: title })}
-            items={() => rowMenu(id, title)}
+            items={() => (menu ? menu(rowMenu(id, title)) : rowMenu(id, title))}
             className="text-muted hover:text-foreground hover:bg-surface grid size-8 place-items-center rounded-full focus-visible:opacity-100 group-hover/section:opacity-100 [@media(hover:hover)]:opacity-0"
           />
         </span>

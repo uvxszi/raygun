@@ -22,6 +22,9 @@ const useStatus = (file: WebsiteDownload) => {
   const total = file.totalBytes ?? null;
   switch (file.state) {
     case 'downloading': {
+      if (file.converting != null) {
+        return t('downloads.files.converting', { percent: Math.round(file.converting * 100) });
+      }
       const amount = total
         ? t('downloads.files.ofSize', { done: formatBytes(done), total: formatBytes(total) })
         : formatBytes(done);
@@ -44,9 +47,10 @@ export const FileDownloadRow: FC<{ file: WebsiteDownload }> = ({ file }) => {
   const [confirming, setConfirming] = useState(false);
   const status = useStatus(file);
   const share =
-    file.totalBytes && file.totalBytes > 0
+    file.converting ??
+    (file.totalBytes && file.totalBytes > 0
       ? Math.min(1, (file.doneBytes ?? 0) / file.totalBytes)
-      : null;
+      : null);
   const failure = open.error ?? reveal.error ?? remove.error ?? retry.error;
   return (
     <li

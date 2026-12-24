@@ -231,6 +231,15 @@ pub async fn set_local_value(db: &Db, key: &str, value: &str) -> Result<(), DbEr
     Ok(())
 }
 
+/// Forgets a device-local value.
+pub async fn remove_local_value(db: &Db, key: &str) -> Result<(), DbError> {
+    sqlx::query("DELETE FROM local_meta WHERE key = ?1")
+        .bind(key)
+        .execute(db.pool())
+        .await?;
+    Ok(())
+}
+
 async fn read_meta(pool: &SqlitePool, key: &str) -> Result<Option<String>, DbError> {
     let row = sqlx::query("SELECT value FROM local_meta WHERE key = ?1")
         .bind(key)

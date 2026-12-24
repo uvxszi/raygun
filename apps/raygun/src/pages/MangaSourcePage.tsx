@@ -7,6 +7,7 @@ import { useState } from 'react';
 import type { FC, FormEvent } from 'react';
 import { useTranslation } from 'react-i18next';
 
+import { openInBrowser } from '../websites/browserOpening';
 import { unwrapResult } from '../lib/commandResult';
 import { MangaGrid } from '../manga/MangaGrid';
 import { SelectionScope } from '../select/Selectable';
@@ -79,7 +80,8 @@ export const MangaSourcePage: FC<{ medium?: Medium }> = ({ medium = 'manga' }) =
   );
   const list = filtered ? filteredSearch : browse;
   const website = useMutation({
-    mutationFn: () => unwrapResult(commands.catalogOpenPage(id, null)),
+    mutationFn: () =>
+      openInBrowser({ name: source?.name }, () => unwrapResult(commands.catalogOpenPage(id, null))),
   });
   const show = (next: SourceSearch) =>
     void navigate({ to: ROUTES[medium].source, search: { id, ...next }, replace: true });

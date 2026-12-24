@@ -193,6 +193,7 @@ describe('Continue watching', () => {
 
     await openMenu(user, row, 'Breaking Bad');
     expect(menuItems()).toEqual([
+      'Select',
       'Resume',
       'Play from the start',
       'Next episode',
@@ -293,6 +294,7 @@ describe('Continue watching', () => {
     // A link has no title or episodes, but a page of its own, a download and a pin.
     await openMenu(user, row, 'film.mp4');
     expect(menuItems()).toEqual([
+      'Select',
       'Resume',
       'Play from the start',
       'Open page',

@@ -1050,11 +1050,22 @@ class RaygunAudioPlugin(firstActivity: Activity) : Plugin(firstActivity) {
     @Command
     fun websiteOpen(invoke: Invoke) {
         listenToWebsites()
-        activity.startActivity(
-            Intent(activity, WebsiteActivity::class.java)
-                .putExtra(WebsiteActivity.EXTRA_REQUEST, invoke.getArgs().toString()),
-        )
-        invoke.resolve()
+        // Raygun's loading page goes on moving behind the browser until the page is there.
+        WebAwake.opening(true)
+        val opened = runCatching {
+            activity.startActivity(
+                Intent(activity, WebsiteActivity::class.java)
+                    .addFlags(Intent.FLAG_ACTIVITY_NO_ANIMATION)
+                    .putExtra(WebsiteActivity.EXTRA_OVER_LOADING, true)
+                    // The bars' icons stay as they are over Raygun's page.
+                    .putExtra(
+                        WebsiteActivity.EXTRA_DARK_ICONS,
+                        WindowCompat.getInsetsController(activity.window, activity.window.decorView).isAppearanceLightStatusBars,
+                    )
+                    .putExtra(WebsiteActivity.EXTRA_REQUEST, invoke.getArgs().toString()),
+            )
+        }.onFailure { WebAwake.opening(false) }
+        opened.fold({ invoke.resolve() }, { invoke.reject(it.message ?: "The browser didn't open") })
     }
 
     /** Starts the browser's process ahead of a tap, with the WebView loaded ([WebWarmService]). */

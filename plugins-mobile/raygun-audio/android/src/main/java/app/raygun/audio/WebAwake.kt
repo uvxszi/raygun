@@ -40,6 +40,9 @@ object WebAwake {
     /** A book read aloud: the reader goes on to the next chapter with the screen off. */
     private var reading = false
 
+    /** The websites browser is opening over Raygun's loading page, which goes on moving. */
+    private var opening = false
+
     /**
      * A hidden YouTube player whose sound is captured (M46.52, `captureHoldWebview`) keeps it
      * awake too.
@@ -50,7 +53,7 @@ object WebAwake {
             return
         }
         capturing = on
-        apply(player || capturing || reading)
+        update()
     }
 
     /** Reading aloud (`ttsNotice`) keeps the reader's page running while it reads. */
@@ -60,8 +63,21 @@ object WebAwake {
             return
         }
         reading = on
-        apply(player || capturing || reading)
+        update()
     }
+
+    /** From the browser's start until Raygun is out of sight or in front again. */
+    fun opening(on: Boolean) {
+        if (Looper.myLooper() != Looper.getMainLooper()) {
+            main.post { opening(on) }
+            return
+        }
+        if (opening == on) return
+        opening = on
+        update()
+    }
+
+    private fun update() = apply(player || capturing || reading || opening)
 
     /** Wraps the activity's content (the webview) so its window's visibility can be held. */
     @JvmStatic
@@ -85,7 +101,14 @@ object WebAwake {
     @JvmStatic
     fun resumed() {
         activityPaused = false
+        // The browser closed before it showed: the page's loading page goes (OpeningPage.tsx).
+        if (opening) webView()?.evaluateJavascript("dispatchEvent(new Event('raygunfront'))", null)
+        opening(false)
     }
+
+    /** Raygun is out of sight. */
+    @JvmStatic
+    fun stopped() = opening(false)
 
     /** Called with every state Rust's player reports. */
     fun set(awake: Boolean) {
@@ -94,7 +117,7 @@ object WebAwake {
             return
         }
         player = awake
-        apply(player || capturing || reading)
+        update()
     }
 
     private fun apply(awake: Boolean) {

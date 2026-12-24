@@ -109,6 +109,7 @@ fn job<'a>(
         client,
         dir,
         headers,
+        cookies: &[],
         preferred: raygun_model::VideoResolution::P720,
         stopped,
         progress,

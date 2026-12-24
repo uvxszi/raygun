@@ -1,28 +1,28 @@
 import { commands } from '@raygun/bindings';
 import type { ListeningItem } from '@raygun/bindings';
 import { useQueryClient } from '@tanstack/react-query';
-import { BookmarkMinus, CheckCheck, Download, EyeOff, Pin, Play, X } from 'lucide-react';
+import { useNavigate } from '@tanstack/react-router';
+import { BookmarkMinus, CheckCheck, Download, EyeOff, PanelTop, Pin, Play } from 'lucide-react';
 import type { FC } from 'react';
 import { useTranslation } from 'react-i18next';
 
 import { ContinuePickBar } from '../home/ContinuePickBar';
-import type { PickAction } from '../home/ContinuePickBar';
+import { pickMenuItem, withSelectAll } from '../home/pickActions';
+import type { PickAction } from '../home/pickActions';
 import { unwrapResult } from '../lib/commandResult';
+import { buildMenu } from '../music/mediaMenu';
 import { PickTarget } from '../select/PickTarget';
 import { usePickList } from '../select/usePickList';
 import type { PickState } from '../select/usePickPress';
+import { withSelect } from '../select/withSelect';
 
 import { usePlayAudiobook } from '../audiobooks/useAudiobooks';
+import { CardMenu } from '../shell/CardMenu';
 import { Carousel } from '../shell/Carousel';
 import { SourceIssue } from '../shell/SourceIssue';
 import { formatLength } from './formatLength';
 import { PodcastArt } from './PodcastArt';
-import {
-  useContinueListening,
-  useForgetPosition,
-  usePlayEpisode,
-  usePodcastEvents,
-} from './usePodcasts';
+import { useContinueListening, usePlayEpisode, usePodcastEvents } from './usePodcasts';
 import type { MenuItem } from '../shell/contextMenuStore';
 import { MenuButton } from '../shell/MenuButton';
 
@@ -31,11 +31,14 @@ const SHOWN = 12;
 
 const itemKey = (item: ListeningItem) => `${item.podcastId}:${item.episodeId}`;
 
-const Card: FC<{ item: ListeningItem; pick: PickState }> = ({ item, pick }) => {
+const Card: FC<{
+  item: ListeningItem;
+  pick: PickState;
+  menu: (item: ListeningItem, play: () => void) => MenuItem[];
+}> = ({ item, pick, menu }) => {
   const { t } = useTranslation();
   const playEpisode = usePlayEpisode();
   const playBook = usePlayAudiobook();
-  const forget = useForgetPosition();
   const book = item.kind === 'audiobook';
   const duration = item.durationMs ?? 0;
   const position = item.positionMs ?? 0;
@@ -44,7 +47,7 @@ const Card: FC<{ item: ListeningItem; pick: PickState }> = ({ item, pick }) => {
     book
       ? playBook.mutate({ id: item.podcastId, chapterId: null })
       : playEpisode.mutate(item.episodeId);
-  const error = playEpisode.error ?? playBook.error ?? forget.error;
+  const error = playEpisode.error ?? playBook.error;
   return (
     <li aria-label={`${item.show}: ${item.title}`} className="relative w-36 shrink-0 sm:w-40">
       <PickTarget
@@ -55,6 +58,8 @@ const Card: FC<{ item: ListeningItem; pick: PickState }> = ({ item, pick }) => {
         <button
           type="button"
           onClick={play}
+          // The card is the button: a hold on it picks it.
+          data-pick-main=""
           data-testid="listening-card"
           className="flex w-full flex-col gap-1.5 text-left"
         >
@@ -87,15 +92,11 @@ const Card: FC<{ item: ListeningItem; pick: PickState }> = ({ item, pick }) => {
           </span>
         </button>
       </PickTarget>
-      {!book && !pick.selecting && (
-        <button
-          type="button"
-          aria-label={t('podcasts.removeContinue', { title: item.title })}
-          onClick={() => forget.mutate(item.episodeId)}
-          className="absolute top-1.5 right-1.5 grid size-8 place-items-center rounded-full bg-black/55 text-white"
-        >
-          <X aria-hidden size={15} />
-        </button>
+      {!pick.selecting && (
+        <CardMenu
+          label={t('menu.options', { name: `${item.show}: ${item.title}` })}
+          items={() => menu(item, play)}
+        />
       )}
       {error && <SourceIssue compact>{error.message}</SourceIssue>}
     </li>
@@ -104,12 +105,14 @@ const Card: FC<{ item: ListeningItem; pick: PickState }> = ({ item, pick }) => {
 
 /**
  * Home's Continue listening (M46.48): podcast episodes and audiobooks started and not finished,
- * the last listened first; nothing when there are none. `menu` puts a ⋯ beside its heading.
+ * the last listened first; nothing when there are none. `menu` puts a ⋯ beside its heading. A
+ * card's ⋮ takes it out of the row, its place kept; a hold, its circle or Select picks it.
  */
 export const ContinueListening: FC<{ menu?: () => MenuItem[] }> = ({ menu }) => {
   const { t } = useTranslation();
   usePodcastEvents();
   const client = useQueryClient();
+  const navigate = useNavigate();
   const listening = useContinueListening(SHOWN);
   const items = listening.data ?? [];
   const picks = usePickList(items.map(itemKey));
@@ -117,10 +120,6 @@ export const ContinueListening: FC<{ menu?: () => MenuItem[] }> = ({ menu }) => 
 
   const picked = items.filter((item) => picks.has(itemKey(item)));
   const count = picked.length;
-  // A book stands for itself (its chapters); an episode for itself.
-  const books = picked.filter((item) => item.kind === 'audiobook').map((item) => item.podcastId);
-  const episodes = picked.filter((item) => item.kind !== 'audiobook').map((item) => item.episodeId);
-  const shows = [...new Set(picked.map((item) => item.podcastId))];
   const done = async <T,>(work: Promise<T>) => {
     try {
       return await work;
@@ -131,62 +130,95 @@ export const ContinueListening: FC<{ menu?: () => MenuItem[] }> = ({ menu }) => 
       ]);
     }
   };
-  const actions: PickAction[] = [
-    {
-      label: t('home.continue.remove'),
-      icon: EyeOff,
-      run: async () => {
-        await done(
-          unwrapResult(
-            commands.continueHide(
-              picked.map(
-                (item) =>
-                  `listening:${item.kind === 'audiobook' ? item.podcastId : item.episodeId}`,
-              ),
+  /** What can be done to these: the picked ones in the bar, one in its own menu. */
+  const actionsOf = (chosen: ListeningItem[]) => {
+    // A book stands for itself (its chapters); an episode for itself.
+    const books = chosen.filter((item) => item.kind === 'audiobook').map((item) => item.podcastId);
+    const episodes = chosen
+      .filter((item) => item.kind !== 'audiobook')
+      .map((item) => item.episodeId);
+    const shows = [...new Set(chosen.map((item) => item.podcastId))];
+    return {
+      remove: {
+        label: t('home.continue.remove'),
+        icon: EyeOff,
+        run: async () => {
+          await done(
+            unwrapResult(
+              commands.continueHide([...books, ...episodes].map((id) => `listening:${id}`)),
             ),
-          ),
-        );
-        return t('home.continue.removed', { count });
+          );
+          return t('home.continue.removed', { count: chosen.length });
+        },
       },
-    },
-    {
-      label: t('home.continue.markPlayed'),
-      icon: CheckCheck,
-      run: async () => {
-        await done(unwrapResult(commands.podcastSetPlayedPicks({ shows: books, episodes }, true)));
-        return t('home.continue.markedPlayed', { count });
+      markPlayed: {
+        label: t('home.continue.markPlayed'),
+        icon: CheckCheck,
+        run: async () => {
+          await done(
+            unwrapResult(commands.podcastSetPlayedPicks({ shows: books, episodes }, true)),
+          );
+          return t('home.continue.markedPlayed', { count: chosen.length });
+        },
       },
-    },
-    {
-      label: t('library.select.download'),
-      icon: Download,
-      run: async () => {
-        const queued = await done(
-          unwrapResult(commands.podcastDownloadPicks({ shows: books, episodes })),
-        );
-        return queued > 0
-          ? t('search.select.queued', { count: queued })
-          : t('search.select.nothingQueued');
+      download: {
+        label: t('library.select.download'),
+        icon: Download,
+        run: async () => {
+          const queued = await done(
+            unwrapResult(commands.podcastDownloadPicks({ shows: books, episodes })),
+          );
+          return queued > 0
+            ? t('search.select.queued', { count: queued })
+            : t('search.select.nothingQueued');
+        },
       },
-    },
-    {
-      label: t('rail.pin'),
-      icon: Pin,
-      run: async () => {
-        await done(unwrapResult(commands.podcastPinMany(shows, true)));
-        return t('home.continue.pinned', { count: shows.length });
+      pin: {
+        label: t('rail.pin'),
+        icon: Pin,
+        run: async () => {
+          await done(unwrapResult(commands.podcastPinMany(shows, true)));
+          return t('home.continue.pinned', { count: shows.length });
+        },
       },
-    },
-    {
-      label: t('menu.removeFromLibrary'),
-      icon: BookmarkMinus,
-      confirm: t('home.continue.removeShowsAsk', { count: shows.length }),
-      run: async () => {
-        await done(unwrapResult(commands.podcastSetSubscribedMany(shows, false)));
-        return t('home.continue.removedFromLibrary', { count: shows.length });
+      removeFromLibrary: {
+        label: t('menu.removeFromLibrary'),
+        icon: BookmarkMinus,
+        confirm: t('home.continue.removeShowsAsk', { count: shows.length }),
+        run: async () => {
+          await done(unwrapResult(commands.podcastSetSubscribedMany(shows, false)));
+          return t('home.continue.removedFromLibrary', { count: shows.length });
+        },
       },
-    },
-  ];
+    } satisfies Record<string, PickAction>;
+  };
+  const shared = actionsOf(picked);
+  const cardMenu = (item: ListeningItem, play: () => void): MenuItem[] => {
+    const own = actionsOf([item]);
+    const book = item.kind === 'audiobook';
+    return withSelect(
+      buildMenu({
+        heading: { label: item.show, subtitle: item.title, artworkUrl: item.artworkUrl },
+        play: [
+          { label: t('podcasts.menu.resume'), icon: Play, onSelect: play },
+          {
+            label: t('menu.openPage'),
+            icon: PanelTop,
+            onSelect: () =>
+              void navigate({
+                to: book ? '/audiobook' : '/podcast',
+                search: { id: item.podcastId },
+              }),
+          },
+        ],
+        save: [pickMenuItem(own.markPlayed)],
+        keep: [pickMenuItem(own.download), pickMenuItem(own.pin)],
+        remove: [pickMenuItem(own.removeFromLibrary), pickMenuItem(own.remove)],
+      }),
+      t,
+      () => picks.toggle(itemKey(item)),
+    );
+  };
   return (
     <section
       aria-labelledby="continue-listening"
@@ -201,7 +233,7 @@ export const ContinueListening: FC<{ menu?: () => MenuItem[] }> = ({ menu }) => 
           <MenuButton
             horizontal
             label={t('menu.more', { name: t('podcasts.continueListening') })}
-            items={menu}
+            items={() => withSelectAll(menu(), t, count === items.length ? null : picks.selectAll)}
             className="text-muted hover:text-foreground hover:bg-surface ml-auto grid size-8 place-items-center rounded-full"
           />
         )}
@@ -213,12 +245,18 @@ export const ContinueListening: FC<{ menu?: () => MenuItem[] }> = ({ menu }) => 
           allPicked={count === items.length}
           onSelectAll={picks.selectAll}
           onClose={picks.clear}
-          actions={actions}
+          actions={[
+            shared.remove,
+            shared.markPlayed,
+            shared.download,
+            shared.pin,
+            shared.removeFromLibrary,
+          ]}
         />
       )}
       <Carousel className="-mx-4 gap-3 px-4 lg:mx-0 lg:px-0">
         {items.map((item) => (
-          <Card key={itemKey(item)} item={item} pick={picks.state(itemKey(item))} />
+          <Card key={itemKey(item)} item={item} pick={picks.state(itemKey(item))} menu={cardMenu} />
         ))}
       </Carousel>
     </section>

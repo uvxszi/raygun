@@ -241,8 +241,17 @@ describe('podcasts', () => {
     expect(podcasts.continueListening(10)).toEqual([
       expect.objectContaining({ kind: 'podcast', episodeId: first.id, positionMs: 42_000 }),
     ]);
+    // Taken out of Continue: gone from it, its place kept, back once it's listened to again.
+    const now = vi.spyOn(Date, 'now');
+    now.mockReturnValue(Date.now() + 1_000);
+    expect(podcasts.hideFromContinue([`listening:${first.id}`])).toBe(1);
+    expect(podcasts.continueListening(10)).toEqual([]);
     podcasts.play(first.id);
     expect(played[1]?.startMs).toBe(42_000);
+    now.mockReturnValue(Date.now() + 60_000);
+    podcasts.onPlayback(state({ positionMs: 60_000 }), queued);
+    expect(podcasts.continueListening(10)).toHaveLength(1);
+    now.mockRestore();
 
     podcasts.onPlayback(state({ positionMs: 590_000 }), queued);
     expect((await podcasts.podcast(view.id, false)).episodes[0]?.played).toBe(true);

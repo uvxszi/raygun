@@ -70,6 +70,8 @@ type TrackMenuOptions = {
   hideActions?: HideActions;
   /** Shown in one of Home's rows: Not interested takes it out of them. */
   notInterested?: boolean;
+  /** The list's own lines, last (Select, Remove from Recently played). */
+  listLines?: MenuItem[];
   /** The song is in one of the user's playlists. */
   inPlaylist?: boolean;
   /** One of its artists is followed. */
@@ -178,6 +180,7 @@ const stationMenu = (track: TrackInput, options: TrackMenuOptions): MenuItem[] =
     share: [],
     edit: [],
     hide: [],
+    remove: options.listLines,
   });
 };
 
@@ -308,5 +311,6 @@ const songMenu = (track: TrackInput, options: TrackMenuOptions): MenuItem[] => {
             options.notInterested && notInterestedItem(songTarget(track), hideActions, t),
           ]
         : [],
+    remove: options.listLines,
   });
 };

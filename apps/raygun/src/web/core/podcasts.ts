@@ -69,6 +69,9 @@ const FRESH_MS = 60 * 60_000;
 const SAVE_EVERY_MS = 10_000;
 const PLAYED_SHARE = 0.95;
 const MAX_CONTINUE = 40;
+/** What was taken out of Continue, with when, and how long that's remembered. */
+const CONTINUE_HIDDEN = 'home.continueHidden';
+const CONTINUE_HIDDEN_MS = 365 * 24 * 60 * 60 * 1000;
 /** After the first source answers a book list, the others get this long (less once there are books). */
 const GRACE_MS = 3_000;
 const EMPTY_GRACE_MS = 6_000;
@@ -1084,6 +1087,20 @@ export class PodcastsService {
     this.changed(show.id);
   }
 
+  /**
+   * Takes items out of Home's Continue (`listening:<episode or book>`) until they're listened to
+   * again; their places are kept (raygun-app-base's `continue_hidden`).
+   */
+  hideFromContinue(keys: string[]): number {
+    const now = this.context.now();
+    const kept = Object.entries(this.context.meta<Record<string, number>>(CONTINUE_HIDDEN) ?? {});
+    this.context.setMeta(CONTINUE_HIDDEN, {
+      ...Object.fromEntries(kept.filter(([, at]) => now - at < CONTINUE_HIDDEN_MS)),
+      ...Object.fromEntries(keys.map((key) => [key, now])),
+    });
+    return keys.length;
+  }
+
   /** Podcast episodes and books started and not finished, the last listened first. */
   continueListening(limit: number): ListeningItem[] {
     const items: ListeningItem[] = [];
@@ -1129,7 +1146,13 @@ export class PodcastsService {
         listenedAt: this.lastListened(show) || null,
       });
     }
+    const hidden = this.context.meta<Record<string, number>>(CONTINUE_HIDDEN) ?? {};
     return items
+      .filter((item) => {
+        const at =
+          hidden[`listening:${item.kind === 'audiobook' ? item.podcastId : item.episodeId}`];
+        return at === undefined || (item.listenedAt ?? 0) > at;
+      })
       .sort((a, b) => (b.listenedAt ?? 0) - (a.listenedAt ?? 0))
       .slice(0, Math.min(MAX_CONTINUE, Math.max(1, limit)));
   }

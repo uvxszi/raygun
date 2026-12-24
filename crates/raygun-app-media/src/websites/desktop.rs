@@ -8,7 +8,10 @@
 //!
 //! Site scripts (`super::scripts`) are initialization scripts of the window, after Raygun's page
 //! bridge; switching one on or off makes the window again. Offers from pages (WebView2's web
-//! messages, Windows) show in an "In Raygun" menu while the page has some.
+//! messages, Windows) show in an "In Raygun" menu while the page has some; videos on the page are
+//! downloaded from a right click or the Videos menu ([`videos`]).
+
+mod videos;
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -26,6 +29,8 @@ use crate::website_downloads::browser::BrowserDownload;
 
 /// Browser windows' labels start with this.
 const LABEL_PREFIX: &str = "site-";
+/// A site's window shows by now even when its page hasn't answered.
+const HIDDEN_MOST: std::time::Duration = std::time::Duration::from_secs(6);
 /// Between a window's label and the rest of a download's ticket.
 const TICKET_MARK: char = '|';
 /// Downloads a window's menu lists at most (the newest).
@@ -140,6 +145,7 @@ struct Site {
     scripts: Vec<SiteScripts>,
     suggestions: Vec<Suggestion>,
     offers: Mutex<Offers>,
+    videos: Mutex<videos::Videos>,
     /// Pages are told when the window is minimized, so their own pauses can be told apart.
     background_play: bool,
     minimized: AtomicBool,
@@ -211,6 +217,23 @@ fn label(id: &str) -> String {
     format!("{LABEL_PREFIX}{safe}")
 }
 
+/// Shows a site's window and brings it to the front, the first time only.
+fn appear(window: &WebviewWindow, shown: &AtomicBool) {
+    if !shown.swap(true, Ordering::Relaxed) {
+        let _ = window.show();
+        let _ = window.set_focus();
+        says_shown(window.app_handle());
+    }
+}
+
+/// Tells Raygun's page that a site's window is up: its loading page goes (OpeningPage.tsx).
+/// Losing the focus doesn't say it, as Raygun's window may not have had it.
+fn says_shown(app: &AppHandle) {
+    if let Some(main) = app.get_webview_window("main") {
+        let _ = main.eval("dispatchEvent(new Event('siteshown'))");
+    }
+}
+
 /// Opens a site, or brings its window forward when it's open already.
 pub fn open(
     app: &AppHandle,
@@ -221,8 +244,10 @@ pub fn open(
         serde_json::from_value(request.clone()).map_err(|error| error.to_string())?;
     let label = label(&request.id);
     if let Some(window) = app.get_webview_window(&label) {
+        let _ = window.show();
         let _ = window.unminimize();
         let _ = window.set_focus();
+        says_shown(app);
         return Ok(());
     }
     let url = Url::parse(&request.url).map_err(|error| error.to_string())?;
@@ -251,6 +276,7 @@ pub fn open(
             .collect(),
         suggestions: request.suggestions.clone(),
         offers: Mutex::new(Offers::default()),
+        videos: Mutex::new(videos::Videos::default()),
         background_play: request.background_play,
         minimized: AtomicBool::new(false),
         send: Arc::new(report),
@@ -263,12 +289,16 @@ pub fn open(
     let on_popup = (site.clone(), app.clone(), label.clone());
     let on_load = site.clone();
     let on_title = site.clone();
+    let shown = Arc::new(AtomicBool::new(false));
+    let shown_on_load = shown.clone();
     #[cfg(not(windows))]
     let on_download = (site.clone(), app.clone(), label.clone());
     let builder = WebviewWindowBuilder::new(app, &label, WebviewUrl::External(url.clone()))
         .title(url.host_str().unwrap_or("Raygun"))
         .inner_size(1280.0, 860.0)
         .min_inner_size(480.0, 360.0)
+        // Shown once its page arrives: until then the app's own loading page is up.
+        .visible(false)
         .data_directory(request.profile.clone())
         .menu(menu)
         .on_navigation(move |url| {
@@ -302,12 +332,15 @@ pub fn open(
         })
         .on_page_load(move |window, payload| {
             if payload.event() == PageLoadEvent::Started {
-                // A new page: the old one's offers go with it.
+                // A new page: the old one's offers and videos go with it.
                 on_load.clear_offers(&window);
+                on_load.clear_videos(&window);
+                appear(&window, &shown_on_load);
             }
             if payload.event() == PageLoadEvent::Finished {
                 *on_load.url.lock().expect("site poisoned") = payload.url().clone();
                 on_load.show_title(&window);
+                appear(&window, &shown_on_load);
                 // Kept as it goes (M46.16), so the site reopens here even if Raygun quits first.
                 report_load(on_load.report());
             }
@@ -355,6 +388,12 @@ pub fn open(
         false
     });
     let window = builder.build().map_err(|error| error.to_string())?;
+    // A site slow to answer gets its window all the same, with its menus.
+    let waiting = window.clone();
+    tauri::async_runtime::spawn(async move {
+        tokio::time::sleep(HIDDEN_MOST).await;
+        appear(&waiting, &shown);
+    });
 
     let on_menu = site.clone();
     let prefix = format!("{label}:");
@@ -450,13 +489,13 @@ impl Site {
 
     /// A message from the page's bridge (Windows' web messages): offers come and go.
     #[cfg_attr(not(windows), allow(dead_code))]
-    fn take_message(&self, window: &WebviewWindow, source: &str, json: &str) {
-        let Ok(serde_json::Value::Object(mut message)) = serde_json::from_str(json) else {
+    fn take_message(self: &Arc<Self>, window: &WebviewWindow, source: &str, json: &str) {
+        let Some(message) = page_message(json) else {
             return;
         };
-        let Some(serde_json::Value::Object(message)) = message.remove("raygunBridge") else {
+        if self.take_video_message(window, source, &message) {
             return;
-        };
+        }
         let text = |value: Option<&serde_json::Value>| {
             value.and_then(serde_json::Value::as_str).map(str::to_owned)
         };
@@ -676,6 +715,7 @@ impl Site {
             destination: crate::website_downloads::Destination::Downloads,
             ticket: Some(new_ticket(&self.label)),
             local_file: None,
+            video: None,
         }
     }
 
@@ -815,6 +855,12 @@ fn download_text(download: &BrowserDownload) -> String {
             None => format!("{name} — waiting"),
         },
         WebsiteDownloadState::Downloading => match download.total_bytes {
+            _ if download.waiting.is_some() => {
+                format!(
+                    "{name} — {}",
+                    download.waiting.as_deref().unwrap_or_default()
+                )
+            }
             Some(total) if total > 0.0 => format!(
                 "{name} — {}% of {}",
                 percent(download.done_bytes, total),
@@ -1080,7 +1126,15 @@ fn menu(app: &AppHandle, label: &str, site: &Arc<Site>) -> tauri::Result<Menu<Wr
     }
 }
 
-fn menu_action(window: &WebviewWindow, site: &Site, action: &str) {
+fn menu_action(window: &WebviewWindow, site: &Arc<Site>, action: &str) {
+    if let Some(which) = action.strip_prefix("video:") {
+        site.video_chosen(window, which);
+        return;
+    }
+    if let Some(which) = action.strip_prefix("video-pick:") {
+        site.video_picked(window, which);
+        return;
+    }
     if let Some(ticket) = action.strip_prefix("download:") {
         download_action(window.app_handle(), ticket);
         return;
@@ -1230,8 +1284,23 @@ pub fn clear_marked(web: &Path) {
     }
 }
 
-/// Hears the page bridge's messages (WebView2's `WebMessageReceived`): objects, which wry's
-/// own text messages never are.
+/// A message of the page bridge, from what WebView2 gives as JSON: text from the page itself
+/// (`page_bridge.js` says why), an object from a frame. `None` for anyone else's.
+fn page_message(json: &str) -> Option<serde_json::Map<String, serde_json::Value>> {
+    let sent = match serde_json::from_str(json).ok()? {
+        serde_json::Value::String(text) => serde_json::from_str(&text).ok()?,
+        other => other,
+    };
+    let serde_json::Value::Object(mut sent) = sent else {
+        return None;
+    };
+    match sent.remove("raygunBridge")? {
+        serde_json::Value::Object(message) => Some(message),
+        _ => None,
+    }
+}
+
+/// Hears the page bridge's messages (WebView2's `WebMessageReceived`).
 #[cfg(windows)]
 fn install_messages(window: &WebviewWindow, site: Arc<Site>) {
     let app = window.app_handle().clone();
@@ -1254,15 +1323,20 @@ unsafe fn add_messages(
     app: AppHandle,
     label: String,
 ) -> windows::core::Result<()> {
-    use webview2_com::WebMessageReceivedEventHandler;
-    use windows::core::PWSTR;
+    use webview2_com::Microsoft::Web::WebView2::Win32::{
+        ICoreWebView2_4, ICoreWebView2Frame2, ICoreWebView2WebMessageReceivedEventArgs,
+    };
+    use webview2_com::{
+        FrameCreatedEventHandler, FrameWebMessageReceivedEventHandler,
+        WebMessageReceivedEventHandler,
+    };
+    use windows::core::{Interface, PWSTR};
+
+    type Hear = dyn Fn(&ICoreWebView2WebMessageReceivedEventArgs) -> windows::core::Result<()>;
 
     unsafe {
         let webview = controller.CoreWebView2()?;
-        let handler = WebMessageReceivedEventHandler::create(Box::new(move |_sender, args| {
-            let Some(args) = args else {
-                return Ok(());
-            };
+        let hear: Arc<Hear> = Arc::new(move |args| {
             let mut source = PWSTR::null();
             args.Source(&mut source)?;
             let source = webview2_com::take_pwstr(source);
@@ -1273,9 +1347,32 @@ unsafe fn add_messages(
                 site.take_message(&window, &source, &json);
             }
             Ok(())
+        });
+        let of_page = hear.clone();
+        let handler = WebMessageReceivedEventHandler::create(Box::new(move |_sender, args| {
+            args.map_or(Ok(()), |args| of_page(&args))
         }));
         let mut token = 0i64;
         webview.add_WebMessageReceived(&handler, &mut token)?;
+        // Players in frames speak for themselves (their videos).
+        let frames = FrameCreatedEventHandler::create(Box::new(move |_sender, args| {
+            let Some(frame) = args.and_then(|args| args.Frame().ok()) else {
+                return Ok(());
+            };
+            let Ok(frame) = frame.cast::<ICoreWebView2Frame2>() else {
+                return Ok(());
+            };
+            let of_frame = hear.clone();
+            let handler =
+                FrameWebMessageReceivedEventHandler::create(Box::new(move |_sender, args| {
+                    args.map_or(Ok(()), |args| of_frame(&args))
+                }));
+            let mut token = 0i64;
+            frame.add_WebMessageReceived(&handler, &mut token)
+        }));
+        webview
+            .cast::<ICoreWebView2_4>()?
+            .add_FrameCreated(&frames, &mut token)?;
     }
     Ok(())
 }
@@ -1357,6 +1454,27 @@ unsafe fn add_blocker(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn page_messages_come_as_text_or_objects() {
+        let object = r#"{"raygunBridge":{"type":"videos"}}"#;
+        let text = serde_json::Value::String(
+            r#"{"cmd":"raygun_page","raygunBridge":{"type":"videos"}}"#.into(),
+        )
+        .to_string();
+        for sent in [object, &text] {
+            assert_eq!(page_message(sent).unwrap()["type"], "videos");
+        }
+        // The window library's own, and pages' own.
+        for other in [
+            r#""{\"cmd\":\"x\"}""#,
+            r#""hello""#,
+            "3",
+            r#"{"raygunBridge":1}"#,
+        ] {
+            assert!(page_message(other).is_none());
+        }
+    }
 
     fn download(state: WebsiteDownloadState, done: f64, total: Option<f64>) -> BrowserDownload {
         BrowserDownload {

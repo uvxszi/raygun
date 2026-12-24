@@ -1,6 +1,7 @@
 import { commands } from '@raygun/bindings';
+import type { SavedTrack } from '@raygun/bindings';
 import { useQueryClient } from '@tanstack/react-query';
-import { Download, EyeOff, Heart, ListPlus } from 'lucide-react';
+import { CheckSquare, Download, EyeOff, Heart, ListPlus } from 'lucide-react';
 import type { FC } from 'react';
 import { useTranslation } from 'react-i18next';
 
@@ -21,13 +22,15 @@ import { PickTarget } from '../select/PickTarget';
 import { usePickList } from '../select/usePickList';
 import { useSettings } from '../settings/useSettings';
 import { ContinuePickBar } from './ContinuePickBar';
-import type { PickAction } from './ContinuePickBar';
 import { HomeSection } from './HomeSection';
+import { pickMenuItem, withSelectAll } from './pickActions';
+import type { PickAction } from './pickActions';
 
 /**
- * What was played last, as rows (hidden artists' songs and Not interested ones stay out). Rows
- * are picked with a hold, a right or Ctrl-click or their circle; the bar takes them out of
- * Recently played, favorites them, puts them in a playlist or downloads them.
+ * What was played last, as rows (hidden artists' songs and Not interested ones stay out). A
+ * song's ⋮ takes it out of Recently played. Rows are picked with a hold, a right or Ctrl-click,
+ * their circle or Select; the bar takes them out, favorites them, puts them in a playlist or
+ * downloads them.
  */
 export const RecentlyPlayedRow: FC<{ id: string }> = ({ id }) => {
   const { t } = useTranslation();
@@ -49,19 +52,20 @@ export const RecentlyPlayedRow: FC<{ id: string }> = ({ id }) => {
   const count = picked.length;
   const tracks = () => picked.map(fromSavedTrack);
   const refresh = () => client.invalidateQueries({ queryKey: [COLLECTIONS] });
-  const actions: PickAction[] = [
-    {
-      label: t('home.continue.removeRecent'),
-      icon: EyeOff,
-      run: async () => {
-        try {
-          await unwrapResult(commands.historyRemove(picked.map((track) => track.trackKey)));
-        } finally {
-          await refresh();
-        }
-        return t('home.continue.removed', { count });
-      },
+  const removal = (chosen: SavedTrack[]): PickAction => ({
+    label: t('home.continue.removeRecent'),
+    icon: EyeOff,
+    run: async () => {
+      try {
+        await unwrapResult(commands.historyRemove(chosen.map((track) => track.trackKey)));
+      } finally {
+        await refresh();
+      }
+      return t('home.continue.removed', { count: chosen.length });
     },
+  });
+  const actions: PickAction[] = [
+    removal(picked),
     {
       label: t('search.select.favorite'),
       icon: Heart,
@@ -101,6 +105,7 @@ export const RecentlyPlayedRow: FC<{ id: string }> = ({ id }) => {
       id={id}
       title={t('home.recentlyPlayed')}
       testId="recently-played"
+      menu={(lines) => withSelectAll(lines, t, count === entries.length ? null : picks.selectAll)}
       extra={
         <button
           type="button"
@@ -133,6 +138,14 @@ export const RecentlyPlayedRow: FC<{ id: string }> = ({ id }) => {
             >
               <SavedTrackRow
                 track={entry.track}
+                listLines={[
+                  {
+                    label: t('menu.select'),
+                    icon: CheckSquare,
+                    onSelect: () => picks.toggle(entry.track.trackKey),
+                  },
+                  pickMenuItem(removal([entry.track])),
+                ]}
                 onPlay={() =>
                   void playCollection({
                     collection: { kind: 'history' },

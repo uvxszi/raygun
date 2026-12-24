@@ -21,6 +21,7 @@ const file = (overrides: Partial<WebsiteDownload>): WebsiteDownload => ({
   totalBytes: 2 * 1024 * 1024,
   bytesPerSecond: 256 * 1024,
   resumable: true,
+  converting: null,
   folder: 'Download/Raygun',
   shown: null,
   error: null,
@@ -31,6 +32,16 @@ const file = (overrides: Partial<WebsiteDownload>): WebsiteDownload => ({
 describe('Downloads → Files', () => {
   beforeEach(() => {
     AppShellWrapper.seedCore();
+  });
+
+  it('says how far a video is made into its file', async () => {
+    commands.websiteDownloads.mockResolvedValue([
+      file({ name: 'Big Buck Bunny.mp4', bytesPerSecond: null, converting: 0.4 }),
+    ]);
+    await AppShellWrapper.mount('/downloads?tab=files');
+    const row = await screen.findByRole('listitem', { name: 'Big Buck Bunny.mp4' });
+    expect(row).toHaveTextContent('Making the file… 40%');
+    expect(within(row).getByRole('progressbar')).toHaveAttribute('aria-valuenow', '40');
   });
 
   it('shows a running download with its progress and cancels it', async () => {

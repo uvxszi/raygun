@@ -20,6 +20,8 @@ import android.widget.LinearLayout
 import android.widget.PopupWindow
 import android.widget.ScrollView
 import android.widget.TextView
+import org.json.JSONArray
+import org.json.JSONObject
 
 /**
  * One open page in the built-in browser: what the bar shows for it, and its WebView while it has
@@ -70,6 +72,48 @@ internal class BrowserTab(val id: Int, var opener: Int?) {
     /** The host it's on, for the tab list. */
     val host: String get() = Uri.parse(shownAddress).host ?: shownAddress
 }
+
+/** A tab as Raygun keeps it when the site is left: its page opens again when it's shown. */
+internal data class KeptTab(val id: Int, val opener: Int?, val title: String, val url: String, val scrollY: Int)
+
+internal fun BrowserTab.kept() =
+    KeptTab(id, opener, title, shownAddress, if (live) webView.scrollY else scrollY)
+
+/** What Raygun is told of the tabs open; it keeps the web pages among them. */
+internal fun keptTabsJson(tabs: List<KeptTab>, shown: Int): JSONObject = JSONObject()
+    .put("shown", shown)
+    .put(
+        "list",
+        JSONArray().apply {
+            tabs.forEach { tab ->
+                put(
+                    JSONObject()
+                        .put("id", tab.id)
+                        .apply { tab.opener?.let { put("opener", it) } }
+                        .put("title", tab.title.take(MAX_KEPT_TITLE))
+                        // Raygun leaves out what isn't a page's address; a long one only costs room.
+                        .put("url", tab.url.take(MAX_KEPT_URL))
+                        .put("scrollY", tab.scrollY),
+                )
+            }
+        },
+    )
+
+internal fun parseKeptTabs(list: JSONArray?): List<KeptTab> = (0 until (list?.length() ?: 0)).mapNotNull { index ->
+    val tab = list?.optJSONObject(index) ?: return@mapNotNull null
+    val url = tab.optString("url").ifBlank { return@mapNotNull null }
+    KeptTab(
+        id = tab.optInt("id"),
+        opener = if (tab.has("opener")) tab.optInt("opener") else null,
+        title = tab.optString("title"),
+        url = url,
+        scrollY = tab.optInt("scrollY"),
+    )
+}
+
+private const val MAX_KEPT_TITLE = 300
+/** One more than Raygun keeps, so an address cut here is left out there. */
+private const val MAX_KEPT_URL = 4097
 
 /** What a new window a page asks for becomes. */
 internal enum class NewWindow {

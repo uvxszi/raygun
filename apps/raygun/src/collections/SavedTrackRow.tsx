@@ -11,6 +11,7 @@ import { usePlayingMatch } from '../player/usePlayingMatch';
 import { songCover } from '../library/coverTargets';
 import { SongMarks } from '../music/SongMarks';
 import { songReveal } from '../music/reveal';
+import type { MenuItem } from '../shell/contextMenuStore';
 
 type SavedTrackRowProps = {
   track: SavedTrack;
@@ -19,6 +20,8 @@ type SavedTrackRowProps = {
   playlistItemId?: string;
   /** Replaces the more button, e.g. with reorder controls while editing. */
   actions?: ReactNode;
+  /** The list's own lines at the end of the song's menu (Remove from Recently played). */
+  listLines?: MenuItem[];
 };
 
 /** A favorite, playlist item or history entry. */
@@ -27,6 +30,7 @@ export const SavedTrackRow: FC<SavedTrackRowProps> = ({
   onPlay,
   playlistItemId,
   actions,
+  listLines,
 }) => {
   const playing = usePlayingMatch()(track);
   return (
@@ -35,6 +39,8 @@ export const SavedTrackRow: FC<SavedTrackRowProps> = ({
         type="button"
         data-testid="saved-track-row"
         onClick={onPlay}
+        // In a list whose rows are picked, a hold on it picks the row.
+        data-pick-main=""
         className="flex h-14 min-w-0 flex-1 items-center gap-3 text-left"
       >
         <Artwork
@@ -64,7 +70,7 @@ export const SavedTrackRow: FC<SavedTrackRowProps> = ({
         <TrackMoreButton
           track={fromSavedTrack(track)}
           playlistItemId={playlistItemId}
-          extras={{ onPlay, playlistItemId }}
+          extras={{ onPlay, playlistItemId, listLines }}
         />
       )}
     </div>

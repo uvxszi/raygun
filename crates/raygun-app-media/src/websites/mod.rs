@@ -11,6 +11,7 @@ pub mod bookmarks;
 #[cfg(not(target_os = "android"))]
 mod desktop;
 pub mod scripts;
+mod tabs;
 
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -240,9 +241,16 @@ impl WebsiteService {
             "" => default_name(&url),
             name => name.to_owned(),
         };
-        store::edit(&self.db(), id, &name, url.as_str())
+        let db = self.db();
+        let before = store::get(&db, id).await.map_err(to_message)?;
+        store::edit(&db, id, &name, url.as_str())
             .await
-            .map_err(to_message)
+            .map_err(to_message)?;
+        // Another address is another site: its tabs go like the place it was left at.
+        if before.is_some_and(|site| site.url != url.as_str()) {
+            tabs::forget(&db, id).await.map_err(to_message)?;
+        }
+        Ok(())
     }
 
     pub async fn remove(&self, id: &str) -> Result<(), String> {
@@ -250,6 +258,7 @@ impl WebsiteService {
         raygun_db::website_bookmarks::remove_site(&self.db(), id)
             .await
             .map_err(to_message)?;
+        tabs::forget(&self.db(), id).await.map_err(to_message)?;
         let pin = website_pin(id, "");
         crate::quick_access::remove(&self.app, &pin.to, &pin.search).await;
         Ok(())
@@ -267,7 +276,7 @@ impl WebsiteService {
             .map_err(to_message)
     }
 
-    /// Forgets where a site was left: it opens at its address again.
+    /// Forgets where a site was left and its open tabs: it opens at its address again.
     pub async fn reset(&self, id: &str) -> Result<(), String> {
         let db = self.db();
         let site = store::get(&db, id)
@@ -276,7 +285,8 @@ impl WebsiteService {
             .ok_or("The site was removed")?;
         store::set_state(&db, id, None, site.block_ads)
             .await
-            .map_err(to_message)
+            .map_err(to_message)?;
+        tabs::forget(&db, id).await.map_err(to_message)
     }
 
     /// Opens a site in the built-in browser, where it was left.
@@ -288,7 +298,7 @@ impl WebsiteService {
             .map_err(to_message)?
             .ok_or("The site was removed")?;
         let url = site.last_url.as_deref().unwrap_or(&site.url).to_owned();
-        self.show(&site.id, &site.name, &url, &site.url, site.block_ads)
+        self.show(&site.id, &site.name, &url, &site.url, site.block_ads, false)
             .await
     }
 
@@ -306,6 +316,7 @@ impl WebsiteService {
             url.as_str(),
             &site.url,
             site.block_ads,
+            true,
         )
         .await
     }
@@ -315,10 +326,18 @@ impl WebsiteService {
     pub async fn open_page(self: &Arc<Self>, key: &str, url: &str) -> Result<(), String> {
         raygun_net::network_mode::check_online()?;
         let url = normalize(url)?;
-        self.show(key, &default_name(&url), url.as_str(), url.as_str(), true)
-            .await
+        self.show(
+            key,
+            &default_name(&url),
+            url.as_str(),
+            url.as_str(),
+            true,
+            true,
+        )
+        .await
     }
 
+    /// `asked`: `url` is a page the person asked for, not just where the site was left.
     async fn show(
         self: &Arc<Self>,
         id: &str,
@@ -326,6 +345,7 @@ impl WebsiteService {
         url: &str,
         home: &str,
         site_blocks_ads: bool,
+        asked: bool,
     ) -> Result<(), String> {
         let prefs = self.prefs().await;
         let list = self.dir.join(LIST_FILE);
@@ -354,9 +374,16 @@ impl WebsiteService {
                 bookmarks::list(&self.db(), id).await.unwrap_or_default()
             },
         });
+        // The tabs open when the site was left (Android; a site is one window on desktop).
+        if cfg!(target_os = "android")
+            && !id.starts_with(PAGE_PREFIX)
+            && let Some(open) = tabs::to_open(&self.db(), id, prefs.keep_tabs, url, asked).await
+        {
+            request["tabs"] = serde_json::to_value(open).map_err(to_message)?;
+        }
         if cfg!(target_os = "android") {
             // Android's browser reads them in its own process.
-            match scripts::write_files(&self.dir, &mut plan) {
+            match scripts::write_files(&self.dir, &mut plan, prefs.video_downloads) {
                 Ok(bridge) => request["bridge"] = bridge.into(),
                 Err(error) => {
                     tracing::warn!(%error, "site scripts weren't written");
@@ -364,7 +391,7 @@ impl WebsiteService {
                 }
             }
         } else {
-            request["bridgeCode"] = scripts::BRIDGE.into();
+            request["bridgeCode"] = scripts::bridge(prefs.video_downloads).into();
         }
         request["siteScripts"] = serde_json::to_value(&plan.scripts).map_err(to_message)?;
         request["suggestions"] = serde_json::to_value(&plan.suggestions).map_err(to_message)?;
@@ -389,7 +416,7 @@ impl WebsiteService {
             .or(site.last_url.as_deref())
             .unwrap_or(&site.url)
             .to_owned();
-        self.show(&site.id, &site.name, &url, &site.url, site.block_ads)
+        self.show(&site.id, &site.name, &url, &site.url, site.block_ads, true)
             .await
     }
 
@@ -436,7 +463,12 @@ impl WebsiteService {
         desktop::close_all(&self.app);
     }
 
-    /// Clears the browser's cookies, storage and cache.
+    /// Forgets the tabs every site was left with.
+    pub async fn forget_tabs(&self) -> Result<(), String> {
+        tabs::forget_all(&self.db()).await.map_err(to_message)
+    }
+
+    /// Clears the built-in browser's cookies, storage and cache.
     pub fn clear_data(&self) -> Result<(), String> {
         #[cfg(target_os = "android")]
         {
@@ -557,6 +589,8 @@ struct Report {
     id: String,
     url: Option<String>,
     block_ads: bool,
+    /// The tabs open (Android): kept for the next time the site opens.
+    tabs: Option<tabs::OpenTabs>,
 }
 
 /// The site's own blocker after a report. With the blocker off in Settings the browser opens
@@ -623,6 +657,10 @@ pub fn install(app: &AppHandle) {
                     crate::website_downloads::take_ask(&app, ask);
                     continue;
                 }
+                if let Some(ask) = fields.remove("videoAsk") {
+                    crate::website_downloads::take_video_ask(&app, ask);
+                    continue;
+                }
             }
             let Ok(report) = serde_json::from_str::<Report>(&json) else {
                 tracing::warn!(%json, "unreadable browser report");
@@ -636,6 +674,12 @@ pub fn install(app: &AppHandle) {
                 .url
                 .filter(|url| url.starts_with("https://") || url.starts_with("http://"));
             let db = app.state::<AppDb>().inner().0.clone();
+            if let Some(open) = report.tabs
+                && !crate::privacy::incognito(&app)
+                && let Err(error) = tabs::keep(&db, &report.id, open).await
+            {
+                tracing::warn!(%error, "could not store a site's tabs");
+            }
             // Incognito (M47): the site stays where it was left before.
             let url = crate::privacy::site_address(&app, &db, &report.id, url).await;
             let block_ads = site_blocks_ads(&db, &report.id, report.block_ads).await;

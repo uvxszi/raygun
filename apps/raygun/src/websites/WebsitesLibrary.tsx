@@ -30,8 +30,10 @@ export const WebsitesLibrary: FC<{ site?: string }> = ({ site }) => {
 
   useEffect(() => {
     if (!site) return;
-    open.mutate(site);
-    void navigate({ to: '/library', search: { media: 'websites' }, replace: true });
+    // The address first: the loading page takes a step of its own in history.
+    void Promise.resolve(
+      navigate({ to: '/library', search: { media: 'websites' }, replace: true }),
+    ).then(() => open.mutate(site));
     // Once per address: the site leaves the address right away.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [site]);

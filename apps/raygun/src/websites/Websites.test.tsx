@@ -1,7 +1,8 @@
 import type { SettingChange, Settings, Website } from '@raygun/bindings';
-import { screen, within } from '@testing-library/react';
+import { act, fireEvent, screen, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 
+import { resetDeviceState, setPageVisible } from '../shell/deviceState';
 import { AppShellWrapper } from '../shell/AppShell.test-wrapper';
 import { ANDROID_INFO, DEFAULT_SETTINGS, bindingsMock } from '../test/bindingsMock';
 
@@ -23,6 +24,7 @@ const SITE: Website = {
 describe('Websites', () => {
   beforeEach(() => {
     AppShellWrapper.seedCore();
+    resetDeviceState();
   });
 
   it('adds a site by its address and opens it in the built-in browser', async () => {
@@ -141,6 +143,55 @@ describe('Websites', () => {
     expect(commands.websiteSetBlockAds).toHaveBeenCalledWith('w1', true);
   });
 
+  describe('while the browser opens', () => {
+    const open = async () => {
+      const user = userEvent.setup();
+      commands.websiteList.mockResolvedValue(ok([SITE]));
+      let opened: (value: unknown) => void = () => undefined;
+      commands.websiteOpen.mockReturnValue(new Promise((resolve) => (opened = resolve)));
+      await AppShellWrapper.mount('/library?media=websites');
+      await user.click(await screen.findByRole('button', { name: 'Open Internet Archive' }));
+      // At once, before the browser answers at all.
+      const page = screen.getByTestId('browser-opening');
+      expect(page).toHaveTextContent('Opening Internet Archive…');
+      return async () => {
+        opened(ok(null));
+        await act(() => Promise.resolve());
+      };
+    };
+    const page = () => screen.queryByTestId('browser-opening');
+
+    it('shows a loading page until the browser covers Raygun', async () => {
+      commands.appInfo.mockResolvedValue(ANDROID_INFO);
+      const answer = await open();
+      await answer();
+      // The see-through browser took the screen: still loading.
+      fireEvent.blur(window);
+      expect(page()).toBeInTheDocument();
+      act(() => setPageVisible(false));
+      expect(page()).not.toBeInTheDocument();
+    });
+
+    it('goes when the browser is closed before its page came', async () => {
+      commands.appInfo.mockResolvedValue(ANDROID_INFO);
+      const answer = await open();
+      await answer();
+      fireEvent.blur(window);
+      expect(page()).toBeInTheDocument();
+      fireEvent(window, new Event('raygunfront'));
+      expect(page()).not.toBeInTheDocument();
+    });
+
+    it("goes on a computer when the site's window comes up", async () => {
+      commands.appInfo.mockResolvedValue({ ...ANDROID_INFO, platform: 'windows' });
+      const answer = await open();
+      await answer();
+      expect(page()).toBeInTheDocument();
+      fireEvent(window, new Event('siteshown'));
+      expect(page()).not.toBeInTheDocument();
+    });
+  });
+
   it('says calmly which site did not open', async () => {
     const user = userEvent.setup();
     commands.websiteList.mockResolvedValue(ok([SITE]));
@@ -151,6 +202,7 @@ describe('Websites', () => {
     const issue = await within(section).findByTestId('source-issue');
     expect(issue).toHaveTextContent("Couldn't open Internet Archive");
     expect(within(issue).getByText('WebView2 is missing')).not.toBeVisible();
+    expect(screen.queryByTestId('browser-opening')).not.toBeInTheDocument();
   });
 
   it('shows why a site could not be added', async () => {
@@ -261,6 +313,11 @@ describe('Websites', () => {
     expect(commands.settingsUpdate).toHaveBeenCalledWith({
       key: 'websites',
       value: { ...DEFAULT_SETTINGS.websites, backgroundPlay: false },
+    });
+    await user.click(within(group).getByRole('switch', { name: 'Download videos from pages' }));
+    expect(commands.settingsUpdate).toHaveBeenLastCalledWith({
+      key: 'websites',
+      value: expect.objectContaining({ videoDownloads: false }),
     });
   });
 

@@ -9708,6 +9708,11 @@ export type WebsiteDownload = {
 	bytesPerSecond: number | null,
 	/**  The server takes ranges: a stopped download carries on where it was. */
 	resumable: boolean,
+	/**
+	 *  It's all here and is being made into the file that was asked for (a video's MP4, its
+	 *  sound alone): how far, 0 to 1.
+	 */
+	converting?: number | null,
 	/**  Where it goes, as the user sees it ("Download/Raygun", a picked folder's name). */
 	folder: string,
 	/**  Where it is once saved, as the user sees it. */
@@ -9739,6 +9744,13 @@ export type WebsitePrefs = {
 	 *  notification with its controls; desktop: a minimized window).
 	 */
 	backgroundPlay?: boolean,
+	/**
+	 *  Any video on a page can be downloaded: held on Android, right-clicked on Windows, or
+	 *  picked from the browser's list of the page's videos.
+	 */
+	videoDownloads?: boolean,
+	/**  A site opens with the tabs it was left with, at the one shown last (Android). */
+	keepTabs?: boolean,
 	/**  Site scripts turned off on a site: extension ids by the site's id. */
 	scriptsOff?: { [key in string]: string[] },
 };

@@ -16,9 +16,13 @@ export const LetterAvatar: FC<{
   name: string;
   logo?: string | null;
   size?: keyof typeof SIZES;
-}> = ({ name, logo, size = 'md' }) => (
+  /** The letter shows until the logo has loaded (one avatar on its own, not a list's). */
+  letterFirst?: boolean;
+}> = ({ name, logo, size = 'md', letterFirst = false }) => (
   <Picture
     src={logo}
+    keepPlaceholder={letterFirst}
+    eager={letterFirst}
     fit="bg-surface object-contain"
     placeholder={
       <span className="bg-primary/15 text-primary grid size-full place-items-center font-semibold">

@@ -83,7 +83,9 @@ pub fn view(stored: &Stored) -> Option<BrowserDownload> {
         error: item.error.clone(),
         saved: stored.saved.clone(),
         mime: item.mime.clone(),
-        waiting: None,
+        waiting: item
+            .converting
+            .map(|part| format!("Making the file… {:.0}%", part * 100.0)),
     })
 }
 
@@ -196,7 +198,9 @@ pub fn turn(
         .filter(|stored| changed.contains(&stored.item.id))
         .filter_map(|stored| view(stored))
         .map(|mut view| {
-            view.waiting = waiting_reason(view.state, running, offline);
+            view.waiting = view
+                .waiting
+                .or_else(|| waiting_reason(view.state, running, offline));
             view
         })
         .collect();

@@ -20,6 +20,8 @@ use crate::startup::AppDb;
 
 /// Raygun's own script for every page: media, the browser's state, and the offers' way out.
 pub const BRIDGE: &str = include_str!("page_bridge.js");
+/// Finds the pages' videos for "Download video"; it speaks through the bridge.
+const VIDEOS: &str = include_str!("page_videos.js");
 /// Where the composed scripts are written for Android's browser, under the websites folder.
 const SCRIPTS_DIR: &str = "scripts";
 const BRIDGE_FILE: &str = "page-bridge.js";
@@ -141,13 +143,22 @@ pub async fn plan(app: &AppHandle, site_id: &str, pages: &[url::Url], also: Opti
     }
 }
 
+/// The bridge, with the video finder while videos can be downloaded (`WebsitePrefs`).
+pub fn bridge(videos: bool) -> String {
+    if videos {
+        format!("{BRIDGE}\n{VIDEOS}")
+    } else {
+        BRIDGE.to_owned()
+    }
+}
+
 /// Writes the bridge and each script for Android's browser, which reads them in its own process;
 /// each script's `code` makes way for its `file`. Returns the bridge's path.
-pub fn write_files(dir: &std::path::Path, plan: &mut Plan) -> Result<String, String> {
+pub fn write_files(dir: &std::path::Path, plan: &mut Plan, videos: bool) -> Result<String, String> {
     let folder = dir.join(SCRIPTS_DIR);
     std::fs::create_dir_all(&folder).map_err(to_message)?;
     let bridge = folder.join(BRIDGE_FILE);
-    write_if_changed(&bridge, BRIDGE)?;
+    write_if_changed(&bridge, &self::bridge(videos))?;
     for script in &mut plan.scripts {
         let path = folder.join(format!("{}.js", script.id));
         write_if_changed(&path, &script.code)?;
@@ -704,11 +715,9 @@ async fn install_suggested(app: &AppHandle, install: Install) {
             Ok(()) => {
                 let pages = site_pages(app, &install.site, install.page.as_deref()).await;
                 let mut plan = plan(app, &install.site, &pages, Some(&install.extension)).await;
-                let dir = app
-                    .state::<Arc<super::WebsiteService>>()
-                    .dir()
-                    .to_path_buf();
-                match write_files(&dir, &mut plan) {
+                let websites = app.state::<Arc<super::WebsiteService>>().inner().clone();
+                let videos = websites.prefs().await.video_downloads;
+                match write_files(websites.dir(), &mut plan, videos) {
                     Ok(_) => serde_json::json!({
                         "site": install.site,
                         "siteScripts": plan.scripts,
@@ -962,8 +971,9 @@ mod tests {
             }],
             suggestions: Vec::new(),
         };
-        let bridge = write_files(dir.path(), &mut plan).unwrap();
-        assert_eq!(std::fs::read_to_string(&bridge).unwrap(), BRIDGE);
+        let bridge = write_files(dir.path(), &mut plan, true).unwrap();
+        let written = std::fs::read_to_string(&bridge).unwrap();
+        assert!(written.starts_with(BRIDGE) && written.ends_with(VIDEOS));
         let script = &plan.scripts[0];
         assert!(script.code.is_empty());
         assert!(

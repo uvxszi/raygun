@@ -1,5 +1,5 @@
 import type { ListeningItem, SavedTrack } from '@raygun/bindings';
-import { screen, waitFor, within } from '@testing-library/react';
+import { act, fireEvent, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 
 import { AppShellWrapper } from '../shell/AppShell.test-wrapper';
@@ -48,6 +48,114 @@ const saved = (title: string): SavedTrack => ({
   local: false,
   addedAt: null,
   playCount: 0,
+});
+
+/** A finger held on an element, then let go (its release clicks). */
+const hold = async (element: HTMLElement) => {
+  fireEvent.pointerDown(element, { pointerType: 'touch', clientX: 5, clientY: 5 });
+  await act(() => new Promise((resolve) => setTimeout(resolve, 420)));
+  fireEvent.pointerUp(element);
+  fireEvent.click(element);
+};
+
+const book: ListeningItem = {
+  ...episode,
+  kind: 'audiobook',
+  podcastId: 'b1',
+  episodeId: 'c4',
+  title: 'Chapter 4',
+  show: 'Pride and Prejudice',
+  chapter: 4,
+  chapters: 37,
+};
+
+describe("Home's Continue rows: one item's menu and holding", () => {
+  beforeEach(() => {
+    AppShellWrapper.seedCore();
+  });
+
+  it('takes one episode or one book out of Continue listening from its menu', async () => {
+    const user = userEvent.setup();
+    commands.podcastContinueListening.mockResolvedValue(ok([book, episode]));
+    await AppShellWrapper.mount('/');
+    const row = await screen.findByTestId('continue-listening');
+    for (const [name, key] of [
+      ['Pride and Prejudice: Chapter 4', 'listening:b1'],
+      ['The Example Show: Episode Seven', 'listening:e7'],
+    ] as const) {
+      await user.click(within(row).getByRole('button', { name: `Options for ${name}` }));
+      await user.click(screen.getByRole('menuitem', { name: 'Remove from Continue' }));
+      await waitFor(() => expect(commands.continueHide).toHaveBeenCalledWith([key]));
+    }
+    expect(commands.podcastForgetPosition).not.toHaveBeenCalled();
+  });
+
+  it('picks a Continue listening card held by a finger, then more by taps, and removes them', async () => {
+    const user = userEvent.setup();
+    commands.podcastContinueListening.mockResolvedValue(ok([book, episode]));
+    await AppShellWrapper.mount('/');
+    const row = await screen.findByTestId('continue-listening');
+    const [bookCard, episodeCard] = within(row).getAllByTestId('listening-card');
+    await hold(bookCard!);
+    expect(commands.audiobookPlay).not.toHaveBeenCalled();
+    expect(await within(row).findByText('1 selected')).toBeInTheDocument();
+    await user.click(episodeCard!);
+    expect(commands.podcastPlay).not.toHaveBeenCalled();
+    expect(within(row).getByText('2 selected')).toBeInTheDocument();
+    await user.click(within(row).getByRole('button', { name: 'Remove from Continue' }));
+    await waitFor(() =>
+      expect(commands.continueHide).toHaveBeenCalledWith(['listening:b1', 'listening:e7']),
+    );
+  });
+
+  it("starts picking from a card's Select and takes everything with the row's Select all", async () => {
+    const user = userEvent.setup();
+    commands.continueReading.mockResolvedValue(ok(reading));
+    await AppShellWrapper.mount('/');
+    const row = await screen.findByTestId('continue-reading');
+    await user.click(within(row).getByRole('button', { name: 'Options for Frieren' }));
+    await user.click(screen.getByRole('menuitem', { name: 'Select' }));
+    expect(await within(row).findByText('1 selected')).toBeInTheDocument();
+    await user.click(within(row).getByRole('button', { name: 'More for Continue reading' }));
+    await user.click(screen.getByRole('menuitem', { name: 'Select all' }));
+    expect(await within(row).findByText('2 selected')).toBeInTheDocument();
+    await user.click(within(row).getByRole('button', { name: 'Remove from Continue' }));
+    await waitFor(() =>
+      expect(commands.continueHide).toHaveBeenCalledWith(['reading:t1', 'reading:t2']),
+    );
+  });
+
+  it('takes one title out of Continue reading from its menu', async () => {
+    const user = userEvent.setup();
+    commands.continueReading.mockResolvedValue(ok(reading));
+    await AppShellWrapper.mount('/');
+    const row = await screen.findByTestId('continue-reading');
+    await user.click(within(row).getByRole('button', { name: 'Options for Dracula' }));
+    await user.click(screen.getByRole('menuitem', { name: 'Remove from Continue' }));
+    await waitFor(() => expect(commands.continueHide).toHaveBeenCalledWith(['reading:t2']));
+  });
+
+  it("holds a song to pick it, and removes one from Recently played in the song's menu", async () => {
+    const user = userEvent.setup();
+    commands.historyRecent.mockResolvedValue(
+      ok([
+        { track: saved('Sinnerman'), playedAt: 2 },
+        { track: saved('Feeling Good'), playedAt: 1 },
+      ]),
+    );
+    await AppShellWrapper.mount('/');
+    const recent = await screen.findByTestId('recently-played');
+    await hold((await within(recent).findAllByTestId('saved-track-row'))[0]!);
+    expect(commands.collectionPlay).not.toHaveBeenCalled();
+    expect(await within(recent).findByText('1 selected')).toBeInTheDocument();
+    await user.keyboard('{Escape}');
+
+    await user.click(within(recent).getByRole('button', { name: 'More for Feeling Good' }));
+    await user.click(await screen.findByRole('button', { name: 'Remove from Recently played' }));
+    await waitFor(() =>
+      expect(commands.historyRemove).toHaveBeenCalledWith(['nina simone|feeling good']),
+    );
+  });
 });
 
 describe("Home's Continue rows: picking and the bar", () => {

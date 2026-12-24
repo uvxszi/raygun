@@ -3,6 +3,7 @@ import type { ExtensionInfo, SettingValue } from '@raygun/bindings';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { useEffect } from 'react';
 
+import { openInBrowser } from '../websites/browserOpening';
 import { unwrapResult } from '../lib/commandResult';
 
 export const EXTENSIONS = ['extensions'];
@@ -106,8 +107,20 @@ export const useMihonRun = () =>
   });
 
 /** Opens the site an extension's source reads in Raygun's browser (M46.11). */
-export const useOpenExtensionWebsite = () =>
-  useMutation({ mutationFn: (id: string) => unwrapResult(commands.extensionOpenWebsite(id)) });
+export const useOpenExtensionWebsite = () => {
+  const queryClient = useQueryClient();
+  return useMutation({
+    networkMode: 'always',
+    mutationFn: (id: string) => {
+      const extension = queryClient
+        .getQueryData<ExtensionInfo[]>(EXTENSIONS)
+        ?.find((entry) => entry.id === id);
+      return openInBrowser({ name: extension?.name, icon: extension?.icon }, () =>
+        unwrapResult(commands.extensionOpenWebsite(id)),
+      );
+    },
+  });
+};
 
 export const useReloadExtensions = () => {
   const store = useStoreExtensions();
