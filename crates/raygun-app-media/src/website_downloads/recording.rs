@@ -99,20 +99,20 @@ fn durations(run: &mut [u8]) -> bool {
     let Some(rows) = run.get_mut(offset..) else {
         return false;
     };
-    if !rows.len().is_multiple_of(8) || rows.len() / 8 != count {
+    let (rows, tail) = rows.as_chunks_mut::<8>();
+    if !tail.is_empty() || rows.len() != count {
         return false;
     }
     let mut start = 0;
     let mut changed = false;
     for end in 1..=count {
-        let ticks = word(&rows[(end - 1) * 8..]);
+        let ticks = word(&rows[end - 1]);
         if ticks == 0 {
             continue;
         }
         let samples = (end - start) as u32;
         if samples > 1 && ticks >= samples {
-            let group = &mut rows[start * 8..end * 8];
-            for (i, row) in group.chunks_exact_mut(8).enumerate() {
+            for (i, row) in rows[start..end].iter_mut().enumerate() {
                 let span = ticks / samples + u32::from((i as u32) < ticks % samples);
                 row[..4].copy_from_slice(&span.to_be_bytes());
             }
