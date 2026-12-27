@@ -1417,6 +1417,7 @@ pub fn clear_marked(web: &Path) {
 
 /// A message of the page bridge, from what WebView2 gives as JSON: text from the page itself
 /// (`page_bridge.js` says why), an object from a frame. `None` for anyone else's.
+#[cfg(any(windows, test))]
 fn page_message(json: &str) -> Option<serde_json::Map<String, serde_json::Value>> {
     if json.len() > 256 * 1024 {
         return None;
