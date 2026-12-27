@@ -83,7 +83,11 @@ fn rate(value: &Value) -> Option<f64> {
         top.trim().parse::<f64>().ok()?,
         bottom.trim().parse::<f64>().ok()?,
     );
-    (top > 0.0 && bottom > 0.0).then(|| top / bottom)
+    if top > 0.0 && bottom > 0.0 {
+        Some(top / bottom)
+    } else {
+        None
+    }
 }
 
 /// What `ffprobe -print_format json -show_format -show_streams` says a file holds.
@@ -562,7 +566,7 @@ fn last_line(text: &str) -> Option<String> {
 pub fn progress_seconds(line: &str) -> Option<f64> {
     let value = line.strip_prefix("out_time_us=")?;
     let micros: i64 = value.trim().parse().ok()?;
-    (micros >= 0).then(|| micros as f64 / 1_000_000.0)
+    (micros >= 0).then_some(micros as f64 / 1_000_000.0)
 }
 
 /// Runs FFmpeg with `args` until it ends or `cancel` is set, telling `progress` the share of

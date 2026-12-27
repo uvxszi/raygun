@@ -2482,16 +2482,14 @@ impl<'de> Deserialize<'de> for PlayerViewPrefs {
         let stored = Stored::deserialize(deserializer)?;
         // The by-screen column was about three quarters of a desktop window, and lyrics about
         // 20 px on a phone: an old choice keeps its direction and roughly its size.
-        let width_offset = stored.width_offset.unwrap_or_else(|| match stored.width {
+        let width_offset = stored.width_offset.unwrap_or(match stored.width {
             Some(width) if width > 0 => (((i64::from(width) - 75) * 4) / 3) as i32,
             _ => 0,
         });
-        let lyrics_offset = stored
-            .lyrics_offset
-            .unwrap_or_else(|| match stored.lyrics_size {
-                Some(size) if size > 0 => (i64::from(size) - 20) as i32,
-                _ => 0,
-            });
+        let lyrics_offset = stored.lyrics_offset.unwrap_or(match stored.lyrics_size {
+            Some(size) if size > 0 => (i64::from(size) - 20) as i32,
+            _ => 0,
+        });
         let clamp = |offset: i32, range: &std::ops::RangeInclusive<i32>| {
             offset.clamp(*range.start(), *range.end())
         };

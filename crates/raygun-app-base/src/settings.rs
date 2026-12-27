@@ -1344,6 +1344,18 @@ mod tests {
         assert_eq!(view.lyrics_align, raygun_model::TextAlign::Center);
         assert!(view.background);
 
+        // A newer setting wins when an old backup contains both representations.
+        settings::put(
+            &db,
+            "playerView",
+            r#"{"width":100,"lyricsSize":32,"widthOffset":-5,"lyricsOffset":2}"#,
+        )
+        .await
+        .unwrap();
+        let view = load(&db).await.unwrap().player_view;
+        assert_eq!(view.width_offset, -5);
+        assert_eq!(view.lyrics_offset, 2);
+
         // "By screen" was 0, and stays the screen's size.
         settings::put(&db, "playerView", r#"{"width":0,"lyricsSize":0}"#)
             .await

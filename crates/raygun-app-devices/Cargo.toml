@@ -43,7 +43,6 @@ specta-typescript.workspace = true
 tauri-specta.workspace = true
 tracing.workspace = true
 tracing-subscriber.workspace = true
-tracing-appender.workspace = true
 tokio = { version = "1", features = ["sync", "time", "fs", "rt", "process", "io-util", "macros", "net"] }
 # Fetches of models and tools that a Cancel stops wherever they are.
 tokio-util = { version = "0.7", default-features = false }
@@ -66,7 +65,6 @@ quick-xml = "0.42"
 rustls.workspace = true
 tokio-rustls = { version = "0.26", default-features = false, features = ["ring", "tls12"] }
 socket2 = "0.6"
-if-addrs = "0.15"
 # Exports (M46.1): page images decoded for PDFs, HLS segments decrypted when joined.
 png = "0.18"
 # Saving covers as JPEG XL (M46.38): a lossless encoder in safe Rust.
@@ -100,11 +98,6 @@ rfd.workspace = true
 arboard = { version = "3", default-features = false, features = ["image-data"] }
 # Installed font families for the font pickers (the system's font folders, fontconfig's on Linux).
 fontdb = { version = "0.24", default-features = false, features = ["std", "fs", "memmap", "fontconfig"] }
-
-# One running copy on desktop (M46.11): two would share one database. The plugin has no BSD
-# implementation; there a second copy isn't kept out.
-[target.'cfg(any(windows, target_os = "linux", target_os = "macos"))'.dependencies]
-tauri-plugin-single-instance = "2.5"
 
 # The desktop browser's blocker (M46.6): WebView2's request filter, at Tauri's own versions.
 # The browser-check window sends the checked request's body as a memory stream (`Win32_UI_Shell`).

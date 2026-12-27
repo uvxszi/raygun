@@ -103,7 +103,7 @@ impl Join {
 
     /// How long its segments play, when the playlist says.
     pub fn seconds(&self) -> Option<f64> {
-        (self.length_ms > 0).then(|| self.length_ms as f64 / 1000.0)
+        (self.length_ms > 0).then_some(self.length_ms as f64 / 1000.0)
     }
 
     /// `mp4` for fragmented MP4, else `ts`.

@@ -281,7 +281,7 @@ impl Demux for MkvDemux {
     fn seconds(&self) -> Option<f64> {
         // In the file's timestamp scale.
         let units = self.file.info().duration()?;
-        (units > 0.0).then(|| units * self.scale as f64 / 1_000_000_000.0)
+        (units > 0.0).then_some(units * self.scale as f64 / 1_000_000_000.0)
     }
 
     fn skipped(&self) -> Vec<(bool, String)> {

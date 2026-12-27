@@ -356,7 +356,7 @@ impl<'a> Mp4Demux<'a> {
         Self {
             tracks,
             skipped,
-            seconds: (length > 0).then(|| length as f64 / timescale),
+            seconds: (length > 0).then_some(length as f64 / timescale),
             infos,
             by_id,
             next_decode: HashMap::new(),
