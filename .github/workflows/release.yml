@@ -18,11 +18,10 @@ name: Release
 on:
   push:
     tags: ['v*']
-  # A build-only run on main every week keeps each platform's Rust cache warm: a tag's run can
-  # restore caches the default branch saved but never another tag's, so without this every release
-  # compiled all its dependencies from scratch.
+  # Keep the three slowest builds within the seven-day cache retention window.
+  # A tag can restore main's caches, but cannot restore another tag's.
   schedule:
-    - cron: '0 6 * * 1'
+    - cron: '23 6 * * 1,4'
   workflow_dispatch:
     inputs:
       tag:
@@ -30,7 +29,7 @@ on:
         required: false
         default: ''
       only:
-        description: 'Jobs to run, comma-separated (windows, windows-more, linux, linux-riscv64, macos, flatpak, arch, android; freebsd only when named); empty runs all'
+        description: 'Jobs to run, comma-separated (windows, windows-more, linux, linux-riscv64, macos, flatpak, arch, android; freebsd only when named). Use warm-cache alone on main to refresh dependencies. Empty runs all'
         required: false
         default: ''
 
@@ -39,6 +38,7 @@ permissions:
 
 env:
   CARGO_TERM_COLOR: always
+  WARM_CACHE: ${{ github.event_name == 'schedule' || inputs.only == 'warm-cache' }}
   TAG: ${{ inputs.tag || (startsWith(github.ref, 'refs/tags/') && github.ref_name) || '' }}
 
 jobs:
@@ -49,6 +49,7 @@ jobs:
       version: ${{ steps.version.outputs.version }}
       ref: ${{ steps.version.outputs.ref }}
       release: ${{ steps.version.outputs.release }}
+      only: ${{ env.WARM_CACHE == 'true' && 'windows-more,android' || inputs.only }}
     steps:
       - uses: actions/checkout@v7
         with:
@@ -56,7 +57,17 @@ jobs:
 
       - name: The version files are named with
         id: version
+        env:
+          ONLY: ${{ inputs.only }}
         run: |
+          if [[ "$ONLY" == *warm-cache* && "$ONLY" != warm-cache ]]; then
+            echo "::error::Use warm-cache by itself."
+            exit 1
+          fi
+          if [ "$WARM_CACHE" = true ] && { [ -n "$TAG" ] || [ "$GITHUB_REF" != refs/heads/main ]; }; then
+            echo "::error::Warm caches on main without a tag."
+            exit 1
+          fi
           if [ -n "$TAG" ]; then
             {
               echo "version=${TAG#v}"
@@ -76,7 +87,7 @@ jobs:
   windows:
     name: Windows x64
     needs: meta
-    if: ${{ !inputs.only || contains(format(',{0},', inputs.only), ',windows,') }}
+    if: ${{ !needs.meta.outputs.only || contains(format(',{0},', needs.meta.outputs.only), ',windows,') }}
     runs-on: windows-latest
     env:
       VERSION: ${{ needs.meta.outputs.version }}
@@ -91,10 +102,8 @@ jobs:
           node-version: 24
           cache: pnpm
 
-      - uses: dtolnay/rust-toolchain@stable
-      - uses: Swatinem/rust-cache@v2
-        with:
-          key: release-windows
+      # Pin the same compiler for warm-ups and tags. A compiler change invalidates Rust caches.
+      - uses: &release-rust dtolnay/rust-toolchain@1.101.0
 
       - run: pnpm install --frozen-lockfile
 
@@ -120,7 +129,7 @@ jobs:
   windows-more:
     name: Windows ${{ matrix.arch }}
     needs: meta
-    if: ${{ !inputs.only || contains(format(',{0},', inputs.only), ',windows-more,') }}
+    if: ${{ !needs.meta.outputs.only || contains(format(',{0},', needs.meta.outputs.only), ',windows-more,') }}
     runs-on: windows-latest
     strategy:
       fail-fast: false
@@ -151,20 +160,31 @@ jobs:
           node-version: 24
           cache: pnpm
 
-      - uses: dtolnay/rust-toolchain@stable
+      - uses: *release-rust
         with:
           targets: ${{ matrix.target }}
       - uses: Swatinem/rust-cache@v2
+        id: rust-cache
         with:
+          # All nine Rust caches exceed the budget. Save only this matrix and Android on main.
+          save-if: &save-cache ${{ github.ref == 'refs/heads/main' && !env.TAG }}
           key: release-windows-${{ matrix.arch }}
 
       - run: pnpm install --frozen-lockfile
+        if: &build-required ${{ env.WARM_CACHE != 'true' || steps.rust-cache.outputs.cache-hit != 'true' }}
+
+      - name: Warm Windows dependencies
+        if: ${{ env.WARM_CACHE == 'true' && steps.rust-cache.outputs.cache-hit != 'true' }}
+        working-directory: apps/raygun
+        run: pnpm tauri build --target ${{ matrix.target }} --no-bundle
 
       - name: Build the installer and the exe
+        if: &regular-build ${{ env.WARM_CACHE != 'true' }}
         working-directory: apps/raygun
         run: pnpm tauri build --target ${{ matrix.target }} --bundles ${{ matrix.bundles }}
 
       - name: Name the files
+        if: *regular-build
         shell: pwsh
         run: |
           $release = "target/${{ matrix.target }}/release"
@@ -177,7 +197,7 @@ jobs:
           Get-ChildItem out
 
       - name: Start the exe
-        if: ${{ matrix.starts }}
+        if: ${{ env.WARM_CACHE != 'true' && matrix.starts }}
         shell: pwsh
         run: |
           $env:RAYGUN_HOME = Join-Path $env:RUNNER_TEMP raygun-home
@@ -204,13 +224,14 @@ jobs:
           if (-not (Select-String -Path (Join-Path $logs 'raygun.*') -Pattern 'the start went well' -Quiet)) { Write-Error "Raygun's log doesn't say its start went well"; exit 1 }
 
       - uses: actions/upload-artifact@v7
+        if: *regular-build
         with:
           name: windows-${{ matrix.arch }}
           path: out/*
           if-no-files-found: error
 
       - uses: actions/upload-artifact@v7
-        if: ${{ !cancelled() && matrix.starts }}
+        if: ${{ !cancelled() && env.WARM_CACHE != 'true' && matrix.starts }}
         with:
           name: screenshots-windows-${{ matrix.arch }}
           path: shots/*
@@ -219,7 +240,7 @@ jobs:
   linux:
     name: Linux ${{ matrix.arch }}
     needs: meta
-    if: ${{ !inputs.only || contains(format(',{0},', inputs.only), ',linux,') }}
+    if: ${{ !needs.meta.outputs.only || contains(format(',{0},', needs.meta.outputs.only), ',linux,') }}
     # Ubuntu 22.04 (glibc 2.35, WebKitGTK 4.1) so the binary runs on older systems too.
     runs-on: ${{ matrix.runner }}
     strategy:
@@ -258,10 +279,7 @@ jobs:
           node-version: 24
           cache: pnpm
 
-      - uses: dtolnay/rust-toolchain@stable
-      - uses: Swatinem/rust-cache@v2
-        with:
-          key: release-linux-${{ matrix.arch }}
+      - uses: *release-rust
 
       - run: pnpm install --frozen-lockfile
 
@@ -313,7 +331,7 @@ jobs:
   linux-riscv64:
     name: Linux riscv64
     needs: meta
-    if: ${{ !inputs.only || contains(format(',{0},', inputs.only), ',linux-riscv64,') }}
+    if: ${{ !needs.meta.outputs.only || contains(format(',{0},', needs.meta.outputs.only), ',linux-riscv64,') }}
     # Cross-compiled against Ubuntu's riscv64 ports (no riscv64 runners); no AppImage (linuxdeploy
     # has no riscv64 build) and no start test. Ubuntu 24.04 (glibc 2.39): 22.04's riscv64 ports
     # lag its amd64 updates, and a library must have one version for both. In a plain container,
@@ -384,12 +402,9 @@ jobs:
           node-version: 24
           cache: pnpm
 
-      - uses: dtolnay/rust-toolchain@stable
+      - uses: *release-rust
         with:
           targets: riscv64gc-unknown-linux-gnu
-      - uses: Swatinem/rust-cache@v2
-        with:
-          key: release-linux-riscv64
 
       - run: pnpm install --frozen-lockfile
 
@@ -416,7 +431,7 @@ jobs:
   macos:
     name: macOS ${{ matrix.arch }}
     needs: meta
-    if: ${{ !inputs.only || contains(format(',{0},', inputs.only), ',macos,') }}
+    if: ${{ !needs.meta.outputs.only || contains(format(',{0},', needs.meta.outputs.only), ',macos,') }}
     # Both built on Apple silicon runners (Intel cross-compiled). Not signed or notarized: the first
     # start needs right-click → Open (or `xattr -dr com.apple.quarantine Raygun.app`).
     runs-on: macos-15
@@ -441,12 +456,9 @@ jobs:
           node-version: 24
           cache: pnpm
 
-      - uses: dtolnay/rust-toolchain@stable
+      - uses: *release-rust
         with:
           targets: ${{ matrix.target }}
-      - uses: Swatinem/rust-cache@v2
-        with:
-          key: release-macos-${{ matrix.arch }}
 
       - run: pnpm install --frozen-lockfile
 
@@ -502,7 +514,7 @@ jobs:
   flatpak:
     name: Flatpak ${{ matrix.arch }}
     needs: [meta, linux]
-    if: ${{ !cancelled() && (!inputs.only || contains(format(',{0},', inputs.only), ',flatpak,')) }}
+    if: ${{ !cancelled() && needs.meta.result == 'success' && (!needs.meta.outputs.only || contains(format(',{0},', needs.meta.outputs.only), ',flatpak,')) }}
     # The deb of the Linux job, repackaged on the GNOME runtime (packaging/flatpak).
     runs-on: ${{ matrix.runner }}
     container:
@@ -568,7 +580,7 @@ jobs:
   arch:
     name: Arch Linux ${{ matrix.arch }}
     needs: [meta, linux]
-    if: ${{ !cancelled() && (!inputs.only || contains(format(',{0},', inputs.only), ',arch,')) }}
+    if: ${{ !cancelled() && needs.meta.result == 'success' && (!needs.meta.outputs.only || contains(format(',{0},', needs.meta.outputs.only), ',arch,')) }}
     # packaging/arch/PKGBUILD over the Linux job's deb (also what CachyOS and other Arch-based
     # systems install). The x86_64 package is installed with pacman and started.
     runs-on: ubuntu-24.04
@@ -642,7 +654,7 @@ jobs:
     needs: meta
     # Experimental, so only when asked for by name (`only: freebsd`): librqbit (torrents) doesn't
     # build for FreeBSD yet (docs/PLATFORMS.md).
-    if: ${{ contains(format(',{0},', inputs.only), ',freebsd,') }}
+    if: ${{ contains(format(',{0},', needs.meta.outputs.only), ',freebsd,') }}
     # Built in a FreeBSD VM (Tauri's CLI has no FreeBSD build, so cargo builds it and the pages are
     # built here first). A tarball: the binary, its desktop entry and icon; it needs the packages
     # listed in its README. Thin LTO keeps the VM's build within the job's time.
@@ -706,7 +718,7 @@ jobs:
   android:
     name: Android
     needs: meta
-    if: ${{ !inputs.only || contains(format(',{0},', inputs.only), ',android,') }}
+    if: ${{ !needs.meta.outputs.only || contains(format(',{0},', needs.meta.outputs.only), ',android,') }}
     runs-on: ubuntu-24.04
     env:
       NDK_VERSION: 28.2.13676358
@@ -722,16 +734,19 @@ jobs:
           node-version: 24
           cache: pnpm
 
-      - uses: dtolnay/rust-toolchain@stable
+      - uses: *release-rust
         with:
           targets: aarch64-linux-android, x86_64-linux-android
       - uses: Swatinem/rust-cache@v2
+        id: rust-cache
         with:
+          save-if: *save-cache
           key: release-android
 
       # Gradle's downloads (its own distribution, plugins, libraries) come from the cache: fewer
       # requests to Maven Central, which answers busy runners with 429.
       - uses: actions/setup-java@v6
+        if: *build-required
         with:
           distribution: temurin
           java-version: 21
@@ -742,12 +757,22 @@ jobs:
             plugins-mobile/**/*.gradle*
 
       - uses: android-actions/setup-android@v4
+        if: *build-required
       - name: Install Android platform and NDK
+        if: *build-required
         run: sdkmanager "platforms;android-37.0" "build-tools;37.0.0" "ndk;${NDK_VERSION}"
 
       - run: pnpm install --frozen-lockfile
+        if: *build-required
+
+      - name: Warm both Android targets without the signing key
+        if: ${{ env.WARM_CACHE == 'true' && steps.rust-cache.outputs.cache-hit != 'true' }}
+        run: |
+          export NDK_HOME="$ANDROID_HOME/ndk/$NDK_VERSION"
+          pnpm android:build --apk --target aarch64 --target x86_64
 
       - name: Signing key from the repository's secrets
+        if: *regular-build
         env:
           KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
           KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
@@ -768,6 +793,7 @@ jobs:
           } > "$android/keystore.properties"
 
       - name: Build the APKs (one for every phone, and one per processor)
+        if: *regular-build
         run: |
           export NDK_HOME="$ANDROID_HOME/ndk/$NDK_VERSION"
           apks=apps/raygun/src-tauri/gen/android/app/build/outputs/apk
@@ -786,11 +812,13 @@ jobs:
           ls -la out
 
       - name: Check the signature
+        if: *regular-build
         run: |
           apksigner=$(ls "$ANDROID_HOME"/build-tools/*/apksigner | tail -1)
           for apk in out/*.apk; do "$apksigner" verify --print-certs "$apk" | head -3; done
 
       - uses: actions/upload-artifact@v7
+        if: *regular-build
         with:
           name: android
           path: out/*

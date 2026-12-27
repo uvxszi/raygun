@@ -41,6 +41,23 @@ picks jobs (`windows,windows-more,linux,linux-riscv64,macos,flatpak,arch,android
 only when named). `flatpak` and `arch` repackage the `linux` job's
 debs, so they need it in the same run.
 
+## Release build cache
+
+The slowest builds are Android and Windows x86 and ARM64. On Mondays and Thursdays the release
+workflow refreshes their Rust dependency caches on `main`. It skips compilation on an exact cache
+hit. Warm-ups use neither the Android signing key nor any release uploads. All regular builds still
+compile the app, even with a cache hit.
+
+GitHub lets a tag read the default branch's caches. Each new tag would otherwise save copies
+that later tags cannot reuse. The three priority caches take about 4.7 GB combined, leaving room
+for regular CI, pnpm and Gradle. All nine Rust release caches together exceeded 12 GB.
+
+To change the release compiler, update the `release-rust` anchor in `.github/workflows/release.yml`.
+Regular CI tracks stable Rust separately. After a compiler or major dependency change, refresh
+the caches before tagging with `gh workflow run release.yml --ref main -f only=warm-cache`.
+Wait for that run to finish. Check the Rust cache step for an exact hit or restored dependencies
+on the next build. A cold cache only costs time.
+
 ## Updates
 
 | Copy | How it updates |
