@@ -10,7 +10,7 @@
 use std::collections::{HashMap, HashSet};
 
 use raygun_db::collections::SavedRef;
-use raygun_model::{SavedSong, TrackQuery, TrackSaves};
+use raygun_model::{MediaSource, SavedSong, TrackInput, TrackQuery, TrackSaves};
 use raygun_resolver::normalize;
 
 /// Words that make what follows " - " in a title a decoration rather than part of the name, as
@@ -49,6 +49,38 @@ const DECORATIONS: &[&str] = &[
 ];
 
 const SEPARATORS: [&str; 3] = [" - ", " – ", " — "];
+
+/// Shared with music/trackKey.ts. A directory id is scoped to its provider.
+/// Prefix the provider with its UTF-8 byte length so delimiters inside ids are unambiguous.
+pub fn station_key(source: Option<&MediaSource>) -> Option<String> {
+    let MediaSource::Station {
+        url,
+        station_id,
+        provider_id,
+        ..
+    } = source?
+    else {
+        return None;
+    };
+    match (provider_id.as_deref(), station_id.as_deref()) {
+        (Some(provider), Some(id)) if !provider.is_empty() && !id.is_empty() => {
+            Some(format!("station:id:{}:{provider}:{id}", provider.len()))
+        }
+        _ => Some(format!("station:url:{url}")),
+    }
+}
+
+pub fn stored_station(text: Option<&str>) -> Option<String> {
+    let source = serde_json::from_str::<MediaSource>(text?).ok()?;
+    station_key(Some(&source))
+}
+
+pub fn input_keys(track: &TrackInput) -> Vec<String> {
+    station_key(track.source.as_ref()).map_or_else(
+        || keys_of(&track.title, track.artist.as_deref()),
+        |key| vec![key],
+    )
+}
 
 fn is_year(word: &str) -> bool {
     word.len() == 4
@@ -113,6 +145,9 @@ pub fn keys_of(title: &str, artist: Option<&str>) -> Vec<String> {
 pub fn same_song(a: &str, b: &str) -> bool {
     if a == b {
         return true;
+    }
+    if a.starts_with("station:") || b.starts_with("station:") {
+        return false;
     }
     let (Some((artist_a, title_a)), Some((artist_b, title_b))) =
         (a.split_once('|'), b.split_once('|'))
@@ -190,6 +225,9 @@ pub fn row_keys(
     shown: Option<(String, Option<String>)>,
 ) -> Vec<String> {
     let mut keys = vec![track_key.to_owned()];
+    if track_key.starts_with("station:") {
+        return keys;
+    }
     let mut add = |more: Vec<String>| {
         for key in more {
             if !keys.contains(&key) {
@@ -229,6 +267,9 @@ impl SavedIndex {
         let rows: Vec<(SavedRef, Vec<String>)> = rows
             .into_iter()
             .map(|row| {
+                if let Some(key) = stored_station(row.source.as_deref()) {
+                    return (row, vec![key]);
+                }
                 let keys = row_keys(
                     &row.track_key,
                     &row.title,
@@ -335,9 +376,13 @@ impl SavedIndex {
         let mut songs: Vec<SavedSong> = Vec::new();
         let mut places: HashMap<&str, usize> = HashMap::new();
         for (row, keys) in &self.rows {
-            let at = *places.entry(row.track_key.as_str()).or_insert_with(|| {
+            let identity = keys
+                .first()
+                .filter(|key| key.starts_with("station:"))
+                .unwrap_or(&row.track_key);
+            let at = *places.entry(identity.as_str()).or_insert_with(|| {
                 songs.push(SavedSong {
-                    track_key: row.track_key.clone(),
+                    track_key: identity.clone(),
                     song_keys: Vec::new(),
                     favorite: false,
                     playlist_ids: Vec::new(),
@@ -389,7 +434,8 @@ impl SavedIndex {
                 }
                 continue;
             }
-            let expected = track_key(&row.title, row.artist.as_deref());
+            let expected = stored_station(row.source.as_deref())
+                .unwrap_or_else(|| track_key(&row.title, row.artist.as_deref()));
             if row.track_key != expected {
                 let change = (row.id.clone(), expected);
                 if row.is_favorite() {
@@ -435,6 +481,26 @@ mod tests {
             added_at: 0,
             source: None,
         }
+    }
+
+    #[test]
+    fn old_station_rows_recover_their_ids_and_never_match_song_names() {
+        let rows = ["one", "two"].map(|id| {
+            let mut row = saved(id, None, "Jazz FM (London)", None);
+            row.source = Some(serde_json::json!({"kind":"station","url":"https://radio.example/live","stationId":id,"providerId":"p"}).to_string());
+            row
+        });
+        let index = SavedIndex::new(rows.into(), |_| None);
+        assert_eq!(index.songs().len(), 2);
+        assert_eq!(index.copies(&["station:id:1:p:one".into()])[0].id, "one");
+        assert!(index.copies(&keys_of("Jazz FM", None)).is_empty());
+        let plan = index.repair();
+        assert!(plan.drop_favorites.is_empty());
+        assert_eq!(plan.rekey_favorites.len(), 2);
+        assert_eq!(
+            stored_station(Some(r#"{"kind":"station","url":"https://a.example/live"}"#)).as_deref(),
+            Some("station:url:https://a.example/live")
+        );
     }
 
     #[test]

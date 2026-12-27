@@ -9,11 +9,11 @@ import { useHasProvider } from '../extensions/useExtensions';
 import { StationResults } from '../radio/StationResults';
 import { RADIO_TABS } from '../radio/radioTabs';
 import type { RadioSearch, RadioTab } from '../radio/radioTabs';
-import { RADIO_KINDS, useRadioFacets } from '../radio/useRadio';
-import { NoSources } from '../search/NoSources';
+import { useRadioFacets } from '../radio/useRadio';
+import { StationLibrary } from '../radio/StationLibrary';
+import { RadioSetup } from '../radio/RadioSetup';
 import { searchLink } from '../search/searchTypes';
 import { ListSearchField } from '../shell/ListSearchField';
-import { NeedsSetupNote } from '../shell/NeedsSetupNote';
 import { SourceIssue } from '../shell/SourceIssue';
 import { Tabs } from '../shell/Tabs';
 import { TopBarAction } from '../shell/TopBar';
@@ -119,6 +119,7 @@ export const RadioPage: FC = () => {
           />
         }
       />
+      {!(facet && value) && <StationLibrary />}
       {!(facet && value) && (
         <Tabs
           label={t('radio.title')}
@@ -133,10 +134,7 @@ export const RadioPage: FC = () => {
         />
       )}
       {hasSource === false ? (
-        <>
-          <NoSources label={t('radio.noSources')} />
-          <NeedsSetupNote kinds={RADIO_KINDS} />
-        </>
+        <RadioSetup />
       ) : list ? (
         <StationResults list={list} label={t(`radio.tabs.${tab}`)} />
       ) : facet && value ? (

@@ -11,6 +11,14 @@
     },
     "test": {
       "outputs": []
+    },
+    "@raygun/web-relay#test": {
+      "inputs": [
+        "$TURBO_DEFAULT$",
+        "$TURBO_ROOT$/extensions/*/raygun-extension.json",
+        "$TURBO_ROOT$/extensions/*/src/**"
+      ],
+      "outputs": []
     }
   }
 }

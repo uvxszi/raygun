@@ -124,6 +124,36 @@ describe('Downloads → Files', () => {
     expect(screen.getByRole('listitem', { name: 'book.pdf' })).toBeInTheDocument();
   });
 
+  it('returns to the original page, saves another copy and clears only finished entries', async () => {
+    const user = userEvent.setup();
+    const saved = file({ state: 'done', pageUrl: 'https://archive.org/details/book' });
+    const active = file({
+      id: 'active',
+      name: 'current.zip',
+      pageUrl: 'https://archive.org/details/current',
+    });
+    commands.websiteDownloads.mockResolvedValue([
+      saved,
+      active,
+      file({ id: 'failed', name: 'failed.zip', state: 'failed' }),
+    ]);
+    await AppShellWrapper.mount('/downloads?tab=files');
+    const row = await screen.findByRole('listitem', { name: 'book.pdf' });
+    await user.click(within(row).getByRole('button', { name: 'Go to page' }));
+    expect(commands.websiteDownloadPage).toHaveBeenCalledWith('f1');
+    await user.click(within(row).getByRole('button', { name: 'Redownload' }));
+    expect(commands.websiteDownloadRedownload).toHaveBeenCalledWith('f1');
+    commands.websiteDownloads.mockResolvedValue([active]);
+    await user.click(screen.getByRole('button', { name: 'Clear all' }));
+    expect(commands.websiteDownloadClear).toHaveBeenCalledWith(['f1', 'failed']);
+    expect(commands.websiteDownloadRemove).not.toHaveBeenCalled();
+    expect(commands.websiteDownloadCancel).not.toHaveBeenCalled();
+    const current = await screen.findByRole('listitem', { name: 'current.zip' });
+    await user.click(within(current).getByRole('button', { name: 'Go to page' }));
+    expect(commands.websiteDownloadPage).toHaveBeenLastCalledWith('active');
+    expect(within(current).queryByRole('button', { name: 'Redownload' })).not.toBeInTheDocument();
+  });
+
   it('shows an empty list plainly', async () => {
     await AppShellWrapper.mount('/downloads?tab=files');
     expect(await screen.findByText('No files from websites yet')).toBeInTheDocument();

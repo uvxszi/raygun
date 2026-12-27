@@ -59,6 +59,7 @@ fn station_of(
         codec: station.codec,
         bitrate_kbps: station.bitrate_kbps,
         hls: station.hls,
+        alternates: vec![],
         votes: station.votes,
         clicks: station.clicks,
     }
@@ -73,7 +74,9 @@ fn join_pages(pages: Vec<(Vec<RadioStation>, bool)>) -> (Vec<RadioStation>, bool
     for (page, more) in pages {
         has_more |= more;
         for station in page {
-            if seen.insert(station.url.trim_end_matches('/').to_lowercase()) {
+            let key =
+                tauri::Url::parse(&station.url).map_or_else(|_| station.url.clone(), String::from);
+            if seen.insert(key.trim_end_matches('/').to_owned()) {
                 stations.push(station);
             }
         }
@@ -274,6 +277,7 @@ mod tests {
             codec: None,
             bitrate_kbps: None,
             hls: false,
+            alternates: vec![],
             votes: None,
             clicks: None,
         }

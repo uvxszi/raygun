@@ -11,11 +11,14 @@
 //! ([`browser`]).
 
 pub mod browser;
+mod choices;
 pub mod dash;
 #[cfg(not(target_os = "android"))]
 pub mod desktop;
 pub mod fetch;
+mod history;
 pub mod names;
+mod recording;
 #[cfg(test)]
 mod tests;
 pub mod video;
@@ -89,6 +92,9 @@ pub struct FileRequest {
     /// The page that started it.
     #[serde(default)]
     pub referer: Option<String>,
+    /// Top-level page, when a video was embedded in a different frame.
+    #[serde(default)]
+    pub page_url: Option<String>,
     #[serde(default)]
     pub cookies: Option<String>,
     #[serde(default)]
@@ -112,6 +118,9 @@ pub struct FileRequest {
     /// its title.
     #[serde(default)]
     pub video: Option<VideoPick>,
+    /// The person picked an image. Verify the downloaded format before placing it.
+    #[serde(default)]
+    pub image: bool,
 }
 
 impl FileRequest {
@@ -143,12 +152,17 @@ pub struct Stored {
     /// The finished file: its path (desktop) or content URI (Android).
     #[serde(default)]
     saved: Option<String>,
+    /// Older versions only recorded creation time.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    finished_at: Option<i64>,
     /// The browser's name for it, when the browser started it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     ticket: Option<String>,
     /// The picked video, when it's more than its file as it is.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     video: Option<VideoPick>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    image: bool,
 }
 
 struct Entry {
@@ -163,6 +177,7 @@ pub struct WebsiteDownloadService {
     partials: PathBuf,
     client: reqwest::Client,
     entries: Mutex<Vec<Entry>>,
+    choices: Mutex<choices::Choices>,
     /// Wakes the task that stores the list.
     save: Notify,
     /// Finished files are put in place one at a time, so two never take the same name.
@@ -178,10 +193,16 @@ impl WebsiteDownloadService {
             partials: dir,
             client,
             entries: Mutex::new(Vec::new()),
+            choices: Mutex::default(),
             save: Notify::new(),
             placing: Mutex::new(()),
             feed: browser::Feed::default(),
         })
+    }
+
+    #[cfg(not(target_os = "android"))]
+    pub(crate) fn player_folder(&self) -> PathBuf {
+        self.partials.join(fetch::LOCAL_FILES)
     }
 
     fn db(&self) -> Arc<raygun_db::Db> {
@@ -195,6 +216,7 @@ impl WebsiteDownloadService {
         tauri::async_runtime::spawn(async move { feed.feed().await });
         let service = self.clone();
         tauri::async_runtime::spawn(async move {
+            service.read_choices().await;
             let kept: Vec<Stored> = raygun_db::local_value(&service.db(), STORE_KEY)
                 .await
                 .ok()
@@ -210,6 +232,7 @@ impl WebsiteDownloadService {
                         if stored.item.state == WebsiteDownloadState::Downloading {
                             stored.item.state = WebsiteDownloadState::Queued;
                         }
+                        stored.refresh_page();
                         stored.item.bytes_per_second = None;
                         Entry {
                             stored,
@@ -225,6 +248,13 @@ impl WebsiteDownloadService {
             service.changed("");
             service.sweep();
             service.pump();
+            let history = service.clone();
+            tauri::async_runtime::spawn(async move {
+                loop {
+                    history.prune_missing().await;
+                    tokio::time::sleep(Duration::from_secs(6 * 3600)).await;
+                }
+            });
             // A browser open before Raygun started hands over what it couldn't yet, and asks to
             // be told again.
             browser_platform::hello(&service.app).await;
@@ -232,6 +262,7 @@ impl WebsiteDownloadService {
                 service.save.notified().await;
                 // Coalesces a burst of changes.
                 tokio::time::sleep(Duration::from_millis(300)).await;
+                service.write_choices().await;
                 let snapshot: Vec<Stored> = service
                     .entries
                     .lock()
@@ -284,8 +315,9 @@ impl WebsiteDownloadService {
             request.size = request.size.filter(|_| video.plain());
         }
         let site = request
-            .referer
+            .page_url
             .as_deref()
+            .or(request.referer.as_deref())
             .or(Some(request.url.as_str()))
             .and_then(|address| url::Url::parse(address).ok())
             .and_then(|address| address.host_str().map(str::to_owned));
@@ -295,6 +327,8 @@ impl WebsiteDownloadService {
             name,
             mime: request.mime.clone().filter(|mime| !mime.is_empty()),
             site,
+            page_url: request.page_url,
+            page_only: false,
             state: WebsiteDownloadState::Queued,
             done_bytes: 0.0,
             total_bytes: request.size.filter(|size| *size > 0.0),
@@ -313,6 +347,19 @@ impl WebsiteDownloadService {
             cookies: request.cookies,
             local_file: request.local_file,
         };
+        if let Some(pick) = request.video.as_ref()
+            && origin.url != "blob:raygun-player"
+            && !matches!(pick.pick, video::Pick::Page { .. })
+            && let Some(page) = item.page_url.as_deref().or(origin.referer.as_deref())
+            && !crate::privacy::incognito(&self.app)
+        {
+            self.choices.lock().expect("choices poisoned").remember(
+                page,
+                &pick.quality,
+                pick.format,
+                &request.destination,
+            );
+        }
         let video = match request.video {
             Some(video) if video.plain() => {
                 origin = video.origin(&origin);
@@ -320,15 +367,18 @@ impl WebsiteDownloadService {
             }
             video => video,
         };
-        let stored = Stored {
+        let mut stored = Stored {
             item,
+            finished_at: None,
             origin,
             destination: request.destination,
             validator: Validator::default(),
             saved: None,
             ticket: request.ticket.filter(|ticket| !ticket.is_empty()),
             video,
+            image: request.image,
         };
+        stored.refresh_page();
         {
             let mut entries = self.entries.lock().expect("downloads poisoned");
             entries.insert(
@@ -517,6 +567,8 @@ impl WebsiteDownloadService {
 
     /// Parts no download owns any more (the app ended while one was being removed) go.
     fn sweep(&self) {
+        #[cfg(not(target_os = "android"))]
+        fetch::sweep_recordings(&self.player_folder());
         let known: Vec<String> = self.list().into_iter().map(|item| item.id).collect();
         let Ok(folder) = std::fs::read_dir(&self.partials) else {
             return;
@@ -566,9 +618,10 @@ impl WebsiteDownloadService {
         {
             let mut entries = self.entries.lock().expect("downloads poisoned");
             for record in records {
-                let Ok(stored) = serde_json::from_value::<Stored>(record.clone()) else {
+                let Ok(mut stored) = serde_json::from_value::<Stored>(record.clone()) else {
                     continue;
                 };
+                stored.refresh_page();
                 let known = entries
                     .iter()
                     .any(|entry| entry.stored.item.id == stored.item.id);
@@ -628,6 +681,17 @@ impl WebsiteDownloadService {
             browser::BrowserAsk::Cancel { ticket } => {
                 if let Some((id, _)) = self.by_ticket(&ticket) {
                     self.cancel(&id);
+                }
+            }
+            browser::BrowserAsk::Clear { tickets } => {
+                self.clear_tickets(&tickets);
+            }
+            browser::BrowserAsk::Redownload { ticket } => {
+                if let Some((id, _)) = self.by_ticket(&ticket)
+                    && let Err(error) = self.redownload(&id)
+                {
+                    tracing::info!(%error, "a browser download couldn't be repeated");
+                    self.feed.touch(&id);
                 }
             }
             browser::BrowserAsk::Retry { ticket } => {
@@ -761,13 +825,29 @@ impl WebsiteDownloadService {
                 let service = self.clone();
                 let name = stored.item.name.clone();
                 let destination = stored.destination.clone();
+                let picture = stored.image;
+                let recorded_mp4 = !picture
+                    && stored.origin.url == "blob:raygun-player"
+                    && stored.origin.local_file.is_some()
+                    && name.ends_with(".mp4");
                 let placed = tauri::async_runtime::spawn_blocking(move || {
-                    service.place(&partial, &name, &mime, &destination)
+                    if recorded_mp4 {
+                        recording::finish(&partial)
+                            .map_err(|e| format!("Couldn't finish the recording: {e}"))?;
+                    }
+                    let (name, mime) = if picture {
+                        names::verified_image(&partial, &name)?
+                    } else {
+                        (name, mime)
+                    };
+                    service
+                        .place(&partial, &name, &mime, &destination)
+                        .map(|placed| (placed, mime))
                 })
                 .await
                 .map_err(|error| error.to_string())
                 .and_then(|placed| placed);
-                placed.map(|placed| (placed, fetched.bytes))
+                placed.map(|(placed, mime)| (placed, fetched.bytes, mime))
             }
             Err(failure) => Err(match failure {
                 Failure::Cancelled => String::new(),
@@ -782,13 +862,17 @@ impl WebsiteDownloadService {
             item.bytes_per_second = None;
             item.converting = None;
             match outcome {
-                Ok((placed, bytes)) => {
+                Ok((placed, bytes, mime)) => {
                     item.state = WebsiteDownloadState::Done;
+                    if stored.image {
+                        item.mime = Some(mime);
+                    }
                     item.name = placed.name;
                     item.shown = Some(placed.shown);
                     item.done_bytes = bytes as f64;
                     item.total_bytes = Some(bytes as f64);
                     entry.stored.saved = Some(placed.saved);
+                    entry.stored.finished_at = Some(now_ms());
                 }
                 Err(_) if cancelled => {
                     item.state = WebsiteDownloadState::Cancelled;
@@ -822,16 +906,44 @@ impl WebsiteDownloadService {
 
         let id = stored.item.id.clone();
         let dir = self.parts(&id);
-        let file = video::fetch(
-            &self.client,
-            video,
-            &stored.origin,
-            &dir,
-            validator,
-            cancel,
-            progress,
-        )
-        .await?;
+        let file = match &video.pick {
+            video::Pick::Page { url } => {
+                let service = self
+                    .app
+                    .try_state::<Arc<crate::ytdlp::YtDlpService>>()
+                    .ok_or_else(|| {
+                        Failure::Permanent("The page downloader isn't available".into())
+                    })?;
+                let stop = Arc::new(Notify::new());
+                let report = Mutex::new(self.progress(&id));
+                let download =
+                    service.fetch_page_video(url, &dir, stop.clone(), move |done, total| {
+                        report.lock().expect("progress poisoned")(done, total);
+                    });
+                tokio::pin!(download);
+                tokio::select! {
+                    biased;
+                    () = fetch::cancelled(cancel) => {
+                        stop.notify_one();
+                        let _ = download.await;
+                        return Err(Failure::Cancelled);
+                    }
+                    result = &mut download => result.map_err(Failure::Permanent)?,
+                }
+            }
+            _ => {
+                video::fetch(
+                    &self.client,
+                    video,
+                    &stored.origin,
+                    &dir,
+                    validator,
+                    cancel,
+                    progress,
+                )
+                .await?
+            }
+        };
         let kbps = exports::mp3_kbps(&self.app).await;
         // A stream is always made into a file.
         let target = video
@@ -903,7 +1015,11 @@ impl WebsiteDownloadService {
             .await
             .map(|settings| settings.video_player.preferred_resolution)
             .unwrap_or_default();
-        video::inspect(&self.client, ask, preferred).await
+        let mut answer = video::inspect(&self.client, ask, preferred).await;
+        let kbps = crate::export::video::mp3_kbps(&self.app).await;
+        let previous = self.last_choice(ask.page_url.as_deref().unwrap_or(&ask.page));
+        answer.customize(previous, kbps);
+        answer
     }
 
     /// The progress callback for one run: the entry's bytes and speed, sent at most 4× a second.
@@ -1024,14 +1140,32 @@ fn trim(entries: &mut Vec<Entry>) {
 #[cfg_attr(target_os = "android", allow(dead_code))]
 pub fn move_into(partial: &Path, dir: &Path, name: &str) -> std::io::Result<PathBuf> {
     std::fs::create_dir_all(dir)?;
-    let name = names::unique_name(name, |candidate| dir.join(candidate).exists());
-    let path = dir.join(name);
-    if std::fs::rename(partial, &path).is_err() {
-        // Another drive: copied, then the partial goes.
-        std::fs::copy(partial, &path)?;
+    // Checking for a free name and then renaming can overwrite a file created in between.
+    // A hard link publishes the finished bytes in one step on the same volume. When the
+    // destination cannot link, reserve it exclusively before copying across volumes.
+    for candidate in names::save_names(name) {
+        let path = dir.join(candidate);
+        match std::fs::hard_link(partial, &path) {
+            Ok(()) => {}
+            Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => continue,
+            Err(_) => {
+                let mut source = std::fs::File::open(partial)?;
+                let mut target = match std::fs::File::create_new(&path) {
+                    Ok(file) => file,
+                    Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => continue,
+                    Err(error) => return Err(error),
+                };
+                if let Err(error) = std::io::copy(&mut source, &mut target) {
+                    drop(target);
+                    let _ = std::fs::remove_file(&path);
+                    return Err(error);
+                }
+            }
+        }
         let _ = std::fs::remove_file(partial);
+        return Ok(path);
     }
-    Ok(path)
+    Err(std::io::ErrorKind::AlreadyExists.into())
 }
 
 /// Opens a file in its default app. The path is one argument, no shell.
@@ -1222,6 +1356,44 @@ pub fn website_downloads(
     service: tauri::State<'_, Arc<WebsiteDownloadService>>,
 ) -> Vec<WebsiteDownload> {
     service.list()
+}
+
+/// Clears the selected finished entries only. Never removes the saved files.
+#[tauri::command]
+#[specta::specta]
+pub fn website_download_clear(
+    service: tauri::State<'_, Arc<WebsiteDownloadService>>,
+    ids: Vec<String>,
+) -> u32 {
+    service.clear_ids(&ids)
+}
+
+/// Makes a new copy without changing the previous saved file.
+#[tauri::command]
+#[specta::specta]
+pub fn website_download_redownload(
+    service: tauri::State<'_, Arc<WebsiteDownloadService>>,
+    id: String,
+) -> Result<String, String> {
+    service.inner().redownload(&id)
+}
+
+/// Returns to the source page in the built-in browser.
+#[tauri::command]
+#[specta::specta]
+pub async fn website_download_page(
+    websites: tauri::State<'_, Arc<crate::websites::WebsiteService>>,
+    service: tauri::State<'_, Arc<WebsiteDownloadService>>,
+    id: String,
+) -> Result<(), String> {
+    let page = service
+        .update(&id, |entry| entry.stored.item.page_url.clone())
+        .flatten()
+        .ok_or("This download has no original page")?;
+    websites
+        .inner()
+        .open_page(&format!("{}downloads", crate::websites::PAGE_PREFIX), &page)
+        .await
 }
 
 /// Stops a file download.

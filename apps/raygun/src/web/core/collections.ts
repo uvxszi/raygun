@@ -15,7 +15,7 @@ import type {
   TrackSaves,
 } from '@raygun/bindings';
 
-import { keysOf, sameSong, trackKey } from '../../music/trackKey';
+import { keysOf, sameSong, stationKey, trackKey } from '../../music/trackKey';
 import { SyncedRows, fail, uuidV7Of } from './context';
 import type { CoreContext, SyncedRow } from './context';
 
@@ -63,6 +63,11 @@ export const portableUrl = (url: string) => {
 /** A source that means the same on another device. */
 const portable = (source: MediaSource): MediaSource | null => {
   if (source.kind === 'url') return portableUrl(source.url) ? source : null;
+  if (source.kind === 'station' && portableUrl(source.url)) {
+    return source.alternates?.length
+      ? { ...source, alternates: source.alternates.filter((stream) => portableUrl(stream.url)) }
+      : source;
+  }
   if (source.kind === 'youTube') return source;
   return null;
 };
@@ -79,7 +84,7 @@ const storedSource = (source: MediaSource, title: string, artist: string | null)
 export const fieldsOf = (track: TrackInput): TrackColumns => {
   const source = track.source ? storedSource(track.source, track.title, track.artist) : null;
   return {
-    track_key: trackKey(track.title, track.artist),
+    track_key: stationKey(source) ?? trackKey(track.title, track.artist),
     title: track.title,
     artist: track.artist,
     album: track.album,
@@ -98,6 +103,11 @@ const savedSource = (text: string | null): MediaSource | null => {
   } catch {
     return null;
   }
+};
+
+const rowKeys = (row: TrackColumns) => {
+  const station = stationKey(savedSource(row.source));
+  return station ? [station] : [...new Set([row.track_key, ...keysOf(row.title, row.artist)])];
 };
 
 /** A saved song as a queue item: its stream, else a lookup for the resolver. */
@@ -185,7 +195,7 @@ export class CollectionsService {
 
   private saved(row: TrackColumns, addedAt: number | null, counts: Map<string, number>) {
     const track: SavedTrack = {
-      trackKey: row.track_key,
+      trackKey: stationKey(savedSource(row.source)) ?? row.track_key,
       title: row.title,
       artist: row.artist,
       album: row.album,
@@ -215,12 +225,13 @@ export class CollectionsService {
     ];
     return rows.map((copy) => ({
       ...copy,
-      keys: [...new Set([copy.row.track_key, ...keysOf(copy.row.title, copy.row.artist)])],
+      keys: rowKeys(copy.row),
     }));
   }
 
-  private copiesOf(track: { title: string; artist: string | null }) {
-    const wanted = keysOf(track.title, track.artist);
+  private copiesOf(track: Pick<TrackInput, 'title' | 'artist' | 'source'>) {
+    const station = stationKey(track.source);
+    const wanted = station ? [station] : keysOf(track.title, track.artist);
     return this.copies().filter((copy) =>
       copy.keys.some((key) => wanted.some((other) => sameSong(key, other))),
     );
@@ -248,8 +259,9 @@ export class CollectionsService {
   savedIndex(): SavedSong[] {
     const songs = new Map<string, SavedSong>();
     for (const copy of this.copies()) {
-      const song = songs.get(copy.row.track_key) ?? {
-        trackKey: copy.row.track_key,
+      const key = copy.keys[0] ?? copy.row.track_key;
+      const song = songs.get(key) ?? {
+        trackKey: key,
         songKeys: [],
         favorite: false,
         playlistIds: [],
@@ -257,7 +269,7 @@ export class CollectionsService {
       song.songKeys = [...new Set([...song.songKeys, ...copy.keys])];
       if (copy.playlistId === null) song.favorite = true;
       else if (!song.playlistIds.includes(copy.playlistId)) song.playlistIds.push(copy.playlistId);
-      songs.set(copy.row.track_key, song);
+      songs.set(key, song);
     }
     return [...songs.values()];
   }
@@ -475,7 +487,7 @@ export class CollectionsService {
     const seen: string[][] = [];
     for (const id of ids) {
       for (const item of this.itemsOf(id)) {
-        const keys = [item.track_key, ...keysOf(item.title, item.artist)];
+        const keys = rowKeys(item);
         const known = seen.some((other) =>
           other.some((key) => keys.some((mine) => sameSong(key, mine))),
         );

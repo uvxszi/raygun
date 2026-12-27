@@ -14,6 +14,7 @@ import {
   useDisconnect,
   useForgetDevice,
 } from '../connect/useConnect';
+import { DownloadDestination } from '../downloads/DownloadDestination';
 import { unwrapResult } from '../lib/commandResult';
 import { usePlatform } from '../lib/usePlatform';
 import { useLocalNetworkGate } from '../network/useLocalNetworkGate';
@@ -119,10 +120,18 @@ const ConnectSheet: FC<{ onClose: () => void }> = ({ onClose }) => {
         )}
         <div className="min-w-0 flex-1">
           <p className="text-primary truncate text-base font-semibold">
-            {session ? session.deviceName : status?.thisDevice || t('connect.thisDevice')}
+            {session
+              ? session.deviceName
+              : platform === 'web'
+                ? t('destination.here')
+                : status?.thisDevice || t('connect.thisDevice')}
           </p>
           <p className="text-muted text-sm">
-            {session ? t('connect.playingThere') : t('connect.playingHere')}
+            {session
+              ? t('connect.playingThere')
+              : platform === 'web'
+                ? t('destination.local')
+                : t('connect.playingHere')}
           </p>
         </div>
         {session && (
@@ -137,6 +146,7 @@ const ConnectSheet: FC<{ onClose: () => void }> = ({ onClose }) => {
         )}
       </div>
       {/* Where this device's sound comes out (M46.43), while it plays here. */}
+      <DownloadDestination />
       {!session && <AudioOutputs />}
 
       <h3 className={HEADING}>{t('connect.selectDevice')}</h3>

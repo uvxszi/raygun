@@ -34,9 +34,9 @@ export const commands = {
 	/**  Remembers where a play started (the page the user played from), for Home's Your music. */
 	recentContextsAdd: (context: PlayContext) => typedError<null, string>(__TAURI_INVOKE("recent_contexts_add", { context })),
 	/**  Current player state. Afterwards, changes arrive as `PlaybackStateEvent`. */
-	playbackGetState: () => __TAURI_INVOKE<PlaybackState>("playback_get_state"),
+	playbackGetState: () => __TAURI_INVOKE<PlaybackState_Serialize>("playback_get_state"),
 	/**  Current queue. Afterwards, changes arrive as `QueueEvent`. */
-	playbackGetQueue: () => __TAURI_INVOKE<QueueSnapshot>("playback_get_queue"),
+	playbackGetQueue: () => __TAURI_INVOKE<QueueSnapshot_Serialize>("playback_get_queue"),
 	/**
 	 *  Says where the next play comes from (a page's context, or `None` for nowhere in particular):
 	 *  the next queue it replaces shows it as "Playing from". Sent just before the play command.
@@ -68,12 +68,12 @@ export const commands = {
 	 */
 	playbackSetVideo: (shown: boolean) => __TAURI_INVOKE<void>("playback_set_video", { shown }),
 	/**  Adds items to the queue; with `play_now` the first one starts immediately. */
-	playbackEnqueue: (items: QueueItemInput[], playNow: boolean) => __TAURI_INVOKE<void>("playback_enqueue", { items, playNow }),
+	playbackEnqueue: (items: QueueItemInput_Deserialize[], playNow: boolean) => __TAURI_INVOKE<void>("playback_enqueue", { items, playNow }),
 	/**
 	 *  Queues songs from anywhere (M46.8): right after the current one with `next` (Play next), else
 	 *  at the end. Each plays from the library's file when it has the song.
 	 */
-	playbackQueueTracks: (tracks: TrackInput[], next: boolean) => typedError<null, string>(__TAURI_INVOKE("playback_queue_tracks", { tracks, next })),
+	playbackQueueTracks: (tracks: TrackInput_Deserialize[], next: boolean) => typedError<null, string>(__TAURI_INVOKE("playback_queue_tracks", { tracks, next })),
 	/**  Play, pause, skip, seek, volume, repeat, shuffle and queue edits. */
 	playbackControl: (control: PlaybackControl) => __TAURI_INVOKE<void>("playback_control", { control }),
 	/**  Called by the playback engine in the webview to report what the media element did. */
@@ -97,9 +97,11 @@ export const commands = {
 	/**  Replaces the play queue with part of the library and starts playing. */
 	libraryPlay: (request: PlayRequest) => typedError<null, string>(__TAURI_INVOKE("library_play", { request })),
 	/**  Replaces the queue with `items` and starts playing at `start_index` (default: the first). */
-	playbackReplace: (items: QueueItemInput[], startIndex: number | null) => __TAURI_INVOKE<void>("playback_replace", { items, startIndex }),
+	playbackReplace: (items: QueueItemInput_Deserialize[], startIndex: number | null) => __TAURI_INVOKE<void>("playback_replace", { items, startIndex }),
 	/**  Installed and built-in extensions, with their status and providers. */
 	extensionsList: () => typedError<ExtensionInfo_Serialize[], string>(__TAURI_INVOKE("extensions_list")),
+	/**  Recent source timings for this session. Never includes query text or response bodies. */
+	extensionDiagnostics: (id: string) => typedError<SourceCallStats[], string>(__TAURI_INVOKE("extension_diagnostics", { id })),
 	/**
 	 *  The sources that need a key or sign-in before they're asked anything, with the kinds they'd
 	 *  answer and what's missing (`SourcesSetupEvent` brings changes).
@@ -176,7 +178,7 @@ export const commands = {
 	/**  Queues an episode after what plays (`next`) or at the end (M46.16). */
 	podcastQueue: (episodeId: string, next: boolean) => typedError<null, string>(__TAURI_INVOKE("podcast_queue", { episodeId, next })),
 	/**  Where this device's player plays (M46.15). */
-	connectStatus: () => __TAURI_INVOKE<ConnectStatus>("connect_status"),
+	connectStatus: () => __TAURI_INVOKE<ConnectStatus_Serialize>("connect_status"),
 	/**
 	 *  Other Raygun devices to play on: heard on the network, added by address, or allowed before;
 	 *  linked ones say when they last synced (M46.47).
@@ -188,9 +190,9 @@ export const commands = {
 	 */
 	connectLinkCode: (text: string) => typedError<ConnectDevice[], string>(__TAURI_INVOKE("connect_link_code", { text })),
 	/**  Plays on another device: asks it the first time, then moves the queue there. */
-	connectTo: (id: string) => typedError<ConnectStatus, string>(__TAURI_INVOKE("connect_to", { id })),
+	connectTo: (id: string) => typedError<ConnectStatus_Serialize, string>(__TAURI_INVOKE("connect_to", { id })),
 	/**  Stops playing on another device; with `play_here` its queue comes back to this one. */
-	connectDisconnect: (playHere: boolean) => typedError<ConnectStatus, string>(__TAURI_INVOKE("connect_disconnect", { playHere })),
+	connectDisconnect: (playHere: boolean) => typedError<ConnectStatus_Serialize, string>(__TAURI_INVOKE("connect_disconnect", { playHere })),
 	/**  Forgets a device this one was allowed on or added. */
 	connectForget: (id: string) => typedError<ConnectDevice[], string>(__TAURI_INVOKE("connect_forget", { id })),
 	/**  This device's user answers another device that asked to play here. */
@@ -387,11 +389,11 @@ export const commands = {
 	/**  Saves a song's edit; one with nothing changed forgets it. The playing song changes at once. */
 	songEditSet: (query: TrackQuery, edit: SongEdit) => typedError<SongEdit, string>(__TAURI_INVOKE("song_edit_set", { query, edit })),
 	/**  Favorite tracks in the user's order (newest first until some are moved, M46.44). */
-	favoritesList: () => typedError<SavedTrack[], string>(__TAURI_INVOKE("favorites_list")),
+	favoritesList: () => typedError<SavedTrack_Serialize[], string>(__TAURI_INVOKE("favorites_list")),
 	/**  Songs downloaded into the app, as a collection (M46.18: Library → Audio → Downloaded). */
-	downloadedSongs: () => typedError<SavedTrack[], string>(__TAURI_INVOKE("downloaded_songs")),
+	downloadedSongs: () => typedError<SavedTrack_Serialize[], string>(__TAURI_INVOKE("downloaded_songs")),
 	/**  The download of one song, if it has one (M46.18: the download button beside +). */
-	songDownloadFor: (track: TrackInput) => typedError<{
+	songDownloadFor: (track: TrackInput_Deserialize) => typedError<{
 	id: string,
 	trackKey: string,
 	title: string,
@@ -441,29 +443,29 @@ export const commands = {
 	finishedAt: number | null,
 } | null, string>(__TAURI_INVOKE("song_download_for", { track })),
 	/**  Where a song is saved: Favorites and the playlists holding it (M46.8). */
-	collectionsSaves: (track: TrackInput) => typedError<TrackSaves, string>(__TAURI_INVOKE("collections_saves", { track })),
+	collectionsSaves: (track: TrackInput_Deserialize) => typedError<TrackSaves, string>(__TAURI_INVOKE("collections_saves", { track })),
 	/**
 	 *  Every saved song with the keys it answers to and where it's saved (M46.48): what lists'
 	 *  saved marks and Save buttons read, matching a shown song with `sameSong`.
 	 */
 	collectionsSavedIndex: () => typedError<SavedSong[], string>(__TAURI_INVOKE("collections_saved_index")),
 	/**  Saves a song exactly where `saves` says (the Add to playlist popover's Done, M46.8). */
-	collectionsSetSaves: (track: TrackInput, saves: TrackSaves) => typedError<null, string>(__TAURI_INVOKE("collections_set_saves", { track, saves })),
+	collectionsSetSaves: (track: TrackInput_Deserialize, saves: TrackSaves) => typedError<null, string>(__TAURI_INVOKE("collections_set_saves", { track, saves })),
 	/**  An artist's page: popular songs from the sources, and the library's albums and songs by them. */
-	musicArtist: (name: string) => typedError<ArtistOverview, string>(__TAURI_INVOKE("music_artist", { name })),
+	musicArtist: (name: string) => typedError<ArtistOverview_Serialize, string>(__TAURI_INVOKE("music_artist", { name })),
 	/**  Every source's charts for a country (M46.9), cached for an hour. */
 	musicCharts: (region: string | null) => typedError<MusicCharts_Serialize, string>(__TAURI_INVOKE("music_charts", { region })),
 	/**  A chart's songs (M46.9), without hidden artists' songs. */
-	musicChart: (providerId: string, chartId: string, region: string | null) => typedError<OnlineTrack[], string>(__TAURI_INVOKE("music_chart", { providerId, chartId, region })),
+	musicChart: (providerId: string, chartId: string, region: string | null) => typedError<OnlineTrack_Serialize[], string>(__TAURI_INVOKE("music_chart", { providerId, chartId, region })),
 	/**  Every chart source's songs for a genre or a mood (M46.19), without hidden artists' songs. */
 	musicTagSources: (name: string, region: string | null) => typedError<MusicTagSources_Serialize, string>(__TAURI_INVOKE("music_tag_sources", { name, region })),
 	/**
 	 *  Made for You (M46.20): today's mixes (made in the background when they're from another day,
 	 *  or when `refresh`) and the listening numbers. `utc_offset_minutes` is the user's clock.
 	 */
-	madeForYou: (refresh: boolean, utcOffsetMinutes: number) => typedError<MadeForYou, string>(__TAURI_INVOKE("made_for_you", { refresh, utcOffsetMinutes })),
+	madeForYou: (refresh: boolean, utcOffsetMinutes: number) => typedError<MadeForYou_Serialize, string>(__TAURI_INVOKE("made_for_you", { refresh, utcOffsetMinutes })),
 	/**  One Made for You mix with its songs (M46.20). */
-	madeForYouMix: (id: string) => typedError<Mix, string>(__TAURI_INVOKE("made_for_you_mix", { id })),
+	madeForYouMix: (id: string) => typedError<Mix_Serialize, string>(__TAURI_INVOKE("made_for_you_mix", { id })),
 	/**  Saves a mix as a playlist named `name`; returns the playlist's id (M46.20). */
 	madeForYouSave: (id: string, name: string) => typedError<string, string>(__TAURI_INVOKE("made_for_you_save", { id, name })),
 	/**
@@ -518,13 +520,13 @@ export const commands = {
 	 *  Lists stations (`radio.directory`): by name, the most voted for, listened to or trending,
 	 *  or a country's, a language's or a tag's.
 	 */
-	radioStations: (request: RadioRequest) => typedError<RadioPage, string>(__TAURI_INVOKE("radio_stations", { request })),
+	radioStations: (request: RadioRequest) => typedError<RadioPage_Serialize, string>(__TAURI_INVOKE("radio_stations", { request })),
 	/**  The countries, languages or tags stations can be listed by, those naming `query` first. */
 	radioFacets: (kind: RadioFacetKind, query: string) => typedError<RadioFacet[], string>(__TAURI_INVOKE("radio_facets", { kind, query })),
 	/**  Plays `stations` as the queue from `start_index`: each a live item. */
-	radioPlay: (stations: RadioStation[], startIndex: number) => __TAURI_INVOKE<void>("radio_play", { stations, startIndex }),
+	radioPlay: (stations: RadioStation_Deserialize[], startIndex: number) => __TAURI_INVOKE<void>("radio_play", { stations, startIndex }),
 	/**  Matches imported songs against the music sources (M46.21). */
-	importMatch: (songs: ImportedSong[]) => typedError<MatchedSong[], string>(__TAURI_INVOKE("import_match", { songs })),
+	importMatch: (songs: ImportedSong[]) => typedError<MatchedSong_Serialize[], string>(__TAURI_INVOKE("import_match", { songs })),
 	/**
 	 *  Song lengths Raygun knows for `tracks`, in their order; the rest are looked up in the
 	 *  background and arrive as `TrackDurationsEvent`s (M46.26).
@@ -600,23 +602,23 @@ export const commands = {
 	 *  Saves imported songs as a new playlist, into one, or into Favorites; returns the playlist's
 	 *  id or `favorites` (M46.21, M46.45). Songs already there stay out unless `add_existing`.
 	 */
-	importSave: (target: ImportTarget, songs: MatchedSong[], addExisting: boolean) => typedError<string, string>(__TAURI_INVOKE("import_save", { target, songs, addExisting })),
+	importSave: (target: ImportTarget, songs: MatchedSong_Deserialize[], addExisting: boolean) => typedError<string, string>(__TAURI_INVOKE("import_save", { target, songs, addExisting })),
 	/**  Gives every saved copy of a song the source the user picked (M46.31). */
-	trackAssignSource: (song: TrackInput, chosen: OnlineTrack) => typedError<null, string>(__TAURI_INVOKE("track_assign_source", { song, chosen })),
+	trackAssignSource: (song: TrackInput_Deserialize, chosen: OnlineTrack_Deserialize) => typedError<null, string>(__TAURI_INVOKE("track_assign_source", { song, chosen })),
 	/**
 	 *  A source picked for a song (M46.48): with `choice.assign`, its stream for every saved copy,
 	 *  the queue and the resolver's remembered pick; the details `choice` ticks become the song's
 	 *  own (Edit details reverts them).
 	 */
-	trackUseSource: (song: TrackInput, chosen: OnlineTrack, choice: SourceChoice) => typedError<null, string>(__TAURI_INVOKE("track_use_source", { song, chosen, choice })),
+	trackUseSource: (song: TrackInput_Deserialize, chosen: OnlineTrack_Deserialize, choice: SourceChoice) => typedError<null, string>(__TAURI_INVOKE("track_use_source", { song, chosen, choice })),
 	/**
 	 *  The source Raygun found for a song by itself and plays it from, with what that source has for
 	 *  it (names, album, cover), for "Use details from…"; `null` until one played it.
 	 */
-	trackFoundSource: (song: TrackInput) => typedError<{
+	trackFoundSource: (song: TrackInput_Deserialize) => typedError<{
 	providerId: string,
 	providerName: string,
-	track: OnlineTrack,
+	track: OnlineTrack_Serialize,
 	/**  The resolver's score; higher is a closer match. */
 	points: number,
 } | null, string>(__TAURI_INVOKE("track_found_source", { song })),
@@ -624,13 +626,13 @@ export const commands = {
 	 *  Whether a saved song came in through Import songs, and whether no source had it then
 	 *  (M46.48: picking a source offers its details by default for those).
 	 */
-	trackImportStatus: (song: TrackInput) => typedError<TrackImportStatus, string>(__TAURI_INVOKE("track_import_status", { song })),
+	trackImportStatus: (song: TrackInput_Deserialize) => typedError<TrackImportStatus, string>(__TAURI_INVOKE("track_import_status", { song })),
 	/**  Which saved songs no source had when imported (M46.31). */
 	tracksUnavailable: (keys: string[]) => typedError<string[], string>(__TAURI_INVOKE("tracks_unavailable", { keys })),
 	/**  The audiobooks in the library (M46.22). */
 	audiobooks: () => typedError<AudiobookSummary[], string>(__TAURI_INVOKE("audiobooks")),
 	/**  A book with its chapters in order (M46.22). */
-	audiobook: (id: string) => typedError<AudiobookView, string>(__TAURI_INVOKE("audiobook", { id })),
+	audiobook: (id: string) => typedError<AudiobookView_Serialize, string>(__TAURI_INVOKE("audiobook", { id })),
 	/**  Opens a book by its chapter feed; returns its id (M46.22). */
 	audiobookOpen: (feedUrl: string) => typedError<string, string>(__TAURI_INVOKE("audiobook_open", { feedUrl })),
 	/**  Plays a book from a chapter, or where it was left, with the rest after it (M46.22). */
@@ -722,7 +724,7 @@ export const commands = {
 	/**  A file of an installed model the readers run themselves (Anime4K's shaders). */
 	aiModelText: (id: string) => typedError<string, string>(__TAURI_INVOKE("ai_model_text", { id })),
 	/**  Whether a queue item is a podcast episode or a book's chapter, and whose (M46.32). */
-	spokenItem: (source: MediaSource) => typedError<{
+	spokenItem: (source: MediaSource_Deserialize) => typedError<{
 	kind: SpokenKind,
 	podcastId: string,
 	episodeId: string,
@@ -730,6 +732,13 @@ export const commands = {
 	show: string,
 	author: string | null,
 } | null, string>(__TAURI_INVOKE("spoken_item", { source })),
+	/**  Portable queue entries only. Playing them is the caller's responsibility. */
+	spokenResolve: (request: SpokenRequest) => typedError<SpokenEntry_Serialize[], string>(__TAURI_INVOKE("spoken_resolve", { request })),
+	spokenSavePosition: (podcastId: string, episodeId: string, positionMs: number | null, finished: boolean) => typedError<null, string>(__TAURI_INVOKE("spoken_save_position", { podcastId, episodeId, positionMs, finished })),
+	spokenOptions: (id: string) => typedError<SpokenOptions, string>(__TAURI_INVOKE("spoken_options", { id })),
+	spokenSetOptions: (id: string, options: SpokenOptions) => typedError<null, string>(__TAURI_INVOKE("spoken_set_options", { id, options })),
+	/**  Jumps to a personal bookmark, without applying the rewind used when resuming. */
+	spokenPlayFrom: (episodeId: string, positionMs: number | null) => typedError<null, string>(__TAURI_INVOKE("spoken_play_from", { episodeId, positionMs })),
 	/**  A song's genres and moods, found now if they aren't stored yet (M46.9). */
 	musicTrackTags: (query: TrackQuery) => typedError<MusicTag[], string>(__TAURI_INVOKE("music_track_tags", { query })),
 	/**  Stored tags for songs by track key; songs without any are left out (M46.9). */
@@ -737,7 +746,7 @@ export const commands = {
 	/**  The tags across the user's songs, the most common first (M46.9). */
 	musicTagSummary: () => typedError<TagCount[], string>(__TAURI_INVOKE("music_tag_summary")),
 	/**  Favorites and playlist songs with a tag (M46.9). */
-	musicTagSongs: (name: string) => typedError<SavedTrack[], string>(__TAURI_INVOKE("music_tag_songs", { name })),
+	musicTagSongs: (name: string) => typedError<SavedTrack_Serialize[], string>(__TAURI_INVOKE("music_tag_songs", { name })),
 	/**  Every genre and mood Raygun knows, moods first (M46.9). */
 	musicTagVocabulary: () => __TAURI_INVOKE<MusicTag[]>("music_tag_vocabulary"),
 	/**
@@ -800,7 +809,7 @@ export const commands = {
 	kind?: ReleaseKind | null,
 } | null, string>(__TAURI_INVOKE("music_find_album", { album, artist })),
 	/**  Queues songs to save into the app (M46.10). */
-	songsDownload: (tracks: TrackInput[]) => typedError<null, string>(__TAURI_INVOKE("songs_download", { tracks })),
+	songsDownload: (tracks: TrackInput_Deserialize[]) => typedError<null, string>(__TAURI_INVOKE("songs_download", { tracks })),
 	/**  Every song download, newest first (M46.10). */
 	songDownloads: () => typedError<SongDownload[], string>(__TAURI_INVOKE("song_downloads")),
 	/**  One song download as it is now; `None` once it was removed. */
@@ -903,12 +912,12 @@ export const commands = {
 	/**  Keys of every downloaded song, to mark them in lists (M46.10). */
 	songDownloadedKeys: () => __TAURI_INVOKE<string[]>("song_downloaded_keys"),
 	/**  Whether a track (by its artist and title) is a favorite. */
-	favoriteGet: (track: TrackInput) => typedError<boolean, string>(__TAURI_INVOKE("favorite_get", { track })),
-	favoriteSet: (track: TrackInput, favorite: boolean) => typedError<null, string>(__TAURI_INVOKE("favorite_set", { track, favorite })),
+	favoriteGet: (track: TrackInput_Deserialize) => typedError<boolean, string>(__TAURI_INVOKE("favorite_get", { track })),
+	favoriteSet: (track: TrackInput_Deserialize, favorite: boolean) => typedError<null, string>(__TAURI_INVOKE("favorite_set", { track, favorite })),
 	/**  Favorites several songs, or takes them all out of Favorites, in one call (M46.49). */
-	favoritesSetMany: (tracks: TrackInput[], favorite: boolean) => typedError<null, string>(__TAURI_INVOKE("favorites_set_many", { tracks, favorite })),
+	favoritesSetMany: (tracks: TrackInput_Deserialize[], favorite: boolean) => typedError<null, string>(__TAURI_INVOKE("favorites_set_many", { tracks, favorite })),
 	playlistsList: () => typedError<PlaylistSummary[], string>(__TAURI_INVOKE("playlists_list")),
-	playlistGet: (id: string) => typedError<PlaylistDetail, string>(__TAURI_INVOKE("playlist_get", { id })),
+	playlistGet: (id: string) => typedError<PlaylistDetail_Serialize, string>(__TAURI_INVOKE("playlist_get", { id })),
 	playlistCreate: (name: string) => typedError<PlaylistSummary, string>(__TAURI_INVOKE("playlist_create", { name })),
 	playlistRename: (id: string, name: string) => typedError<null, string>(__TAURI_INVOKE("playlist_rename", { id, name })),
 	playlistDelete: (id: string) => typedError<null, string>(__TAURI_INVOKE("playlist_delete", { id })),
@@ -916,7 +925,7 @@ export const commands = {
 	 *  Appends tracks to the end of a playlist; songs it already holds stay out unless `duplicates`
 	 *  (Add anyway, M46.48).
 	 */
-	playlistAdd: (id: string, tracks: TrackInput[], duplicates: boolean) => typedError<PlaylistAdded, string>(__TAURI_INVOKE("playlist_add", { id, tracks, duplicates })),
+	playlistAdd: (id: string, tracks: TrackInput_Deserialize[], duplicates: boolean) => typedError<PlaylistAdded, string>(__TAURI_INVOKE("playlist_add", { id, tracks, duplicates })),
 	playlistRemoveItem: (itemId: string) => typedError<null, string>(__TAURI_INVOKE("playlist_remove_item", { itemId })),
 	/**  Moves an item before another one, or to the end when `before_item_id` is null. */
 	playlistMoveItem: (itemId: string, beforeItemId: string | null) => typedError<null, string>(__TAURI_INVOKE("playlist_move_item", { itemId, beforeItemId })),
@@ -931,7 +940,7 @@ export const commands = {
 	 *  in the queue; the others are tried after it if it fails. `source` is the source's name, shown
 	 *  while it downloads and in what went wrong.
 	 */
-	songDownloadUseSource: (id: string, track: OnlineTrack, source: string | null) => typedError<null, string>(__TAURI_INVOKE("song_download_use_source", { id, track, source })),
+	songDownloadUseSource: (id: string, track: OnlineTrack_Deserialize, source: string | null) => typedError<null, string>(__TAURI_INVOKE("song_download_use_source", { id, track, source })),
 	/**
 	 *  A YouTube address typed in Search (M46.47): what it points at, with the video's title and
 	 *  channel when YouTube says; `None` for anything else.
@@ -1023,7 +1032,7 @@ export const commands = {
 	/**  Saves Favorites in the order given (M46.44). */
 	favoritesSetOrder: (trackKeys: string[]) => typedError<null, string>(__TAURI_INVOKE("favorites_set_order", { trackKeys })),
 	/**  The latest play of each recently played track, newest first. */
-	historyRecent: (limit: number) => typedError<HistoryEntry[], string>(__TAURI_INVOKE("history_recent", { limit })),
+	historyRecent: (limit: number) => typedError<HistoryEntry_Serialize[], string>(__TAURI_INVOKE("history_recent", { limit })),
 	historyClear: () => typedError<null, string>(__TAURI_INVOKE("history_clear")),
 	/**
 	 *  Takes songs out of Recently played (every play of each, on every linked device); returns
@@ -1247,11 +1256,11 @@ export const commands = {
 	/**  Subscribed podcasts, most recently updated first. */
 	podcastSubscriptions: () => typedError<PodcastSummary[], string>(__TAURI_INVOKE("podcast_subscriptions")),
 	/**  The newest episodes across subscriptions. */
-	podcastLatest: (limit: number) => typedError<PodcastEpisode[], string>(__TAURI_INVOKE("podcast_latest", { limit })),
+	podcastLatest: (limit: number) => typedError<PodcastEpisode_Serialize[], string>(__TAURI_INVOKE("podcast_latest", { limit })),
 	/**  Opens a podcast by its feed address (from the directory or typed), without subscribing. */
-	podcastOpenFeed: (feedUrl: string) => typedError<PodcastView, string>(__TAURI_INVOKE("podcast_open_feed", { feedUrl })),
+	podcastOpenFeed: (feedUrl: string) => typedError<PodcastView_Serialize, string>(__TAURI_INVOKE("podcast_open_feed", { feedUrl })),
 	/**  A stored podcast and its episodes; `refresh` reads the feed again first. */
-	podcastGet: (id: string, refresh: boolean) => typedError<PodcastView, string>(__TAURI_INVOKE("podcast_get", { id, refresh })),
+	podcastGet: (id: string, refresh: boolean) => typedError<PodcastView_Serialize, string>(__TAURI_INVOKE("podcast_get", { id, refresh })),
 	podcastSetSubscribed: (id: string, subscribed: boolean) => typedError<null, string>(__TAURI_INVOKE("podcast_set_subscribed", { id, subscribed })),
 	/**  Reads every subscription's feed again; returns how many episodes were new. */
 	podcastRefreshAll: () => typedError<number, string>(__TAURI_INVOKE("podcast_refresh_all")),
@@ -1730,11 +1739,17 @@ export const commands = {
 	/**  Opens a site in the built-in browser at one of its bookmarks. */
 	websiteBookmarkOpen: (id: string, url: string) => typedError<null, string>(__TAURI_INVOKE("website_bookmark_open", { id, url })),
 	/**  Files saved from websites, newest first. */
-	websiteDownloads: () => __TAURI_INVOKE<WebsiteDownload[]>("website_downloads"),
+	websiteDownloads: () => __TAURI_INVOKE<WebsiteDownload_Serialize[]>("website_downloads"),
 	/**  Stops a file download. */
 	websiteDownloadCancel: (id: string) => __TAURI_INVOKE<void>("website_download_cancel", { id }),
 	/**  Starts a failed or cancelled file download again. */
 	websiteDownloadRetry: (id: string) => typedError<null, string>(__TAURI_INVOKE("website_download_retry", { id })),
+	/**  Clears the selected finished entries only. Never removes the saved files. */
+	websiteDownloadClear: (ids: string[]) => __TAURI_INVOKE<number>("website_download_clear", { ids }),
+	/**  Makes a new copy without changing the previous saved file. */
+	websiteDownloadRedownload: (id: string) => typedError<string, string>(__TAURI_INVOKE("website_download_redownload", { id })),
+	/**  Returns to the source page in the built-in browser. */
+	websiteDownloadPage: (id: string) => typedError<null, string>(__TAURI_INVOKE("website_download_page", { id })),
 	/**  Takes a file download off the list; `delete_file` deletes its file too. */
 	websiteDownloadRemove: (id: string, deleteFile: boolean) => typedError<null, string>(__TAURI_INVOKE("website_download_remove", { id, deleteFile })),
 	/**  Opens a downloaded file. */
@@ -2116,7 +2131,7 @@ export const events = {
 	captionsEvent: makeEvent<CaptionsEvent>("captions-event"),
 	castStatusEvent: makeEvent<CastStatusEvent>("cast-status-event"),
 	chipsEvent: makeEvent<ChipsEvent>("chips-event"),
-	connectEvent: makeEvent<ConnectEvent>("connect-event"),
+	connectEvent: makeEvent<ConnectEvent_Deserialize>("connect-event"),
 	connectRequestEvent: makeEvent<ConnectRequestEvent>("connect-request-event"),
 	coverMissesForgottenEvent: makeEvent<CoverMissesForgottenEvent>("cover-misses-forgotten-event"),
 	coverOptionsEvent: makeEvent<CoverOptionsEvent>("cover-options-event"),
@@ -2141,9 +2156,9 @@ export const events = {
 	openRouteEvent: makeEvent<OpenRouteEvent>("open-route-event"),
 	openWithEvent: makeEvent<OpenWithEvent>("open-with-event"),
 	permissionPromptEvent: makeEvent<PermissionPromptEvent>("permission-prompt-event"),
-	playbackStateEvent: makeEvent<PlaybackStateEvent>("playback-state-event"),
+	playbackStateEvent: makeEvent<PlaybackStateEvent_Deserialize>("playback-state-event"),
 	podcastsChangedEvent: makeEvent<PodcastsChangedEvent>("podcasts-changed-event"),
-	queueEvent: makeEvent<QueueEvent>("queue-event"),
+	queueEvent: makeEvent<QueueEvent_Deserialize>("queue-event"),
 	quickAccessChangedEvent: makeEvent<QuickAccessChangedEvent>("quick-access-changed-event"),
 	searchProgressEvent: makeEvent<SearchProgressEvent_Deserialize>("search-progress-event"),
 	settingsChangedEvent: makeEvent<SettingsChangedEvent>("settings-changed-event"),
@@ -2527,10 +2542,22 @@ export type ArtistInfo = {
 };
 
 /**  An artist's page (M46.8): popular songs from the sources, and what the library has by them. */
-export type ArtistOverview = {
+export type ArtistOverview = ArtistOverview_Serialize | ArtistOverview_Deserialize;
+
+/**  An artist's page (M46.8): popular songs from the sources, and what the library has by them. */
+export type ArtistOverview_Deserialize = {
 	name: string,
 	/**  Songs the sources found for the name whose artists include it, without repeats. */
-	popular: OnlineTrack[],
+	popular: OnlineTrack_Deserialize[],
+	albums: LibraryAlbum[],
+	tracks: LibraryTrack[],
+};
+
+/**  An artist's page (M46.8): popular songs from the sources, and what the library has by them. */
+export type ArtistOverview_Serialize = {
+	name: string,
+	/**  Songs the sources found for the name whose artists include it, without repeats. */
+	popular: OnlineTrack_Serialize[],
 	albums: LibraryAlbum[],
 	tracks: LibraryTrack[],
 };
@@ -2662,7 +2689,10 @@ export type AudiobookSummary = {
 };
 
 /**  A book with its chapters. */
-export type AudiobookView = {
+export type AudiobookView = AudiobookView_Serialize | AudiobookView_Deserialize;
+
+/**  A book with its chapters. */
+export type AudiobookView_Deserialize = {
 	id: string,
 	feedUrl: string,
 	title: string,
@@ -2674,7 +2704,38 @@ export type AudiobookView = {
 	link: string | null,
 	inLibrary: boolean,
 	/**  As `order` lists them (M46.48; in chapter order unless changed). */
-	chapters: PodcastEpisode[],
+	chapters: PodcastEpisode_Deserialize[],
+	order: EpisodeOrder,
+	customOrder: boolean,
+	/**
+	 *  Every chapter, shown or filtered out, how many were finished, and how many are downloaded
+	 *  or on their way.
+	 */
+	chapterCount: number,
+	finished: number,
+	downloaded: number,
+	downloading: number,
+	totalMs: number | null,
+	listenedMs: number | null,
+	/**  `None` once every chapter is finished (or there are none). */
+	resume: BookResume | null,
+	speed: number | null,
+};
+
+/**  A book with its chapters. */
+export type AudiobookView_Serialize = {
+	id: string,
+	feedUrl: string,
+	title: string,
+	author: string | null,
+	/**  Which recording, when a source has several ("Version 2"), M46.48. */
+	edition: string | null,
+	description: string | null,
+	artworkUrl: string | null,
+	link: string | null,
+	inLibrary: boolean,
+	/**  As `order` lists them (M46.48; in chapter order unless changed). */
+	chapters: PodcastEpisode_Serialize[],
 	order: EpisodeOrder,
 	customOrder: boolean,
 	/**
@@ -3289,7 +3350,13 @@ export type ConnectDevice = {
 };
 
 /**  Where this device's player plays changed, or the device it plays on reported (M46.15). */
-export type ConnectEvent = ConnectStatus;
+export type ConnectEvent = ConnectEvent_Serialize | ConnectEvent_Deserialize;
+
+/**  Where this device's player plays changed, or the device it plays on reported (M46.15). */
+export type ConnectEvent_Deserialize = ConnectStatus_Deserialize;
+
+/**  Where this device's player plays changed, or the device it plays on reported (M46.15). */
+export type ConnectEvent_Serialize = ConnectStatus_Serialize;
 
 /**  Another device asks to play on this one (M46.15); `open` is false once it's answered or gone. */
 export type ConnectRequest = {
@@ -3302,21 +3369,49 @@ export type ConnectRequest = {
 export type ConnectRequestEvent = ConnectRequest;
 
 /**  Playing on another device (M46.15): which one, and its player as it last reported. */
-export type ConnectSession = {
+export type ConnectSession = ConnectSession_Serialize | ConnectSession_Deserialize;
+
+/**  Playing on another device (M46.15): which one, and its player as it last reported. */
+export type ConnectSession_Deserialize = {
 	deviceId: string,
 	deviceName: string,
 	/**  `phone` or `computer`. */
 	deviceKind: string,
-	state: PlaybackState | null,
-	queue: QueueSnapshot | null,
+	state: PlaybackState_Deserialize | null,
+	queue: QueueSnapshot_Deserialize | null,
+};
+
+/**  Playing on another device (M46.15): which one, and its player as it last reported. */
+export type ConnectSession_Serialize = {
+	deviceId: string,
+	deviceName: string,
+	/**  `phone` or `computer`. */
+	deviceKind: string,
+	state: PlaybackState_Serialize | null,
+	queue: QueueSnapshot_Serialize | null,
 };
 
 /**  Where this device's player plays (M46.15). */
-export type ConnectStatus = {
+export type ConnectStatus = ConnectStatus_Serialize | ConnectStatus_Deserialize;
+
+/**  Where this device's player plays (M46.15). */
+export type ConnectStatus_Deserialize = {
 	/**  This device's name, as others see it. */
 	thisDevice: string,
 	/**  Set while playing on another device. */
-	session: ConnectSession | null,
+	session: ConnectSession_Deserialize | null,
+	/**  The device being asked, until it answers. */
+	asking: string | null,
+	/**  What went wrong last: a refusal, a device that went away. */
+	error: string | null,
+};
+
+/**  Where this device's player plays (M46.15). */
+export type ConnectStatus_Serialize = {
+	/**  This device's name, as others see it. */
+	thisDevice: string,
+	/**  Set while playing on another device. */
+	session: ConnectSession_Serialize | null,
 	/**  The device being asked, until it answers. */
 	asking: string | null,
 	/**  What went wrong last: a refusal, a device that went away. */
@@ -4430,8 +4525,16 @@ export type HiddenPrefs = {
 	items: HiddenItem[],
 };
 
-export type HistoryEntry = {
-	track: SavedTrack,
+export type HistoryEntry = HistoryEntry_Serialize | HistoryEntry_Deserialize;
+
+export type HistoryEntry_Deserialize = {
+	track: SavedTrack_Deserialize,
+	/**  Unix ms. */
+	playedAt: number | null,
+};
+
+export type HistoryEntry_Serialize = {
+	track: SavedTrack_Serialize,
 	/**  Unix ms. */
 	playedAt: number | null,
 };
@@ -4750,11 +4853,14 @@ export type ListeningItem = {
 };
 
 /**  The "Your listening" numbers (QuietPlay's stat cards). */
-export type ListeningStats = {
+export type ListeningStats = ListeningStats_Serialize | ListeningStats_Deserialize;
+
+/**  The "Your listening" numbers (QuietPlay's stat cards). */
+export type ListeningStats_Deserialize = {
 	playsThisWeek: number,
 	minutesThisWeek: number,
 	topArtist: string | null,
-	topSong: OnlineTrack | null,
+	topSong: OnlineTrack_Deserialize | null,
 	/**  The hour (0-23, the user's clock) they play most at. */
 	peakHour: number | null,
 	/**  Songs the user has played or saved. */
@@ -4764,6 +4870,23 @@ export type ListeningStats = {
 	 *  ones.
 	 */
 	topArtists?: string[],
+};
+
+/**  The "Your listening" numbers (QuietPlay's stat cards). */
+export type ListeningStats_Serialize = {
+	playsThisWeek: number,
+	minutesThisWeek: number,
+	topArtist: string | null,
+	topSong: OnlineTrack_Serialize | null,
+	/**  The hour (0-23, the user's clock) they play most at. */
+	peakHour: number | null,
+	/**  Songs the user has played or saved. */
+	songsKnown: number,
+	/**
+	 *  The artists played most now, the most first (Home's Your top artists), without hidden
+	 *  ones.
+	 */
+	topArtists: string[],
 };
 
 /**  A live stream as a source's listing describes it. */
@@ -5044,16 +5167,28 @@ export type LyricsTranslatorOption = {
 };
 
 /**  Made for You: today's mixes, and whether new ones are being made. */
-export type MadeForYou = {
+export type MadeForYou = MadeForYou_Serialize | MadeForYou_Deserialize;
+
+/**  New Made for You mixes are ready (M46.20). */
+export type MadeForYouEvent = null;
+
+/**  Made for You: today's mixes, and whether new ones are being made. */
+export type MadeForYou_Deserialize = {
 	mixes: MixSummary[],
-	stats: ListeningStats,
+	stats: ListeningStats_Deserialize,
 	/**  When the mixes were made (unix ms). */
 	madeAt: number | null,
 	making: boolean,
 };
 
-/**  New Made for You mixes are ready (M46.20). */
-export type MadeForYouEvent = null;
+/**  Made for You: today's mixes, and whether new ones are being made. */
+export type MadeForYou_Serialize = {
+	mixes: MixSummary[],
+	stats: ListeningStats_Serialize,
+	/**  When the mixes were made (unix ms). */
+	madeAt: number | null,
+	making: boolean,
+};
 
 export type MangaBrowseMode = "popular" | "latest" | "search";
 
@@ -5311,12 +5446,24 @@ export type MangaUpdateStatus = {
 	failures?: UpdateFailure[],
 };
 
-export type MatchedSong = {
+export type MatchedSong = MatchedSong_Serialize | MatchedSong_Deserialize;
+
+export type MatchedSong_Deserialize = {
 	song: ImportedSong,
 	matchedBy: string | null,
-	source: MediaSource | null,
+	source: MediaSource_Deserialize | null,
 	/**  Every source that has the song, best first (M46.31: the user can pick another). */
-	candidates: SongCandidate[],
+	candidates: SongCandidate_Deserialize[],
+	/**  Not matched yet: importing keeps matching it in the background (M46.31). */
+	pending: boolean,
+};
+
+export type MatchedSong_Serialize = {
+	song: ImportedSong,
+	matchedBy: string | null,
+	source: MediaSource_Serialize | null,
+	/**  Every source that has the song, best first (M46.31: the user can pick another). */
+	candidates: SongCandidate_Serialize[],
 	/**  Not matched yet: importing keeps matching it in the background (M46.31). */
 	pending: boolean,
 };
@@ -5338,31 +5485,65 @@ export type MediaKeyAction = "switchEpisode" | "seek";
 export type MediaKind = "audio" | "video";
 
 /**  Where the bytes of a playable item come from. */
-export type MediaSource = 
+export type MediaSource = MediaSource_Serialize | MediaSource_Deserialize;
+
+/**  Where the bytes of a playable item come from. */
+export type MediaSource_Deserialize = 
 /**
  *  A remote stream. `headers` (Referer, User-Agent, Cookie, ...) are sent by the stream proxy,
  *  because the webview's media element can't set them itself.
  */
-{ kind: "url"; url: string; headers: { [key in string]: string } } | 
+({ kind: "url"; url: string; headers: { [key in string]: string } }) & { album?: never; alternates?: never; artist?: never; durationMs?: never; hls?: never; homepage?: never; path?: never; providerId?: never; stationId?: never; title?: never; videoId?: never } | 
 /**  A file on this device. */
-{ kind: "localFile"; path: string } | 
+({ kind: "localFile"; path: string }) & { album?: never; alternates?: never; artist?: never; durationMs?: never; headers?: never; hls?: never; homepage?: never; providerId?: never; stationId?: never; title?: never; url?: never; videoId?: never } | 
 /**  A YouTube video, played through YouTube's embedded player (M08). */
-{ kind: "youTube"; videoId: string } | 
+({ kind: "youTube"; videoId: string }) & { album?: never; alternates?: never; artist?: never; durationMs?: never; headers?: never; hls?: never; homepage?: never; path?: never; providerId?: never; stationId?: never; title?: never; url?: never } | 
 /**  No stream yet: the resolver finds one from `music.stream` providers when it plays (M14). */
-{ kind: "lookup"; title: string; artist: string | null; album: string | null; durationMs: number | null } | 
+({ kind: "lookup"; title: string; artist: string | null; album: string | null; durationMs: number | null }) & { alternates?: never; headers?: never; hls?: never; homepage?: never; path?: never; providerId?: never; stationId?: never; url?: never; videoId?: never } | 
 /**
  *  A live stream: an internet radio station a `radio.directory` lists. It has no length and
  *  no end; it never seeks, crossfades, trims, downloads or records, and it's connected
  *  again when it drops.
  */
-{ kind: "station"; url: string; 
+({ kind: "station"; url: string; 
 /**
  *  The directory's id for the station, and the provider that listed it: it hears when
  *  the station plays (`played`).
  */
 stationId?: string | null; providerId?: string | null; 
 /**  The station's own website. */
-homepage?: string | null };
+homepage?: string | null; 
+/**  Some directories know the stream is HLS even without a .m3u8 suffix. */
+hls?: boolean; alternates?: RadioStream[] }) & { album?: never; artist?: never; durationMs?: never; headers?: never; path?: never; title?: never; videoId?: never };
+
+/**  Where the bytes of a playable item come from. */
+export type MediaSource_Serialize = 
+/**
+ *  A remote stream. `headers` (Referer, User-Agent, Cookie, ...) are sent by the stream proxy,
+ *  because the webview's media element can't set them itself.
+ */
+({ kind: "url"; url: string; headers: { [key in string]: string } }) & { album?: never; alternates?: never; artist?: never; durationMs?: never; hls?: never; homepage?: never; path?: never; providerId?: never; stationId?: never; title?: never; videoId?: never } | 
+/**  A file on this device. */
+({ kind: "localFile"; path: string }) & { album?: never; alternates?: never; artist?: never; durationMs?: never; headers?: never; hls?: never; homepage?: never; providerId?: never; stationId?: never; title?: never; url?: never; videoId?: never } | 
+/**  A YouTube video, played through YouTube's embedded player (M08). */
+({ kind: "youTube"; videoId: string }) & { album?: never; alternates?: never; artist?: never; durationMs?: never; headers?: never; hls?: never; homepage?: never; path?: never; providerId?: never; stationId?: never; title?: never; url?: never } | 
+/**  No stream yet: the resolver finds one from `music.stream` providers when it plays (M14). */
+({ kind: "lookup"; title: string; artist: string | null; album: string | null; durationMs: number | null }) & { alternates?: never; headers?: never; hls?: never; homepage?: never; path?: never; providerId?: never; stationId?: never; url?: never; videoId?: never } | 
+/**
+ *  A live stream: an internet radio station a `radio.directory` lists. It has no length and
+ *  no end; it never seeks, crossfades, trims, downloads or records, and it's connected
+ *  again when it drops.
+ */
+({ kind: "station"; url: string; 
+/**
+ *  The directory's id for the station, and the provider that listed it: it hears when
+ *  the station plays (`played`).
+ */
+stationId?: string | null; providerId?: string | null; 
+/**  The station's own website. */
+homepage?: string | null; 
+/**  Some directories know the stream is HLS even without a .m3u8 suffix. */
+hls?: boolean; alternates?: RadioStream[] }) & { album?: never; artist?: never; durationMs?: never; headers?: never; path?: never; title?: never; videoId?: never };
 
 /**
  *  A Mihon extension's APK, downloaded and checked against its store: its package, version and
@@ -5410,20 +5591,7 @@ export type MihonRuntimeState = {
 };
 
 /**  A mix with its songs. Its name is made by the UI from the kind, `seed` and `number`. */
-export type Mix = {
-	/**  Steady across days ("daily-1", "discover-weekly", "because-nina simone"). */
-	id: string,
-	kind: MixKind,
-	/**  The artist, genre, mood or time of day it's about. */
-	seed: string | null,
-	/**  A Daily Mix's number. */
-	number: number | null,
-	/**  The first three main artists, for the description. */
-	artists: string[],
-	/**  Up to four covers, for the mosaic. */
-	artworkUrls: string[],
-	tracks: OnlineTrack[],
-};
+export type Mix = Mix_Serialize | Mix_Deserialize;
 
 /**  Kinds of mix made for the user. */
 export type MixKind = 
@@ -5459,6 +5627,38 @@ export type MixSummary = {
 	trackCount: number,
 };
 
+/**  A mix with its songs. Its name is made by the UI from the kind, `seed` and `number`. */
+export type Mix_Deserialize = {
+	/**  Steady across days ("daily-1", "discover-weekly", "because-nina simone"). */
+	id: string,
+	kind: MixKind,
+	/**  The artist, genre, mood or time of day it's about. */
+	seed: string | null,
+	/**  A Daily Mix's number. */
+	number: number | null,
+	/**  The first three main artists, for the description. */
+	artists: string[],
+	/**  Up to four covers, for the mosaic. */
+	artworkUrls: string[],
+	tracks: OnlineTrack_Deserialize[],
+};
+
+/**  A mix with its songs. Its name is made by the UI from the kind, `seed` and `number`. */
+export type Mix_Serialize = {
+	/**  Steady across days ("daily-1", "discover-weekly", "because-nina simone"). */
+	id: string,
+	kind: MixKind,
+	/**  The artist, genre, mood or time of day it's about. */
+	seed: string | null,
+	/**  A Daily Mix's number. */
+	number: number | null,
+	/**  The first three main artists, for the description. */
+	artists: string[],
+	/**  Up to four covers, for the mosaic. */
+	artworkUrls: string[],
+	tracks: OnlineTrack_Serialize[],
+};
+
 /**
  *  Animations (M46.7): buttons that answer hover and press, panels and popovers that slide and
  *  fade in. The system's reduced-motion setting still turns the movement off.
@@ -5486,13 +5686,13 @@ export type MusicAlbumDetail = MusicAlbumDetail_Serialize | MusicAlbumDetail_Des
 /**  An album with its songs, in order (M46.9). */
 export type MusicAlbumDetail_Deserialize = {
 	album: MusicAlbum_Deserialize,
-	tracks: OnlineTrack[],
+	tracks: OnlineTrack_Deserialize[],
 };
 
 /**  An album with its songs, in order (M46.9). */
 export type MusicAlbumDetail_Serialize = {
 	album: MusicAlbum_Serialize,
-	tracks: OnlineTrack[],
+	tracks: OnlineTrack_Serialize[],
 };
 
 /**  An album a music source knows (M46.9): Search → Music → Albums. */
@@ -5597,13 +5797,13 @@ export type MusicPlaylistDetail = MusicPlaylistDetail_Serialize | MusicPlaylistD
 /**  A playlist with its songs, in order (M46.39). */
 export type MusicPlaylistDetail_Deserialize = {
 	playlist: MusicPlaylist_Deserialize,
-	tracks: OnlineTrack[],
+	tracks: OnlineTrack_Deserialize[],
 };
 
 /**  A playlist with its songs, in order (M46.39). */
 export type MusicPlaylistDetail_Serialize = {
 	playlist: MusicPlaylist_Serialize,
-	tracks: OnlineTrack[],
+	tracks: OnlineTrack_Serialize[],
 };
 
 /**  A playlist a music source has (M46.39): Search → Music → Playlists. */
@@ -5773,7 +5973,10 @@ export type NovelTheme = "app" | "light" | "sepia" | "dark" | "black";
 export type NovelWidth = "narrow" | "wide";
 
 /**  A track found by an online provider. */
-export type OnlineTrack = {
+export type OnlineTrack = OnlineTrack_Serialize | OnlineTrack_Deserialize;
+
+/**  A track found by an online provider. */
+export type OnlineTrack_Deserialize = {
 	/**  The provider's own id for the track, when it has one. */
 	externalId: string | null,
 	title: string,
@@ -5782,9 +5985,24 @@ export type OnlineTrack = {
 	durationMs: number | null,
 	artworkUrl: string | null,
 	/**  Directly playable source, when the provider knows one (M14 resolves the others). */
-	source: MediaSource | null,
+	source: MediaSource_Deserialize | null,
 	/**  The source marks it explicit (M46.36); hidden while Explicit music is off. */
 	explicit?: boolean,
+};
+
+/**  A track found by an online provider. */
+export type OnlineTrack_Serialize = {
+	/**  The provider's own id for the track, when it has one. */
+	externalId: string | null,
+	title: string,
+	artist: string | null,
+	album: string | null,
+	durationMs: number | null,
+	artworkUrl: string | null,
+	/**  Directly playable source, when the provider knows one (M14 resolves the others). */
+	source: MediaSource_Serialize | null,
+	/**  The source marks it explicit (M46.36); hidden while Explicit music is off. */
+	explicit: boolean,
 };
 
 /**
@@ -6055,7 +6273,19 @@ export type PlaybackControl = { type: "play" } | { type: "pause" } | { type: "to
 { type: "setRate"; rate: number | null } | { type: "setSleepTimer"; timer: SleepTimer };
 
 /**  Canonical player state, owned by Rust and mirrored by every client (UI, MCP, remote). */
-export type PlaybackState = {
+export type PlaybackState = PlaybackState_Serialize | PlaybackState_Deserialize;
+
+/**  The canonical player state changed. */
+export type PlaybackStateEvent = PlaybackStateEvent_Serialize | PlaybackStateEvent_Deserialize;
+
+/**  The canonical player state changed. */
+export type PlaybackStateEvent_Deserialize = PlaybackState_Deserialize;
+
+/**  The canonical player state changed. */
+export type PlaybackStateEvent_Serialize = PlaybackState_Serialize;
+
+/**  Canonical player state, owned by Rust and mirrored by every client (UI, MCP, remote). */
+export type PlaybackState_Deserialize = {
 	status: PlaybackStatus,
 	currentItemId: string | null,
 	positionMs: number | null,
@@ -6100,10 +6330,59 @@ export type PlaybackState = {
 	streamTitle?: string | null,
 	/**  The live station dropped and is being connected again. */
 	reconnecting?: boolean,
+	/**  Scheduled wait before the next live connection attempt. */
+	reconnectAfterMs?: number | null,
 };
 
-/**  The canonical player state changed. */
-export type PlaybackStateEvent = PlaybackState;
+/**  Canonical player state, owned by Rust and mirrored by every client (UI, MCP, remote). */
+export type PlaybackState_Serialize = {
+	status: PlaybackStatus,
+	currentItemId: string | null,
+	positionMs: number | null,
+	durationMs: number | null,
+	/**  0.0 to 1.0. */
+	volume: number | null,
+	repeat: RepeatMode,
+	shuffle: boolean,
+	error: string | null,
+	/**  Where the current item's stream came from when the resolver picked it (provider name). */
+	sourceLabel: string | null,
+	/**  Playback speed, 0.5 to 2 (M46.8). */
+	rate: number | null,
+	/**  When the sleep timer pauses playback (unix ms), if it's set to a time (M46.8). */
+	sleepAt: number | null,
+	/**  The sleep timer pauses when the current song ends (M46.8). */
+	stopAfterCurrent: boolean,
+	/**
+	 *  What the current song had to play didn't (its stream stopped working, or none was found
+	 *  at first): another source is being looked for, and the player says so meanwhile.
+	 */
+	lookingForSource: boolean,
+	/**
+	 *  The queue item skipped last because nothing played it, kept with `error` until a song
+	 *  plays: the skip notice offers to find a source for it.
+	 */
+	skippedItemId: string | null,
+	/**
+	 *  The player really waits for its song: a stream being found or loaded, or the engine
+	 *  buffering one. A file on this device (a download, a local song) never waits, nor does a
+	 *  song the engine already holds that only resumes (M46.53).
+	 */
+	waiting: boolean,
+	/**
+	 *  Smart Shuffle (a Smart Chip): the shuffled list has recommended songs mixed in
+	 *  (`QueueSnapshot::suggested`). Only with `shuffle`.
+	 */
+	smartShuffle: boolean,
+	/**  The current item is live (a radio station): no length, no seek bar, a LIVE mark. */
+	live: boolean,
+	/**  What the live station says plays now (its ICY "now playing" title), shown under its name. */
+	streamTitle: string | null,
+	/**  The live station dropped and is being connected again. */
+	reconnecting: boolean,
+	/**  Scheduled wait before the next live connection attempt. */
+	reconnectAfterMs?: number | null,
+};
 
 export type PlaybackStatus = "idle" | "loading" | "buffering" | "playing" | "paused" | "ended" | "error";
 
@@ -6155,14 +6434,28 @@ export type PlaylistAdded = {
 	already: number,
 };
 
-export type PlaylistDetail = {
+export type PlaylistDetail = PlaylistDetail_Serialize | PlaylistDetail_Deserialize;
+
+export type PlaylistDetail_Deserialize = {
 	playlist: PlaylistSummary,
-	items: PlaylistItem[],
+	items: PlaylistItem_Deserialize[],
 };
 
-export type PlaylistItem = {
+export type PlaylistDetail_Serialize = {
+	playlist: PlaylistSummary,
+	items: PlaylistItem_Serialize[],
+};
+
+export type PlaylistItem = PlaylistItem_Serialize | PlaylistItem_Deserialize;
+
+export type PlaylistItem_Deserialize = {
 	id: string,
-	track: SavedTrack,
+	track: SavedTrack_Deserialize,
+};
+
+export type PlaylistItem_Serialize = {
+	id: string,
+	track: SavedTrack_Serialize,
 };
 
 export type PlaylistSummary = {
@@ -6182,7 +6475,32 @@ export type PlaylistSummary = {
 	length?: CollectionLength | null,
 };
 
-export type PodcastEpisode = {
+export type PodcastEpisode = PodcastEpisode_Serialize | PodcastEpisode_Deserialize;
+
+export type PodcastEpisode_Deserialize = {
+	/**  Kept for its progress after disappearing from the feed. */
+	unlisted?: boolean,
+	id: string,
+	podcastId: string,
+	podcastTitle: string,
+	title: string,
+	description: string | null,
+	/**  Unix ms. */
+	publishedAt: number | null,
+	durationMs: number | null,
+	/**  Where listening stopped (0 when played or not started). */
+	positionMs: number | null,
+	played: boolean,
+	artworkUrl: string | null,
+	video: boolean,
+	download: EpisodeDownload | null,
+	/**  The episode's number (`itunes:episode`), or a chapter's place in its book (M46.48). */
+	number: number | null,
+};
+
+export type PodcastEpisode_Serialize = {
+	/**  Kept for its progress after disappearing from the feed. */
+	unlisted?: boolean,
 	id: string,
 	podcastId: string,
 	podcastTitle: string,
@@ -6235,7 +6553,9 @@ export type PodcastSummary = {
 	latestPublishedAt: number | null,
 };
 
-export type PodcastView = {
+export type PodcastView = PodcastView_Serialize | PodcastView_Deserialize;
+
+export type PodcastView_Deserialize = {
 	id: string,
 	feedUrl: string,
 	title: string,
@@ -6245,7 +6565,29 @@ export type PodcastView = {
 	link: string | null,
 	subscribed: boolean,
 	/**  As `order` lists them (M46.48; newest first unless changed). */
-	episodes: PodcastEpisode[],
+	episodes: PodcastEpisode_Deserialize[],
+	order: EpisodeOrder,
+	/**  `order` isn't the kind's own (M46.48). */
+	customOrder: boolean,
+	/**  Every episode, shown or filtered out. */
+	episodeCount: number,
+	/**  Episodes with a download (finished, under way or failed), shown or filtered out. */
+	downloaded: number,
+	/**  The speed its episodes play at, when it has its own (M46.48). */
+	speed: number | null,
+};
+
+export type PodcastView_Serialize = {
+	id: string,
+	feedUrl: string,
+	title: string,
+	author: string | null,
+	description: string | null,
+	artworkUrl: string | null,
+	link: string | null,
+	subscribed: boolean,
+	/**  As `order` lists them (M46.48; newest first unless changed). */
+	episodes: PodcastEpisode_Serialize[],
 	order: EpisodeOrder,
 	/**  `order` isn't the kind's own (M46.48). */
 	customOrder: boolean,
@@ -6316,7 +6658,7 @@ export type ProviderSearchResult = ProviderSearchResult_Serialize | ProviderSear
 /**  One provider's answer to an online search. */
 export type ProviderSearchResult_Deserialize = {
 	provider: ProviderInfo_Deserialize,
-	tracks: OnlineTrack[],
+	tracks: OnlineTrack_Deserialize[],
 	error: string | null,
 	/**
 	 *  Its search failed or found nothing: these songs were found in its charts instead
@@ -6328,7 +6670,7 @@ export type ProviderSearchResult_Deserialize = {
 /**  One provider's answer to an online search. */
 export type ProviderSearchResult_Serialize = {
 	provider: ProviderInfo_Serialize,
-	tracks: OnlineTrack[],
+	tracks: OnlineTrack_Serialize[],
 	error: string | null,
 	/**
 	 *  Its search failed or found nothing: these songs were found in its charts instead
@@ -6338,9 +6680,46 @@ export type ProviderSearchResult_Serialize = {
 };
 
 /**  The queue changed. */
-export type QueueEvent = QueueSnapshot;
+export type QueueEvent = QueueEvent_Serialize | QueueEvent_Deserialize;
 
-export type QueueItem = {
+/**  The queue changed. */
+export type QueueEvent_Deserialize = QueueSnapshot_Deserialize;
+
+/**  The queue changed. */
+export type QueueEvent_Serialize = QueueSnapshot_Serialize;
+
+export type QueueItem = QueueItem_Serialize | QueueItem_Deserialize;
+
+/**  What a caller provides to add something to the queue. */
+export type QueueItemInput = QueueItemInput_Serialize | QueueItemInput_Deserialize;
+
+/**  What a caller provides to add something to the queue. */
+export type QueueItemInput_Deserialize = {
+	title: string,
+	artist: string | null,
+	album: string | null,
+	durationMs: number | null,
+	artworkUrl: string | null,
+	mediaKind: MediaKind,
+	source: MediaSource_Deserialize,
+	/**  The source marks it explicit: lists and the player show "E". */
+	explicit?: boolean,
+};
+
+/**  What a caller provides to add something to the queue. */
+export type QueueItemInput_Serialize = {
+	title: string,
+	artist: string | null,
+	album: string | null,
+	durationMs: number | null,
+	artworkUrl: string | null,
+	mediaKind: MediaKind,
+	source: MediaSource_Serialize,
+	/**  The source marks it explicit: lists and the player show "E". */
+	explicit: boolean,
+};
+
+export type QueueItem_Deserialize = {
 	id: string,
 	title: string,
 	artist: string | null,
@@ -6348,26 +6727,28 @@ export type QueueItem = {
 	durationMs: number | null,
 	artworkUrl: string | null,
 	mediaKind: MediaKind,
-	source: MediaSource,
+	source: MediaSource_Deserialize,
 	/**  The source marks it explicit: lists and the player show "E". */
 	explicit?: boolean,
 };
 
-/**  What a caller provides to add something to the queue. */
-export type QueueItemInput = {
+export type QueueItem_Serialize = {
+	id: string,
 	title: string,
 	artist: string | null,
 	album: string | null,
 	durationMs: number | null,
 	artworkUrl: string | null,
 	mediaKind: MediaKind,
-	source: MediaSource,
+	source: MediaSource_Serialize,
 	/**  The source marks it explicit: lists and the player show "E". */
-	explicit?: boolean,
+	explicit: boolean,
 };
 
-export type QueueSnapshot = {
-	items: QueueItem[],
+export type QueueSnapshot = QueueSnapshot_Serialize | QueueSnapshot_Deserialize;
+
+export type QueueSnapshot_Deserialize = {
+	items: QueueItem_Deserialize[],
 	/**
 	 *  Indices into `items` in the order they will play (differs from `items` when shuffled).
 	 *  The current item is `PlaybackState::current_item_id`; the queue is only re-sent when its
@@ -6381,6 +6762,23 @@ export type QueueSnapshot = {
 	context?: PlayContext | null,
 	/**  Ids of the items Smart Shuffle added: recommended, not the list's own. */
 	suggested?: string[],
+};
+
+export type QueueSnapshot_Serialize = {
+	items: QueueItem_Serialize[],
+	/**
+	 *  Indices into `items` in the order they will play (differs from `items` when shuffled).
+	 *  The current item is `PlaybackState::current_item_id`; the queue is only re-sent when its
+	 *  contents or order change, not on every track change.
+	 */
+	order: number[],
+	/**
+	 *  Where this queue was played from (the player's "Playing from"); `None` when it wasn't
+	 *  started from a page that says, or the queue is empty.
+	 */
+	context: PlayContext | null,
+	/**  Ids of the items Smart Shuffle added: recommended, not the list's own. */
+	suggested: string[],
 };
 
 /**
@@ -6459,8 +6857,18 @@ export type RadioList =
 "tag";
 
 /**  One page of stations, from every directory, and the directories that failed. */
-export type RadioPage = {
-	stations: RadioStation[],
+export type RadioPage = RadioPage_Serialize | RadioPage_Deserialize;
+
+/**  One page of stations, from every directory, and the directories that failed. */
+export type RadioPage_Deserialize = {
+	stations: RadioStation_Deserialize[],
+	hasMore: boolean,
+	failures: SourceFailure[],
+};
+
+/**  One page of stations, from every directory, and the directories that failed. */
+export type RadioPage_Serialize = {
+	stations: RadioStation_Serialize[],
 	hasMore: boolean,
 	failures: SourceFailure[],
 };
@@ -6473,7 +6881,10 @@ export type RadioRequest = {
 };
 
 /**  A radio station a directory lists. It plays as a live queue item (`MediaSource::Station`). */
-export type RadioStation = {
+export type RadioStation = RadioStation_Serialize | RadioStation_Deserialize;
+
+/**  A radio station a directory lists. It plays as a live queue item (`MediaSource::Station`). */
+export type RadioStation_Deserialize = {
 	/**  The directory's id for it. */
 	id: string,
 	/**  The provider that listed it, and its name. */
@@ -6495,8 +6906,43 @@ export type RadioStation = {
 	bitrateKbps: number | null,
 	/**  The stream is an HLS playlist. */
 	hls: boolean,
+	alternates?: RadioStream[],
 	votes: number | null,
 	clicks: number | null,
+};
+
+/**  A radio station a directory lists. It plays as a live queue item (`MediaSource::Station`). */
+export type RadioStation_Serialize = {
+	/**  The directory's id for it. */
+	id: string,
+	/**  The provider that listed it, and its name. */
+	providerId: string,
+	providerName: string,
+	name: string,
+	/**  The stream (http(s)): MP3, AAC, Ogg or an HLS playlist. */
+	url: string,
+	homepage: string | null,
+	/**  Its logo, through the cover cache. */
+	faviconUrl: string | null,
+	country: string | null,
+	/**  ISO 3166-1 alpha-2, upper case. */
+	countryCode: string | null,
+	languages: string[],
+	tags: string[],
+	/**  "MP3", "AAC", "OGG"... */
+	codec: string | null,
+	bitrateKbps: number | null,
+	/**  The stream is an HLS playlist. */
+	hls: boolean,
+	alternates?: RadioStream[],
+	votes: number | null,
+	clicks: number | null,
+};
+
+/**  Another endpoint for the same live programme. */
+export type RadioStream = {
+	url: string,
+	hls: boolean,
 };
 
 /**  The parts of the audio library quick access lists; pinned ones show whatever these say. */
@@ -6828,7 +7274,13 @@ export type SavedSong = {
  *  A track as saved in favorites, a playlist or history. Artwork comes from the local library when
  *  the same song is there.
  */
-export type SavedTrack = {
+export type SavedTrack = SavedTrack_Serialize | SavedTrack_Deserialize;
+
+/**
+ *  A track as saved in favorites, a playlist or history. Artwork comes from the local library when
+ *  the same song is there.
+ */
+export type SavedTrack_Deserialize = {
 	/**  The resolver's `artist|title` key: one favorite per key. */
 	trackKey: string,
 	title: string,
@@ -6837,7 +7289,7 @@ export type SavedTrack = {
 	durationMs: number | null,
 	artworkUrl: string | null,
 	/**  A portable stream (http(s) or YouTube), when the track came with one. */
-	source: MediaSource | null,
+	source: MediaSource_Deserialize | null,
 	/**  The same song is in this device's library. */
 	local: boolean,
 	/**  When it was saved here (unix ms): a favorite's or a playlist item's date (M46.8). */
@@ -6846,6 +7298,30 @@ export type SavedTrack = {
 	playCount: number,
 	/**  The source marks it explicit: lists and the player show "E". */
 	explicit?: boolean,
+};
+
+/**
+ *  A track as saved in favorites, a playlist or history. Artwork comes from the local library when
+ *  the same song is there.
+ */
+export type SavedTrack_Serialize = {
+	/**  The resolver's `artist|title` key: one favorite per key. */
+	trackKey: string,
+	title: string,
+	artist: string | null,
+	album: string | null,
+	durationMs: number | null,
+	artworkUrl: string | null,
+	/**  A portable stream (http(s) or YouTube), when the track came with one. */
+	source: MediaSource_Serialize | null,
+	/**  The same song is in this device's library. */
+	local: boolean,
+	/**  When it was saved here (unix ms): a favorite's or a playlist item's date (M46.8). */
+	addedAt: number | null,
+	/**  Times it was played, from the history (M46.8). */
+	playCount: number,
+	/**  The source marks it explicit: lists and the player show "E". */
+	explicit: boolean,
 };
 
 export type ScanPhase = "discovering" | "reading" | "done" | "failed";
@@ -6984,7 +7460,7 @@ export type SearchResults_Deserialize = {
 	/**  Local library tracks matching every word of the query. */
 	library: LibraryTrack[],
 	/**  Tracks merged across providers, best first; empty unless two or more providers found some. */
-	top: OnlineTrack[],
+	top: OnlineTrack_Deserialize[],
 	providers: ProviderSearchResult_Deserialize[],
 };
 
@@ -6993,7 +7469,7 @@ export type SearchResults_Serialize = {
 	/**  Local library tracks matching every word of the query. */
 	library: LibraryTrack[],
 	/**  Tracks merged across providers, best first; empty unless two or more providers found some. */
-	top: OnlineTrack[],
+	top: OnlineTrack_Serialize[],
 	providers: ProviderSearchResult_Serialize[],
 };
 
@@ -7392,10 +7868,22 @@ export type SmartAudio = {
 };
 
 /**  One source's answer for an imported song (M46.31). */
-export type SongCandidate = {
+export type SongCandidate = SongCandidate_Serialize | SongCandidate_Deserialize;
+
+/**  One source's answer for an imported song (M46.31). */
+export type SongCandidate_Deserialize = {
 	providerId: string,
 	providerName: string,
-	track: OnlineTrack,
+	track: OnlineTrack_Deserialize,
+	/**  The resolver's score; higher is a closer match. */
+	points: number,
+};
+
+/**  One source's answer for an imported song (M46.31). */
+export type SongCandidate_Serialize = {
+	providerId: string,
+	providerName: string,
+	track: OnlineTrack_Serialize,
 	/**  The resolver's score; higher is a closer match. */
 	points: number,
 };
@@ -7656,6 +8144,18 @@ export type SoundPrefs = {
 	 *  pitch.
 	 */
 	pitch?: number,
+};
+
+/**  Session-only source timing. Contains no request text, addresses or response bodies. */
+export type SourceCallStats = {
+	providerId: string,
+	calls: number,
+	failures: number,
+	responseMs: number,
+	lastSuccessAt: number | null,
+	lastFailureAt: number | null,
+	failureKind: string | null,
+	viaRelay: boolean,
 };
 
 /**  A source as a picker shows it, to order (`video_source_order`). */
@@ -7922,6 +8422,24 @@ export type SpeechLine_Serialize = {
 	language?: string | null,
 };
 
+export type SpokenEntry = SpokenEntry_Serialize | SpokenEntry_Deserialize;
+
+export type SpokenEntry_Deserialize = {
+	item: QueueItemInput_Deserialize,
+	spoken: SpokenItem,
+	resumeMs: number | null,
+	speed: number | null,
+	options: SpokenOptions,
+};
+
+export type SpokenEntry_Serialize = {
+	item: QueueItemInput_Serialize,
+	spoken: SpokenItem,
+	resumeMs: number | null,
+	speed: number | null,
+	options: SpokenOptions,
+};
+
 /**  What a queue item is when it's spoken word: a podcast episode or a book's chapter (M46.32). */
 export type SpokenItem = {
 	kind: SpokenKind,
@@ -7933,6 +8451,24 @@ export type SpokenItem = {
 };
 
 export type SpokenKind = "podcast" | "audiobook";
+
+/**
+ *  Spoken audio preferences for this show on this device. The fallback rate is shared by
+ *  podcasts and books and never changes the music player's remembered rate.
+ */
+export type SpokenOptions = {
+	rewindSeconds: number,
+	introSeconds: number,
+	outroSeconds: number,
+	autoDownload: boolean,
+	keepDownloads: number,
+	defaultSpeed: number | null,
+};
+
+/**  A linked browser resolves native IDs without ever changing the app's player. */
+export type SpokenRequest = { kind: "episode"; episodeId: string } | 
+/**  A bookmark in a book continues through the remaining chapters. */
+{ kind: "bookmark"; episodeId: string } | { kind: "audiobook"; id: string; chapterId: string | null } | { kind: "picks"; picks: PodcastPicks };
 
 /**
  *  SponsorBlock (sponsor.ajay.app, its data under CC BY-NC-SA 4.0): parts of YouTube videos its
@@ -8550,7 +9086,7 @@ export type TagSongsRow_Deserialize = {
 	provider: ProviderInfo_Deserialize,
 	/**  What the source calls them ("Breakcore on ListenBrainz"). */
 	name: string,
-	tracks: OnlineTrack[],
+	tracks: OnlineTrack_Deserialize[],
 };
 
 /**  One source's songs for a genre or a mood (M46.19). */
@@ -8558,7 +9094,7 @@ export type TagSongsRow_Serialize = {
 	provider: ProviderInfo_Serialize,
 	/**  What the source calls them ("Breakcore on ListenBrainz"). */
 	name: string,
-	tracks: OnlineTrack[],
+	tracks: OnlineTrack_Serialize[],
 };
 
 /**  What a double tap on one part of the player does. */
@@ -8829,16 +9365,32 @@ export type TrackImportStatus = {
 };
 
 /**  A track to save, from the player, the library or a search result. */
-export type TrackInput = {
+export type TrackInput = TrackInput_Serialize | TrackInput_Deserialize;
+
+/**  A track to save, from the player, the library or a search result. */
+export type TrackInput_Deserialize = {
 	title: string,
 	artist: string | null,
 	album: string | null,
 	durationMs: number | null,
 	artworkUrl: string | null,
 	/**  Local files and lookups aren't stored; the track is found again by its key. */
-	source: MediaSource | null,
+	source: MediaSource_Deserialize | null,
 	/**  The source marks it explicit: lists and the player show "E". */
 	explicit?: boolean,
+};
+
+/**  A track to save, from the player, the library or a search result. */
+export type TrackInput_Serialize = {
+	title: string,
+	artist: string | null,
+	album: string | null,
+	durationMs: number | null,
+	artworkUrl: string | null,
+	/**  Local files and lookups aren't stored; the track is found again by its key. */
+	source: MediaSource_Serialize | null,
+	/**  The source marks it explicit: lists and the player show "E". */
+	explicit: boolean,
 };
 
 export type TrackListView = 
@@ -9694,7 +10246,13 @@ export type WebsiteBookmark = {
 };
 
 /**  A file saved from a site in Raygun's browser, as Downloads → Files lists it. */
-export type WebsiteDownload = {
+export type WebsiteDownload = WebsiteDownload_Serialize | WebsiteDownload_Deserialize;
+
+/**  Where a file saved from a website stands. */
+export type WebsiteDownloadState = "queued" | "downloading" | "done" | "failed" | "cancelled";
+
+/**  A file saved from a site in Raygun's browser, as Downloads → Files lists it. */
+export type WebsiteDownload_Deserialize = {
 	id: string,
 	url: string,
 	/**  The file's name (the one it was saved under once done). */
@@ -9702,6 +10260,9 @@ export type WebsiteDownload = {
 	mime: string | null,
 	/**  The site it came from (its host). */
 	site: string | null,
+	/**  Original web page. A temporary blob can be downloaded again there. */
+	pageUrl?: string | null,
+	pageOnly?: boolean,
 	state: WebsiteDownloadState,
 	doneBytes: number | null,
 	totalBytes: number | null,
@@ -9722,8 +10283,37 @@ export type WebsiteDownload = {
 	createdAt: number | null,
 };
 
-/**  Where a file saved from a website stands. */
-export type WebsiteDownloadState = "queued" | "downloading" | "done" | "failed" | "cancelled";
+/**  A file saved from a site in Raygun's browser, as Downloads → Files lists it. */
+export type WebsiteDownload_Serialize = {
+	id: string,
+	url: string,
+	/**  The file's name (the one it was saved under once done). */
+	name: string,
+	mime: string | null,
+	/**  The site it came from (its host). */
+	site: string | null,
+	/**  Original web page. A temporary blob can be downloaded again there. */
+	pageUrl?: string | null,
+	pageOnly?: boolean,
+	state: WebsiteDownloadState,
+	doneBytes: number | null,
+	totalBytes: number | null,
+	bytesPerSecond: number | null,
+	/**  The server takes ranges: a stopped download carries on where it was. */
+	resumable: boolean,
+	/**
+	 *  It's all here and is being made into the file that was asked for (a video's MP4, its
+	 *  sound alone): how far, 0 to 1.
+	 */
+	converting: number | null,
+	/**  Where it goes, as the user sees it ("Download/Raygun", a picked folder's name). */
+	folder: string,
+	/**  Where it is once saved, as the user sees it. */
+	shown: string | null,
+	error: string | null,
+	/**  Unix ms. */
+	createdAt: number | null,
+};
 
 /**  Files saved from websites changed; carries the download's id (empty when the list did). */
 export type WebsiteDownloadsEvent = string;

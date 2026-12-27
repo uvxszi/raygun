@@ -39,6 +39,7 @@ const LIVE_STEADY_MS: f64 = 30_000.0;
 /// What the watchdog knows of the current load ([`PlaybackCore::watchdog`]).
 #[derive(Debug, Clone, Copy, Default, PartialEq)]
 struct Watch {
+    reconnect_after_ms: Option<f64>,
     /// The engine reported `Playing` for this load.
     started: bool,
     /// The engine's latest report about the stream was progress: it has it, ready to play (a
@@ -206,6 +207,24 @@ impl PlaybackCore {
         }
         match self.status {
             PlaybackStatus::Playing => self.watch_playing(now_ms),
+            PlaybackStatus::Loading | PlaybackStatus::Buffering if self.live() => {
+                // A station that was playing may buffer forever without reporting an error.
+                if self.watch.reconnect_after_ms.is_some() {
+                    return vec![];
+                }
+                let watch = &mut self.watch;
+                if watch.since_ms.is_none()
+                    || (self.position_ms - watch.position_ms).abs() > MOVED_MS
+                {
+                    watch.since_ms = Some(now_ms);
+                    watch.position_ms = self.position_ms;
+                }
+                let patience = if watch.started { 10_000.0 } else { 20_000.0 };
+                if now_ms - watch.since_ms.unwrap_or(now_ms) >= patience {
+                    return self.live_dropped_now("The station stopped sending sound".into());
+                }
+                vec![]
+            }
             PlaybackStatus::Loading | PlaybackStatus::Buffering if !self.watch.started => {
                 self.watch_start(now_ms)
             }
@@ -387,6 +406,10 @@ impl PlaybackCore {
             live: self.live(),
             stream_title: self.stream_title.clone().filter(|_| self.live()),
             reconnecting: self.reconnecting && self.cursor.is_some(),
+            reconnect_after_ms: self
+                .watch
+                .reconnect_after_ms
+                .filter(|_| self.reconnecting && self.cursor.is_some()),
         }
     }
 
@@ -425,12 +448,29 @@ impl PlaybackCore {
         };
         if self.held {
             self.reconnecting = false;
+            self.watch.reconnect_after_ms = None;
             self.live_dropped = true;
             return vec![Effect::StateChanged];
         }
         let retries = self.live_retries;
         let mut effects = self.load_at(cursor, 0.0, true);
         self.live_retries = retries;
+        // Rotate only the URL handed to the engine. The saved station and queue keep their identity.
+        for effect in &mut effects {
+            if let Effect::Load { item, .. } = effect
+                && let raygun_model::MediaSource::Station {
+                    url,
+                    hls,
+                    alternates,
+                    ..
+                } = &mut item.source
+                && let Some(index) = (retries % (alternates.len() + 1)).checked_sub(1)
+                && let Some(other) = alternates.get(index)
+            {
+                url.clone_from(&other.url);
+                *hls = other.hls;
+            }
+        }
         self.reconnecting = true;
         effects.push(Effect::StateChanged);
         effects
@@ -456,15 +496,28 @@ impl PlaybackCore {
             self.reconnecting = false;
             return self.set_status(PlaybackStatus::Paused);
         }
+        if self.watch.reconnect_after_ms.is_some() {
+            return vec![];
+        }
         if self.live_retries >= LIVE_RETRY_MS.len() {
             self.live_retries = 0;
             self.reconnecting = false;
+            // A radio queue waits for a decision. A mixed playlist can continue into a song.
+            if self.items.iter().all(|item| item.source.is_live()) {
+                self.error = Some(message);
+                self.status = PlaybackStatus::Error;
+                self.looking = false;
+                return vec![Effect::Engine(EngineCommand::Stop), Effect::StateChanged];
+            }
             return self.on_error(message);
         }
         let after_ms = LIVE_RETRY_MS[self.live_retries];
         self.live_retries += 1;
         self.reconnecting = true;
-        self.watch = Watch::default();
+        self.watch = Watch {
+            reconnect_after_ms: Some(after_ms),
+            ..Watch::default()
+        };
         self.status = PlaybackStatus::Buffering;
         vec![
             Effect::Reconnect {
@@ -813,6 +866,7 @@ impl PlaybackCore {
         if self.reconnecting {
             // The wait to connect a live station again ends here; Play connects it.
             self.reconnecting = false;
+            self.watch.reconnect_after_ms = None;
             self.live_dropped = true;
         }
         let mut effects = vec![Effect::Engine(EngineCommand::Pause)];
@@ -1049,6 +1103,7 @@ impl PlaybackCore {
                 self.looking = false;
                 self.reconnecting = false;
                 self.live_dropped = false;
+                self.watch.reconnect_after_ms = None;
                 self.watch.started = true;
                 self.watch.nudging = false;
                 if self.held {
@@ -1120,6 +1175,21 @@ impl PlaybackCore {
             if let Effect::Load { fade_ms: fade, .. } = effect {
                 *fade = fade_ms;
             }
+        }
+        effects
+    }
+
+    /// Finish at a spoken outro, retaining the normal end-of-chapter sleep and repeat rules.
+    /// The engine is still playing, so it also needs a stop if there is no next load.
+    pub fn finish_spoken(&mut self, id: &str) -> Vec<Effect> {
+        if self.status != PlaybackStatus::Playing
+            || self.current_item().is_none_or(|item| item.id != id)
+        {
+            return vec![];
+        }
+        let mut effects = self.on_ended();
+        if self.status == PlaybackStatus::Ended {
+            effects.insert(0, Effect::Engine(EngineCommand::Stop));
         }
         effects
     }

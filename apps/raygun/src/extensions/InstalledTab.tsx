@@ -6,6 +6,7 @@ import type { FC } from 'react';
 import { useTranslation } from 'react-i18next';
 
 import { useSettings } from '../settings/useSettings';
+import { SourceBadge } from './SourceStatus';
 import { AdultMark } from '../shell/AdultMark';
 import { LetterAvatar } from '../shell/LetterAvatar';
 import { ListSearchField } from '../shell/ListSearchField';
@@ -106,6 +107,7 @@ export const InstalledTab: FC = () => {
                 <span className="flex flex-wrap items-baseline gap-x-2">
                   <span className="font-medium">{extension.name}</span>
                   <span className="text-muted text-xs">{extension.version}</span>
+                  <SourceBadge id={extension.id} provides={extension.provides} />
                   <span className="bg-surface text-muted rounded px-1.5 text-3xs font-semibold tracking-wide uppercase">
                     {originLabel(extension, t)}
                   </span>

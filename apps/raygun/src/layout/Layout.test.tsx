@@ -145,6 +145,26 @@ describe('Customizable layout', () => {
   });
 
   it('arranges Home and More', async () => {
+    commands.historyRecent.mockResolvedValue(
+      ok([
+        {
+          playedAt: 5,
+          track: {
+            trackKey: 'a',
+            title: 'Track',
+            artist: 'Artist',
+            album: null,
+            durationMs: null,
+            artworkUrl: null,
+            source: null,
+            local: false,
+            addedAt: null,
+            playCount: 1,
+          },
+        },
+      ]),
+    );
+    commands.continueReading.mockResolvedValue(ok([]));
     withLayout({
       homeSections: [
         { id: 'recentlyPlayed', visible: true },

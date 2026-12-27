@@ -314,7 +314,9 @@ describe('Websites', () => {
       key: 'websites',
       value: { ...DEFAULT_SETTINGS.websites, backgroundPlay: false },
     });
-    await user.click(within(group).getByRole('switch', { name: 'Download videos from pages' }));
+    await user.click(
+      within(group).getByRole('switch', { name: 'Save videos, images and GIFs from pages' }),
+    );
     expect(commands.settingsUpdate).toHaveBeenLastCalledWith({
       key: 'websites',
       value: expect.objectContaining({ videoDownloads: false }),

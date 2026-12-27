@@ -6,8 +6,9 @@
 //! User-Agent, Referer and cookies, each site's cookies to that site alone) and answers with
 //! the qualities there are and the formats each can be saved in. A file is saved as it is or
 //! converted; a stream's parts are saved into a folder of the download's own and joined by the
-//! exports' converter. Protected videos (DRM), live ones and those a site feeds to its own
-//! player from script are refused, with why.
+//! exports' converter. Whole tracks observed at a player are checked against their original
+//! lengths. When there is no direct source, the browser may offer to record playback locally.
+//! Protected videos are excluded from both paths.
 
 use std::collections::{BTreeMap, HashSet};
 use std::path::Path;
@@ -41,8 +42,7 @@ const REPORT_EVERY: Duration = Duration::from_millis(250);
 
 const PROTECTED: &str = "This video is protected, so it can't be downloaded";
 const LIVE: &str = "Live videos can't be downloaded";
-const FED: &str =
-    "This site feeds the video to its own player, so there's no file or stream Raygun can save";
+const FED: &str = "No direct video link was found. Play the video, then try again";
 const NOTHING: &str = "Raygun found nothing to download here. Start the video, then try again";
 
 // ---- The question and its answer ----
@@ -55,6 +55,8 @@ pub struct Address {
     /// What the page says of its quality ("720p").
     pub label: String,
     pub mime: String,
+    /// Full resource length observed by this player's SourceBuffer.
+    pub bytes: Option<u64>,
     /// The browser's cookies for it.
     pub cookies: Option<String>,
 }
@@ -67,11 +69,15 @@ pub struct VideoAsk {
     pub ticket: String,
     /// The address of the frame it's in.
     pub page: String,
+    /// Top-level page for site-specific preferences. Requests still refer to the frame.
+    pub page_url: Option<String>,
     pub user_agent: Option<String>,
     /// Files its element names, the one playing first.
     pub sources: Vec<Address>,
     /// Playlists its frame loaded, the newest first.
     pub streams: Vec<Address>,
+    /// Whole media files delivered to this player, picture first, then optional audio.
+    pub tracks: Vec<Address>,
     pub seconds: Option<f64>,
     pub width: u32,
     pub height: u32,
@@ -88,9 +94,12 @@ pub struct VideoAnswer {
     pub qualities: Vec<Quality>,
     /// The one Settings prefers, by its place.
     pub chosen: usize,
+    pub last_format: Option<Format>,
+    pub destination: Option<super::Destination>,
     pub seconds: Option<f64>,
     /// Why there's nothing to pick.
     pub error: Option<String>,
+    pub record_blocked: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize)]
@@ -163,10 +172,47 @@ impl Format {
     }
 }
 
+impl VideoAnswer {
+    pub(crate) fn customize(
+        &mut self,
+        previous: Option<(String, Format, super::Destination)>,
+        kbps: u32,
+    ) {
+        if let Some((label, format, destination)) = previous {
+            if let Some(index) = self.qualities.iter().position(|q| q.label == label) {
+                self.chosen = index;
+            }
+            if self
+                .qualities
+                .get(self.chosen)
+                .is_some_and(|q| q.formats.iter().any(|f| f.id == format))
+            {
+                self.last_format = Some(format);
+            }
+            self.destination = Some(destination);
+        }
+        if let Some(seconds) = self
+            .seconds
+            .filter(|s| kbps > 0 && s.is_finite() && *s > 0.0)
+        {
+            let estimate = size_words(seconds * f64::from(kbps) * 125.0, true);
+            for choice in self.qualities.iter_mut().flat_map(|q| &mut q.formats) {
+                if choice.id == Format::Mp3 {
+                    choice.label = format!("MP3 · {estimate}");
+                }
+            }
+        }
+    }
+}
+
 /// One quality's address, as the browser gives it back.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", tag = "kind")]
 pub enum Pick {
+    /// A user-confirmed public page. Only the desktop browser offers this.
+    Page {
+        url: String,
+    },
     File {
         url: String,
         extension: String,
@@ -175,6 +221,15 @@ pub enum Pick {
     Hls {
         url: String,
         audio: Option<String>,
+    },
+    /// Two complete resources joined like separate video/audio in a DASH manifest.
+    Tracks {
+        url: String,
+        audio: String,
+        picture_bytes: u64,
+        audio_bytes: u64,
+        picture_webm: bool,
+        audio_webm: bool,
     },
     /// A manifest's tracks, by [`track_key`].
     Dash {
@@ -187,7 +242,11 @@ pub enum Pick {
 impl Pick {
     pub fn url(&self) -> &str {
         match self {
-            Self::File { url, .. } | Self::Hls { url, .. } | Self::Dash { url, .. } => url,
+            Self::Page { url }
+            | Self::File { url, .. }
+            | Self::Hls { url, .. }
+            | Self::Dash { url, .. }
+            | Self::Tracks { url, .. } => url,
         }
     }
 }
@@ -197,6 +256,8 @@ impl Pick {
 #[serde(rename_all = "camelCase")]
 pub struct VideoPick {
     pub pick: Pick,
+    #[serde(default)]
+    pub quality: String,
     #[serde(default)]
     pub format: Format,
     /// `Cookie` headers by host: each goes to its own host only.
@@ -340,6 +401,16 @@ async fn look(client: &reqwest::Client, ask: &VideoAsk, address: &Address) -> Re
         }
     }
     let Some(kind) = manifest::sniff(&head) else {
+        if address.bytes.is_some() {
+            let valid = match address.mime.as_str() {
+                "video/webm" => head.starts_with(&[0x1a, 0x45, 0xdf, 0xa3]),
+                "video/mp4" => head.get(4..8) == Some(b"ftyp".as_slice()),
+                _ => false,
+            };
+            if !valid {
+                return Err(NOTHING.into());
+            }
+        }
         if mime.starts_with("text/") || mime.starts_with("image/") || mime.ends_with("/json") {
             return Err(NOTHING.into());
         }
@@ -364,9 +435,9 @@ async fn look(client: &reqwest::Client, ask: &VideoAsk, address: &Address) -> Re
     }))
 }
 
-/// An address without what's signed or random in it, to tell the same playlist asked for twice.
+/// Fragments stay in the browser. Queries may select different manifests or renditions.
 fn bare(url: &str) -> &str {
-    url.split(['?', '#']).next().unwrap_or_default()
+    url.split('#').next().unwrap_or_default()
 }
 
 /// A stream worth offering: checked, and how long it plays.
@@ -663,7 +734,14 @@ fn dash_qualities(dash: &Dash, url: &str, seconds: Option<f64>) -> Vec<Quality> 
 
 /// A file's extension: from its type, else its address; MP4 when neither says.
 fn file_extension(url: &str, mime: &str) -> &'static str {
-    match mime {
+    match mime
+        .split(';')
+        .next()
+        .unwrap_or_default()
+        .trim()
+        .to_ascii_lowercase()
+        .as_str()
+    {
         "video/mp4" | "application/mp4" => return "mp4",
         "video/webm" => return "webm",
         "video/x-matroska" => return "mkv",
@@ -674,7 +752,11 @@ fn file_extension(url: &str, mime: &str) -> &'static str {
         "audio/mp4" => return "m4a",
         _ => {}
     }
-    let path = bare(url).to_ascii_lowercase();
+    let path = bare(url)
+        .split('?')
+        .next()
+        .unwrap_or_default()
+        .to_ascii_lowercase();
     [
         "webm", "mkv", "mov", "m4v", "ogv", "ts", "avi", "mp3", "m4a",
     ]
@@ -711,6 +793,79 @@ fn same_length(a: f64, b: f64) -> bool {
     (a - b).abs() <= (b * 0.03).max(3.0)
 }
 
+/// One complete file created by the page. Only the selected frame can supply it.
+pub(crate) fn player_file(url: &str, mime: &str, bytes: u64, width: u32, height: u32) -> Quality {
+    let extension = file_extension(url, mime);
+    let height = video_quality::Picture::of(width, height).map(video_quality::Picture::tier);
+    Quality {
+        label: height_words(height),
+        size: Some(size_words(bytes as f64, false)),
+        bytes: Some(bytes as f64),
+        pick: Pick::File {
+            url: url.to_owned(),
+            extension: extension.to_owned(),
+        },
+        formats: file_formats(extension),
+        height,
+    }
+}
+
+/// A player may fetch a complete movie, or the two tracks separately, by ranges.
+/// A standalone fragment or a different response must never look like that movie.
+async fn inspect_tracks(client: &reqwest::Client, ask: &VideoAsk) -> Option<Quality> {
+    if !matches!(ask.tracks.len(), 1 | 2)
+        || ask.live
+        || ask.tracks.iter().any(|track| {
+            !matches!(track.mime.as_str(), "video/mp4" | "video/webm")
+                || !matches!(track.bytes, Some(512..))
+                || !super::fetchable(&track.url)
+                || !track.url.starts_with("http")
+        })
+    {
+        return None;
+    }
+    let checked = join_all(ask.tracks.iter().map(|address| async move {
+        let Ok(Ok(Seen::File { bytes, .. })) =
+            tokio::time::timeout(LOOK_TIME, look(client, ask, address)).await
+        else {
+            return false;
+        };
+        bytes == address.bytes
+    }))
+    .await;
+    if checked.contains(&false) {
+        return None;
+    }
+    let video = &ask.tracks[0];
+    let picture_bytes = video.bytes?;
+    let mut quality = player_file(
+        &video.url,
+        &video.mime,
+        picture_bytes,
+        ask.width,
+        ask.height,
+    );
+    if let Some(sound) = ask.tracks.get(1) {
+        if video.url == sound.url {
+            return None;
+        }
+        let audio_bytes = sound.bytes?;
+        let total = picture_bytes.checked_add(audio_bytes)? as f64;
+        quality.bytes = Some(total);
+        quality.size = Some(size_words(total, true));
+        quality.formats = stream_formats();
+        quality.pick = Pick::Tracks {
+            url: video.url.clone(),
+            audio: sound.url.clone(),
+            picture_bytes,
+            audio_bytes,
+            picture_webm: video.mime.ends_with("webm"),
+            audio_webm: sound.mime.ends_with("webm"),
+        };
+    }
+    Some(quality)
+}
+
 /// Finds out what a video can be saved as.
 pub async fn inspect(
     client: &reqwest::Client,
@@ -727,7 +882,10 @@ pub async fn inspect(
             ticket: ask.ticket.clone(),
             qualities,
             chosen,
+            last_format: None,
+            destination: None,
             seconds,
+            record_blocked: ask.protected || error.as_deref() == Some(PROTECTED),
             error,
         }
     };
@@ -737,6 +895,11 @@ pub async fn inspect(
     }
     if raygun_net::network_mode::offline() {
         return refused(raygun_net::network_mode::OFFLINE_MESSAGE);
+    }
+    if !ask.tracks.is_empty()
+        && let Some(quality) = inspect_tracks(client, ask).await
+    {
+        return answer(vec![quality], ask.seconds, None);
     }
     let mut known = HashSet::new();
     let addresses: Vec<&Address> = ask
@@ -809,11 +972,29 @@ pub async fn inspect(
     )
     .await;
     let mut streams = Vec::new();
-    for stream in read {
+    for (playlist, stream) in playlists.iter().zip(read) {
         match stream {
-            Ok(stream) => streams.push(stream),
-            // What a stream says of itself matters more than an address that didn't answer.
-            Err(reason) => error = Some(reason),
+            Ok(stream) => {
+                // A feed may have loaded another slide or an ad in this frame. Don't
+                // substitute it for a scripted player when the lengths clearly differ.
+                let from_element = ask
+                    .sources
+                    .iter()
+                    .any(|item| bare(&item.url) == bare(&playlist.url));
+                if from_element
+                    || ask
+                        .seconds
+                        .zip(stream.seconds)
+                        .is_none_or(|(playing, found)| same_length(found, playing))
+                {
+                    streams.push(stream);
+                }
+            }
+            Err(reason) if reason.to_ascii_lowercase().contains("protected") => {
+                error = Some(PROTECTED.to_owned());
+            }
+            Err(reason) if error.as_deref() != Some(PROTECTED) => error = Some(reason),
+            Err(_) => {}
         }
     }
     // An ad's stream beside the video's: the one as long as what plays, else the newest.
@@ -984,10 +1165,12 @@ fn unread(failure: crate::video_downloads::Failure) -> Failure {
         crate::video_downloads::Failure::Stopped => Failure::Cancelled,
         // Links of a stream run out: starting on the page again gets new ones.
         crate::video_downloads::Failure::Error(reason)
-            if reason.contains("403") || reason.contains("410") =>
+            if ["401", "403", "404", "410"]
+                .iter()
+                .any(|code| reason.contains(code)) =>
         {
             Failure::Permanent(
-                "The site's link to this video ran out. Open the page again and start it there"
+                "This video link may have expired. Go to the page and start the download again"
                     .into(),
             )
         }
@@ -998,7 +1181,42 @@ fn unread(failure: crate::video_downloads::Failure) -> Failure {
 async fn save_stream(job: &Job<'_>, video: &VideoPick) -> Result<String, Failure> {
     let sound = video.format.sound();
     match &video.pick {
+        Pick::Page { .. } => {
+            return Err(Failure::Permanent(
+                "Open this page on a computer to download it by link".into(),
+            ));
+        }
         Pick::File { .. } => unreachable!("files are fetched whole"),
+        Pick::Tracks {
+            url,
+            audio,
+            picture_bytes,
+            audio_bytes,
+            picture_webm,
+            audio_webm,
+        } => {
+            let picture = if *picture_webm { "v.webm" } else { "v.mp4" };
+            let heard = if *audio_webm { "a.webm" } else { "a.mp4" };
+            job.progress
+                .total_parts
+                .store(if sound { 1 } else { 2 }, Ordering::SeqCst);
+            let take = async |url: &str, name: &str, bytes: u64| {
+                let file = hls::Fetch {
+                    url: url.to_owned(),
+                    range: None,
+                    name: name.to_owned(),
+                };
+                job.save_checked(&file, Some(bytes)).await.map_err(unread)?;
+                job.progress.parts.fetch_add(1, Ordering::SeqCst);
+                Ok::<_, Failure>(())
+            };
+            take(audio, heard, *audio_bytes).await?;
+            if sound {
+                return Ok(heard.to_owned());
+            }
+            take(url, picture, *picture_bytes).await?;
+            write_master(job, picture, heard).await?;
+        }
         Pick::Hls { url, audio } => {
             let plan = async |url: &str, prefix: &str| {
                 let text = job.text(url).await.map_err(unread)?;

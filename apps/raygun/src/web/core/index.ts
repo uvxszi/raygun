@@ -6,6 +6,7 @@ import type {
   EpisodeOrder,
   MediaSource,
   PodcastPicks,
+  SpokenOptions,
   CollectionPlayRequest,
   DeviceState,
   EngineReport,
@@ -16,6 +17,7 @@ import type {
   ReaderMode,
   VideoSourcePlay,
   PlayContext,
+  PlayRequest,
   PlaybackControl,
   QueueItem,
   QueueItemInput,
@@ -39,6 +41,7 @@ import { SyncEngine } from '../sync/engine';
 import type { Connect } from '../sync/engine';
 import { isLinkText, parseInvite } from '../sync/protocol';
 import { connectWebRtc } from '../sync/webrtc';
+import { BrowserFiles, isBrowserFile } from './browserFiles';
 import { CatalogService, mediumOf } from './catalog';
 import { ChartsService } from './charts';
 import { RadioService } from './radio';
@@ -49,6 +52,8 @@ import { fallbackAnswer } from './fallback';
 import type { CommandAnswers } from './fallback';
 import { PlaybackService, queueInputOf } from './playback';
 import { PodcastsService } from './podcasts';
+import { SpokenLinks } from './spokenLinks';
+import { remoteState, subscribeRemote } from '../remoteState';
 import type { Found } from './playback';
 import { SETTINGS_DEFAULTS, SettingsService } from './settings';
 import { WebSources } from './sources';
@@ -157,8 +162,17 @@ export const createWebCore = async (options: WebCoreOptions): Promise<WebCore> =
   const charts = new ChartsService(extensions);
   const sources = new WebSources(context, extensions);
 
+  const files: BrowserFiles = new BrowserFiles(context, (items, index, shuffle) =>
+    playback.replace(items, index, shuffle),
+  );
   const find = async (item: QueueItem): Promise<Found> => {
     const source = item.source;
+    // Opaque browser file IDs and object URLs never go to a device or source.
+    if (source.kind === 'localFile' && isBrowserFile(source.path)) return files.find(source.path);
+    if (source.kind === 'lookup') {
+      const local = files.match(source.title, source.artist, source.album);
+      if (local) return files.find(local);
+    }
     // A linked app in use looks first: its sources, files and headers the page can't reach.
     if (source.kind !== 'youTube') {
       const remote = await remoteFinder?.(item).catch(() => null);
@@ -166,8 +180,9 @@ export const createWebCore = async (options: WebCoreOptions): Promise<WebCore> =
     }
     switch (source.kind) {
       case 'url':
-      case 'station':
         return { kind: 'url', url: source.url };
+      case 'station':
+        return { kind: 'url', url: source.url, hls: source.hls };
       case 'youTube':
         return { kind: 'youTube', videoId: source.videoId };
       case 'localFile':
@@ -188,7 +203,12 @@ export const createWebCore = async (options: WebCoreOptions): Promise<WebCore> =
     }
   };
 
+  const spokenLinks = new SpokenLinks(
+    () => remoteHandler,
+    () => incognito().on,
+  );
   const playback = new PlaybackService(context, {
+    spokenLinks,
     find,
     settings: () => settings.stored(),
     played: (item) => {
@@ -216,6 +236,13 @@ export const createWebCore = async (options: WebCoreOptions): Promise<WebCore> =
   });
 
   const podcasts = new PodcastsService(context, extensions, {
+    links: spokenLinks,
+    adjust: (id, position) =>
+      queueMicrotask(() => {
+        if (playback.core.currentItem()?.id !== id) return;
+        if (position === null) playback.apply(playback.core.finishSpoken(id));
+        else playback.control({ type: 'seek', positionMs: position });
+      }),
     replaceFrom: (items, startMs) => playback.replace(items, 0, false, startMs),
     enqueue: (items, next) => (next ? playback.enqueueNext(items) : playback.enqueue(items, false)),
     setRate: (rate) => playback.control({ type: 'setRate', rate }),
@@ -226,6 +253,8 @@ export const createWebCore = async (options: WebCoreOptions): Promise<WebCore> =
     const listed: QuickAccessItem[] = [
       fixedItem('favorites', '/library', { view: 'favorites' }, names.favorites),
     ];
+    if (files.folders().length)
+      listed.push(fixedItem('localFiles', '/local-files', {}, names.localFiles));
     for (const playlist of collections.playlists()) {
       listed.push({
         ...fixedItem('playlist', '/library/playlist', { id: playlist.id }, playlist.name),
@@ -285,6 +314,28 @@ export const createWebCore = async (options: WebCoreOptions): Promise<WebCore> =
   };
 
   const handlers: Record<string, Handler> = {
+    // File and directory picker commands are always answered here, including while linked.
+    local_folders: () => files.folders(),
+    local_folder_add: () => files.addFolder(),
+    local_files_add_files: () => files.addFiles(),
+    local_folder_remove: ({ id }) => files.remove(String(id)),
+    local_folders_rescan: ({ id }) => files.rescan(typeof id === 'string' ? id : null),
+    web_local_list: () => files.list(),
+    web_local_read: ({ id }) => files.read(String(id)),
+    web_local_forget: ({ id }) => files.forget(String(id)),
+    web_local_import: ({ selected, folder }) =>
+      files.importFiles(selected as File[], folder === true),
+    web_local_play: ({ id }) =>
+      files.start({ startTrackId: String(id), shuffle: false, selection: { kind: 'allTracks' } }),
+    library_status: () => files.status(),
+    library_rescan: () => files.rescan(null),
+    library_albums: ({ artist }) => files.albums(typeof artist === 'string' ? artist : null),
+    library_artists: () => files.artists(),
+    library_album_tracks: ({ artist, album }) =>
+      files.tracks().filter((track) => track.albumArtist === artist && track.album === album),
+    library_tracks: ({ offset, limit }) =>
+      files.tracks().slice(Number(offset), Number(offset) + Number(limit)),
+    library_play: ({ request }) => files.start(request as PlayRequest),
     // ---- This device ----
     app_info: (): AppInfo => ({
       name: 'Raygun',
@@ -492,6 +543,7 @@ export const createWebCore = async (options: WebCoreOptions): Promise<WebCore> =
 
     // ---- Sources (Raygun's own extensions, sandboxed) ----
     extensions_list: () => extensions.list(),
+    extension_diagnostics: ({ id }) => extensions.diagnostics(String(id)),
     extensions_reload: () => {
       extensions.reload();
       return extensions.list();
@@ -565,7 +617,17 @@ export const createWebCore = async (options: WebCoreOptions): Promise<WebCore> =
         .flatMap((result) => result.tracks.slice(0, 2))
         .sort((a, b) => Number(b.source !== null) - Number(a.source !== null))
         .slice(0, 5);
-      return { library: [], top, providers };
+      const library = trimmed
+        ? files
+            .tracks()
+            .filter((track) =>
+              [track.title, track.artist, track.album].some((text) =>
+                text.toLowerCase().includes(trimmed.toLowerCase()),
+              ),
+            )
+            .slice(0, 50)
+        : [];
+      return { library, top, providers };
     },
     // ---- Podcasts and audiobooks ----
     podcast_search: ({ query }) => podcasts.directory(String(query ?? '')),
@@ -607,7 +669,7 @@ export const createWebCore = async (options: WebCoreOptions): Promise<WebCore> =
       return null;
     },
     podcast_set_episode_order: ({ id, order }) => {
-      podcasts.setOrder(String(id), order as EpisodeOrder);
+      podcasts.setOrder(String(id), order as EpisodeOrder | null);
       return null;
     },
     podcast_set_speed: ({ id, speed }) => {
@@ -620,7 +682,25 @@ export const createWebCore = async (options: WebCoreOptions): Promise<WebCore> =
       if (/^https?:\/\//i.test(address)) window.open(address, '_blank', 'noopener');
       return null;
     },
-    spoken_item: ({ source }) => podcasts.spokenItem(source as MediaSource),
+    spoken_options: ({ id }) => podcasts.options(String(id)),
+    spoken_set_options: ({ id, options }) => {
+      podcasts.setOptions(String(id), options as SpokenOptions);
+      return null;
+    },
+    spoken_play_from: ({ episodeId, positionMs }) => {
+      podcasts.play(String(episodeId), Number(positionMs));
+      return null;
+    },
+    spoken_item: ({ source }) => {
+      // The command bridge may have cloned the source. Prefer the playing queue entry.
+      const current = playback.core.currentItem()?.source;
+      const asked = source as MediaSource;
+      return podcasts.spokenItem(
+        current?.kind === 'url' && asked.kind === 'url' && current.url === asked.url
+          ? current
+          : asked,
+      );
+    },
     audiobooks: () => podcasts.audiobooks(),
     audiobook: ({ id }) => podcasts.audiobook(String(id)),
     audiobook_open: ({ feedUrl }) => podcasts.openBook(String(feedUrl)),
@@ -831,8 +911,42 @@ export const createWebCore = async (options: WebCoreOptions): Promise<WebCore> =
     return handler(args);
   };
 
-  const invoke = async (command: string, args: Record<string, unknown>) =>
-    remoteHandler?.(command, args, () => local(command, args)) ?? local(command, args);
+  const spokenPlayback = new Set([
+    'podcast_play',
+    'podcast_queue',
+    'podcast_queue_picks',
+    'audiobook_play',
+    'spoken_play_from',
+  ]);
+  const invoke = async (command: string, args: Record<string, unknown>) => {
+    if (command.startsWith('web_local_')) return local(command, args);
+    if (spokenPlayback.has(command)) {
+      const { connected, available } = remoteState();
+      if ((connected || available) && !podcasts.isLocal(args)) {
+        return spokenLinks.play(
+          command,
+          args,
+          (items, ms) => playback.replace(items, 0, false, ms),
+          (items, next) => (next ? playback.enqueueNext(items) : playback.enqueue(items, false)),
+        );
+      }
+      return local(command, args);
+    }
+    const remote = remoteHandler?.(command, args, () => local(command, args));
+    if (!remote) return local(command, args);
+    const result = await remote;
+    if (command === 'podcast_set_speed' || command === 'spoken_set_options') {
+      spokenLinks.update(
+        playback.core.queue().items.map((item) => item.source),
+        String(args.id),
+        command === 'spoken_set_options'
+          ? { options: args.options as SpokenOptions }
+          : { speed: typeof args.speed === 'number' ? args.speed : null },
+      );
+      podcasts.applySpeed();
+    }
+    return result;
+  };
 
   /**
    * Keeps linked devices in sync while the page is open and shown: soon after a change here, and
@@ -863,6 +977,7 @@ export const createWebCore = async (options: WebCoreOptions): Promise<WebCore> =
     sync,
     start: () => {
       playback.start();
+      subscribeRemote(spokenLinks.flush);
       podcasts.tidy();
       autoSync();
       void extensions.start().then(() => extensions.installStarters());

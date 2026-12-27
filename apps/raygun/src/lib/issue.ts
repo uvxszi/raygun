@@ -21,6 +21,7 @@ export type IssueKind =
   | 'server-error'
   | 'site-changed'
   | 'extension-failed'
+  | 'app-error'
   | 'storage'
   | 'permission';
 
@@ -100,6 +101,12 @@ const namedSource = (text: string): string | null => {
  */
 export const readIssue = (raw: string, t: TFunction, source?: string | null): Issue => {
   const text = raw.trim();
+  if (text.startsWith('[raygun:internal]'))
+    return {
+      summary: t('issue.kind.app-error'),
+      details: text.slice('[raygun:internal]'.length).trim() || null,
+      kind: 'app-error',
+    };
   const newline = text.indexOf('\n');
   if (newline > 0) {
     // Rust's form: the sentence, then the details.

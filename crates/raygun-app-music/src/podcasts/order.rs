@@ -157,6 +157,7 @@ mod tests {
 
     fn episode(id: &str, number: u32, published: Option<f64>) -> PodcastEpisode {
         PodcastEpisode {
+            unlisted: false,
             id: id.into(),
             podcast_id: "p".into(),
             podcast_title: "Show".into(),

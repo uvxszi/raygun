@@ -5,9 +5,10 @@ import type {
   VideoDownloadItem,
   WebsiteDownload,
 } from '@raygun/bindings';
-import { fireEvent, screen, within } from '@testing-library/react';
+import { act, fireEvent, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 
+import { remoteState, setRemoteState } from '../web/remoteState';
 import { AppShellWrapper } from './AppShell.test-wrapper';
 import { ANDROID_INFO, bindingsMock, DEFAULT_SETTINGS } from '../test/bindingsMock';
 
@@ -68,6 +69,7 @@ const file = (state: WebsiteDownload['state']): WebsiteDownload => ({
   name: 'book.pdf',
   mime: 'application/pdf',
   site: 'archive.org',
+  pageUrl: 'https://archive.org/details/book',
   state,
   doneBytes: 0,
   totalBytes: null,
@@ -165,7 +167,7 @@ describe("The desktop bar's Downloads", () => {
       within(menu)
         .getAllByRole('menuitem')
         .map((item) => item.textContent),
-    ).toEqual(['Open', 'Show in folder', 'Delete']);
+    ).toEqual(['Open', 'Show in folder', 'Go to page', 'Redownload', 'Delete']);
     await user.click(within(menu).getByRole('menuitem', { name: 'Show in folder' }));
     expect(commands.websiteDownloadReveal).toHaveBeenCalledWith('f1');
 
@@ -174,6 +176,79 @@ describe("The desktop bar's Downloads", () => {
     menu = await screen.findByRole('menu');
     await user.click(within(menu).getByRole('menuitem', { name: 'Try again' }));
     expect(commands.songDownloadRetry).toHaveBeenCalledWith('3');
+  });
+
+  it('clears finished entries beyond the popover limit even if the popover closes first', async () => {
+    const user = userEvent.setup();
+    withSettings({ ...DEFAULT_SETTINGS, downloadsPopover: 5 });
+    commands.songDownloads.mockResolvedValue(
+      ok([
+        song('busy', 'queued', 2),
+        ...Array.from({ length: 6 }, (_, i) => song(`kept-${i}`, 'done', i)),
+      ]),
+    );
+    commands.websiteDownloads.mockResolvedValue([file('done')]);
+    let finish!: (removed: number) => void;
+    commands.websiteDownloadClear.mockImplementationOnce(
+      () =>
+        new Promise<number>((resolve) => {
+          finish = resolve;
+        }),
+    );
+    await AppShellWrapper.mount('/');
+    const popover = await openPopover(user);
+    await within(popover).findByText('book.pdf');
+    await user.click(within(popover).getByRole('button', { name: 'Clear all' }));
+    expect(commands.websiteDownloadClear).toHaveBeenCalledWith(['f1']);
+    await user.keyboard('{Escape}');
+    await waitFor(() => expect(popover).not.toBeInTheDocument());
+    commands.websiteDownloads.mockResolvedValue([]);
+    await act(async () => finish(1));
+    const next = await openPopover(user);
+    await within(next).findByText('Song busy');
+    await waitFor(() => expect(within(next).getAllByTestId('bar-download')).toHaveLength(1));
+    expect(within(next).queryByRole('button', { name: 'Clear all' })).not.toBeInTheDocument();
+    expect(commands.songDownloadRemove).not.toHaveBeenCalled();
+    expect(commands.websiteDownloadRemove).not.toHaveBeenCalled();
+    expect(commands.websiteDownloadCancel).not.toHaveBeenCalled();
+  });
+
+  it('keeps cleared history scoped to each device even when names and download IDs match', async () => {
+    const previous = remoteState();
+    const user = userEvent.setup();
+    commands.appInfo.mockResolvedValue({ ...ANDROID_INFO, platform: 'web' });
+    setRemoteState({ connected: true, device: 'Phone', deviceId: 'first' });
+    const saved = song('identical', 'done', 80);
+    commands.songDownloads.mockResolvedValue(ok([saved]));
+    commands.storageUsage.mockResolvedValue(
+      ok([{ area: 'downloads', bytes: 2048, files: 1, limitBytes: null, clearable: false }]),
+    );
+    try {
+      const router = await AppShellWrapper.mount('/downloads');
+      const all = await screen.findByTestId('downloads-all');
+      expect(await within(all).findByText('On Phone · 1 song')).toBeInTheDocument();
+      expect(await within(all).findByTestId('downloads-storage')).toHaveTextContent(/on Phone/);
+      await user.click(within(all).getByRole('button', { name: 'Clear all' }));
+      expect(await screen.findByText('No recent downloads')).toBeInTheDocument();
+
+      commands.songDownloads.mockResolvedValue(ok([saved, song('other', 'queued', 100)]));
+      act(() => setRemoteState({ deviceId: 'second' }));
+      expect(await screen.findByText('Song other')).toBeInTheDocument();
+      expect(screen.getByText('On Phone · 1 song')).toBeInTheDocument();
+
+      commands.songDownloads.mockResolvedValue(ok([saved]));
+      act(() => setRemoteState({ deviceId: 'first' }));
+      expect(await screen.findByText('No recent downloads')).toBeInTheDocument();
+      expect(screen.queryByText('Song other')).not.toBeInTheDocument();
+      await act(async () =>
+        router.navigate({ to: '/downloads', search: { tab: 'music' } as never }),
+      );
+      expect(await screen.findByText('Song identical')).toBeInTheDocument();
+      expect(commands.songDownloadRemove).not.toHaveBeenCalled();
+      expect(commands.websiteDownloadClear).not.toHaveBeenCalled();
+    } finally {
+      act(() => setRemoteState(previous));
+    }
   });
 
   it('shows as many as Settings → Downloads says', async () => {

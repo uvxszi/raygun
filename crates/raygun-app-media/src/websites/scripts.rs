@@ -21,7 +21,17 @@ use crate::startup::AppDb;
 /// Raygun's own script for every page: media, the browser's state, and the offers' way out.
 pub const BRIDGE: &str = include_str!("page_bridge.js");
 /// Finds the pages' videos for "Download video"; it speaks through the bridge.
-const VIDEOS: &str = include_str!("page_videos.js");
+const VIDEOS: &str = concat!(
+    "(function(){\n",
+    include_str!("page_images.js"),
+    "\n",
+    include_str!("page_sources.js"),
+    "\n",
+    include_str!("page_player.js"),
+    "\n",
+    include_str!("page_videos.js"),
+    "\n})();"
+);
 /// Where the composed scripts are written for Android's browser, under the websites folder.
 const SCRIPTS_DIR: &str = "scripts";
 const BRIDGE_FILE: &str = "page-bridge.js";

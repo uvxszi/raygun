@@ -177,6 +177,9 @@ class WebsiteActivity : AppCompatActivity() {
     private lateinit var downloads: DownloadList
     /** `blob:` files read from pages for downloads. */
     private val pageFiles by lazy { PageFiles(this) }
+    private val playerSave by lazy {
+        WebsitePlayer(this, { downloads.videosChanged() }, { showNotice(it) }, ::startDownload)
+    }
     /** Raygun's process kept as important as the browser while it's open. */
     private val link by lazy { BrowserLink(applicationContext) }
     private var tabList: TabListPopup? = null
@@ -197,6 +200,8 @@ class WebsiteActivity : AppCompatActivity() {
     private var loading: View? = null
     /** The last tab was closed by hand: the site opens at its address next time, with no tabs. */
     private var emptied = false
+    private val recentlyClosed = mutableListOf<KeptTab>()
+    private var keepTabs: Boolean? = null
     private val liveLimit by lazy {
         if (getSystemService(ActivityManager::class.java)?.isLowRamDevice == true) LIVE_TABS_LOW_RAM else LIVE_TABS
     }
@@ -289,6 +294,12 @@ class WebsiteActivity : AppCompatActivity() {
         siteId = request.optString("id")
         home = request.optString("home")
         blockAds = request.optBoolean("blockAds", true)
+        if (request.has("keepTabs")) {
+            keepTabs = savedInstanceState?.getBoolean("keepTabs", request.optBoolean("keepTabs")) ?: request.optBoolean("keepTabs")
+        }
+        savedInstanceState?.getString("recentlyClosed")?.let { json ->
+            recentlyClosed.addAll(parseKeptTabs(JSONArray(json)).take(10))
+        }
         blockPopups = request.optBoolean("blockPopups", true)
         desktop = request.optBoolean("desktop", false)
         val listPath = request.optString("blocklist").ifBlank { null }
@@ -502,6 +513,9 @@ class WebsiteActivity : AppCompatActivity() {
             videos = { if (::tab.isInitialized) tab.page.videos.list() else emptyList() },
             videoWaits = { ::tab.isInitialized && tab.page.videos.waiting },
             onVideo = { video -> offerVideo(tab, video) },
+            images = { if (::tab.isInitialized) tab.page.videos.images() else emptyList() },
+            player = playerSave,
+            onPage = { url -> openTab(url, tab) },
         )
         bar.addView(downloads.button)
         moreButton = iconButton(R.drawable.raygun_ic_more, "More") { showMenu(moreButton) }
@@ -772,6 +786,12 @@ class WebsiteActivity : AppCompatActivity() {
     private fun closeTab(closing: BrowserTab) {
         val index = tabs.indexOf(closing)
         if (index < 0) return
+        val item = closing.kept()
+        if (isWeb(item.url) && item.url.length <= 4096) {
+            recentlyClosed.removeAll { it.url == item.url }
+            recentlyClosed.add(0, item)
+            if (recentlyClosed.size > 10) recentlyClosed.removeAt(10)
+        }
         if (tabs.size == 1) {
             emptied = true
             finish()
@@ -792,6 +812,15 @@ class WebsiteActivity : AppCompatActivity() {
             view.destroy()
         }
         onTabsChanged()
+    }
+
+    private fun reopen(item: KeptTab) {
+        if (!isWeb(item.url)) return
+        val opened = openTab(item.url, opener = null, show = false, live = false) ?: return
+        opened.title = item.title
+        opened.scrollY = item.scrollY
+        recentlyClosed.remove(item)
+        switchTo(opened)
     }
 
     private fun newTab() {
@@ -1021,6 +1050,20 @@ class WebsiteActivity : AppCompatActivity() {
         val view = tab.webView
         val menu = PopupMenu(this, anchor)
         menu.menu.add(0, 7, 0, "New tab")
+        val closed = recentlyClosed.toList()
+        if (closed.isNotEmpty()) {
+            val recent = menu.menu.addSubMenu("Recently closed")
+            closed.forEachIndexed { index, item ->
+                recent.add(0, 20 + index, index, item.title.ifBlank { item.url }.take(80))
+            }
+            recent.add(0, 30, 11, "Clear recently closed")
+        }
+        keepTabs?.let { enabled ->
+            menu.menu.add(0, 11, 7, "Keep tabs for this site").apply {
+                isCheckable = true
+                isChecked = enabled
+            }
+        }
         if (canBookmark()) {
             val page = view.url?.takeIf { isWeb(it) }
             menu.menu.add(0, 8, 0, if (page != null && bookmarkOf(page) != null) "Edit bookmark" else "Add bookmark")
@@ -1031,6 +1074,7 @@ class WebsiteActivity : AppCompatActivity() {
         menu.menu.add(0, 2, 2, "Home")
         val videos = tab.page.videos.list()
         if (videos.isNotEmpty()) menu.menu.add(0, 10, 3, if (videos.size == 1) "Download video…" else "Download videos…")
+        if (tab.page.videos.images().isNotEmpty()) menu.menu.add(0, 12, 3, "Download images and GIFs…")
         menu.menu.add(0, 3, 3, "Share link")
         menu.menu.add(0, 4, 4, "Open in another browser")
         menu.menu.add(0, 5, 5, "Desktop site").apply {
@@ -1086,9 +1130,19 @@ class WebsiteActivity : AppCompatActivity() {
                     view.reload()
                 }
                 7 -> newTab()
+                11 -> {
+                    keepTabs = keepTabs != true
+                    report(changedTabs = true)
+                }
+                in 20..29 -> closed.getOrNull(item.itemId - 20)?.let(::reopen)
+                30 -> {
+                    recentlyClosed.clear()
+                    report()
+                }
                 8 -> markCurrent()
                 9 -> showBookmarks()
                 10 -> if (videos.size == 1) offerVideo(tab, videos.first()) else downloads.showPanel()
+                12 -> downloads.showPanel(showImages = true)
             }
             true
         }
@@ -1177,6 +1231,7 @@ class WebsiteActivity : AppCompatActivity() {
     /** The options for a video on the page: Raygun looks at it and the sheet shows what there is. */
     private fun offerVideo(owner: BrowserTab, video: PageVideo) {
         if (owner !in tabs || !owner.live) return
+        if (video.image) return offerPicture(owner, video)
         val agent = owner.webView.settings.userAgentString
         val cookies = { address: String ->
             CookieManager.getInstance().getCookie(address)?.takeIf { it.isNotBlank() }
@@ -1192,31 +1247,45 @@ class WebsiteActivity : AppCompatActivity() {
         )
         hostSheet(shown.panel)
         videoSheet = shown
-        if (!video.madeByPage) send(JSONObject().put("videoAsk", video.ask(shown.ticket, agent, cookies)))
+        if (!video.protected && !video.madeByPage &&
+            (video.record == null || video.tracks.isNotEmpty() || video.sources.isNotEmpty() || video.streams.isNotEmpty())
+        ) {
+            val ask = video.ask(shown.ticket, agent, cookies).put("pageUrl", owner.shownAddress)
+            send(JSONObject().put("videoAsk", ask))
+        }
     }
 
-    /** The video as picked: a file the page made is read from it first. */
+    /** A local save is authorized for this tab, frame, element and source revision only. */
+    private fun localSave(owner: BrowserTab, item: PageVideo, mode: String): JSONObject =
+        JSONObject().put("mode", mode).put("tab", owner.id).put("frame", item.frame)
+            .put("id", item.id).put("version", item.version)
+            .put("bytes", if (mode == "file" || mode == "image") item.blobSize.toLong() else 0)
+
+    private fun offerPicture(owner: BrowserTab, image: PageVideo) {
+        val address = image.sources.firstOrNull()?.url
+        if (address == null && !image.inline) return
+        val title = image.title.ifBlank { "Image" }
+        val mime = image.imageType
+        val request = JSONObject().put("url", address ?: "blob:raygun-image").put("name", title)
+            .put("pageUrl", owner.shownAddress).put("referer", image.page).put("image", true)
+            .put("userAgent", owner.webView.settings.userAgentString).put("mime", mime)
+        if (address == null) request.put("player", localSave(owner, image, "image"))
+        else request.put("cookies", CookieManager.getInstance().getCookie(address))
+        showSheet(request, title, mime, image.blobSize.toLong(), Uri.parse(image.page).host)
+    }
+
+    /** Choose the folder before asking the selected frame to start work. */
     private fun takeVideo(owner: BrowserTab, video: PageVideo, request: JSONObject, folder: Boolean) {
         closeSheet()
-        val go = {
-            if (folder) {
-                chooseFolder(request)
-            } else {
-                startDownload(request, JSONObject().put("kind", "downloads"))
-            }
+        if (owner !in tabs || !owner.live || video.protected) return
+        request.put("pageUrl", owner.shownAddress)
+        val mode = request.remove("recordMode") as? String
+        if (mode != null || video.madeByPage) {
+            val spec = localSave(owner, video, mode ?: "file").put("audio", request.remove("recordAudio"))
+            request.put("player", spec)
         }
-        val made = video.blob?.takeIf { video.madeByPage } ?: return go()
-        if (owner !in tabs || !owner.live) return
-        showNotice("Reading the file…")
-        pageFiles.read(owner.webView, made) { read, error ->
-            if (read == null) {
-                showNotice(error ?: "This video can't be saved from here")
-                return@read
-            }
-            notice.visibility = View.GONE
-            request.put("localFile", read.file.path).put("size", read.written.toDouble())
-            go()
-        }
+        if (folder) chooseFolder(request)
+        else startDownload(request, request.optJSONObject("destination") ?: JSONObject().put("kind", "downloads"))
     }
 
     /** Asks for a folder; the download goes on with it. */
@@ -1319,7 +1388,11 @@ class WebsiteActivity : AppCompatActivity() {
             isClickable = true
         }
         panel.addView(label(13f).apply {
-            text = "Download file"
+            text = when {
+                !download.optBoolean("image") -> "Download file"
+                type == "image/gif" -> "Download GIF"
+                else -> "Download image"
+            }
             alpha = 0.7f
         })
         panel.addView(label(17f, bold = true).apply {
@@ -1355,7 +1428,7 @@ class WebsiteActivity : AppCompatActivity() {
             chooseFolder(download)
         })
         panel.addView(choice(getString(android.R.string.cancel), false) { closeSheet() })
-        hostSheet(panel)
+        hostSheet(android.widget.ScrollView(this).apply { addView(panel) })
     }
 
     /** `panel` at the window's foot over the dimmed page; a tap outside or Back closes it. */
@@ -1398,6 +1471,12 @@ class WebsiteActivity : AppCompatActivity() {
      * request goes again until Raygun has heard it, [DownloadList]).
      */
     private fun startDownload(download: JSONObject, destination: JSONObject) {
+        val spec = download.remove("player") as? JSONObject
+        if (spec != null) {
+            val owner = tabs.firstOrNull { it.id == spec.optInt("tab") && it.live }
+            if (owner == null || owner !== tab) return showNotice("The tab changed. Try again.")
+            return playerSave.start(owner, owner.page.videos, spec, download, destination)
+        }
         val ticket = UUID.randomUUID().toString()
         download.put("destination", destination).put("ticket", ticket)
         send(JSONObject().put("download", download))
@@ -1701,6 +1780,7 @@ class WebsiteActivity : AppCompatActivity() {
     }
 
     private fun newPage(owner: BrowserTab) {
+        playerSave.leave(owner)
         val page = owner.page
         val hadMedia = page.media != null
         page.clear()
@@ -1710,6 +1790,7 @@ class WebsiteActivity : AppCompatActivity() {
 
     /** A tab closed: its media and offers go with it. */
     private fun forgetPage(closing: BrowserTab) {
+        playerSave.leave(closing)
         closing.page.clear()
         if (mediaTab === closing) {
             mediaTab = shownMediaTab()
@@ -1737,11 +1818,16 @@ class WebsiteActivity : AppCompatActivity() {
                     owner.page.addOffer(offer)
                     if (owner === tab) updateOffersButton()
                 }
-                "videos" -> {
+                "playerFile" -> playerSave.message(owner, replyProxy, json)
+                "videos", "images" -> {
+                    owner.page.videos.remember(json, replyProxy)
                     owner.page.videos.report(json, sourceOrigin, owner.shownAddress)
                     if (owner === tab) downloads.videosChanged()
                 }
-                "videoTouch" -> owner.page.videos.touch(json, sourceOrigin, owner.shownAddress)
+                "videoTouch" -> {
+                    owner.page.videos.remember(json, replyProxy)
+                    owner.page.videos.touch(json, sourceOrigin, owner.shownAddress)
+                }
                 "withdraw" -> if (withdrawOffers(owner.page, json, sourceOrigin) && owner === tab) updateOffersButton()
             }
         }
@@ -2079,19 +2165,27 @@ class WebsiteActivity : AppCompatActivity() {
     }
 
     /** Where the site is (the tab shown) and whether its blocker is on, for Raygun to remember. */
-    private fun report() {
+    private fun closedTabs(): JSONArray = keptTabsJson(recentlyClosed, 0).getJSONArray("list")
+
+    private fun report(changedTabs: Boolean = false) {
         if (siteId.isEmpty() || !::tab.isInitialized) return
         val json = JSONObject()
             .put("id", siteId)
             .put("url", if (emptied) home else tab.webView.url ?: tab.address.ifBlank { home })
             .put("blockAds", blockAds)
-            .put("tabs", keptTabsJson(if (emptied) emptyList() else tabs.map { it.kept() }, shown = tab.id))
+        if (changedTabs) json.put("keepTabs", keepTabs)
+        if (keepTabs == true) {
+            json.put("tabs", keptTabsJson(if (emptied) emptyList() else tabs.map { it.kept() }, shown = tab.id)
+                .put("closed", closedTabs()))
+        }
         send(json)
     }
 
     override fun onSaveInstanceState(outState: Bundle) {
         super.onSaveInstanceState(outState)
         if (!built) return
+        keepTabs?.let { outState.putBoolean("keepTabs", it) }
+        if (keepTabs == true) outState.putString("recentlyClosed", closedTabs().toString())
         if (tabs.isNotEmpty()) {
             // The shown tab and a few others keep their history; the rest their page.
             val historied = (listOf(tab) + tabs.filter { it !== tab && it.live } + tabs.filter { !it.live })
@@ -2128,6 +2222,8 @@ class WebsiteActivity : AppCompatActivity() {
     private fun openKeptTabs(request: JSONObject): Boolean {
         val open = request.optJSONObject("tabs") ?: return false
         val made = mutableMapOf<Int, BrowserTab>()
+        recentlyClosed.clear()
+        recentlyClosed.addAll(parseKeptTabs(open.optJSONArray("closed")).take(10))
         val list = parseKeptTabs(open.optJSONArray("list"))
         for (kept in list) {
             // Only the tab shown gets its WebView now; the others when they're shown.
@@ -2234,6 +2330,7 @@ class WebsiteActivity : AppCompatActivity() {
         }
         main.removeCallbacksAndMessages(null)
         WebMedia.clear(mediaOwner)
+        playerSave.close()
         downloads.clear()
         link.release()
         tabList?.dismiss()

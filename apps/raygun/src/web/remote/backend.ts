@@ -19,7 +19,7 @@ import { RemoteClient } from './client';
 import type { Piece, Welcome } from './client';
 import { answerPort, reply } from './media';
 import type { PortLike } from './media';
-import { goesToApp } from './routing';
+import { canRepeatInBrowser, goesToApp } from './routing';
 import { toAppLinks, toPageLinks } from './rewrite';
 
 const PREFS = 'raygun.web.backend';
@@ -81,6 +81,9 @@ export class RemoteBackend {
   private retry = 0;
   private timer: ReturnType<typeof setTimeout> | null = null;
   private trying: Promise<void> | null = null;
+  /** A connection may still be opening when the user selects another device. */
+  private generation = 0;
+  private activePeer: PeerRecord | null = null;
   /** Commands the app said it runs only for itself. */
   private readonly denied = new Set<string>();
   private readonly connect: (invite: WebInvite) => Promise<Connection>;
@@ -129,7 +132,7 @@ export class RemoteBackend {
   }
 
   private publish(extra: Partial<Parameters<typeof setRemoteState>[0]> = {}) {
-    const peer = this.peer();
+    const peer = this.activePeer ?? this.peer();
     setRemoteState({
       available: peer !== null,
       enabled: this.prefs.enabled,
@@ -147,14 +150,18 @@ export class RemoteBackend {
     setRemoteControls({
       setEnabled: (enabled) => {
         this.savePrefs({ enabled });
-        if (enabled) this.tryNow();
-        else this.disconnect();
-        this.publish();
+        if (enabled) void this.tryNow();
+        else {
+          this.disconnect();
+          this.publish({ connecting: false, error: null });
+          void this.refresh();
+        }
       },
       choose: (deviceId) => {
-        this.savePrefs({ deviceId, enabled: true });
+        this.savePrefs({ deviceId, enabled: true, proxy: null });
         this.disconnect();
-        this.tryNow();
+        this.publish({ connecting: false, error: null });
+        void this.tryNow();
       },
     });
     if (typeof document !== 'undefined') {
@@ -178,6 +185,13 @@ export class RemoteBackend {
   }
 
   private disconnect() {
+    this.generation++;
+    this.trying = null;
+    this.activePeer = null;
+    this.denied.clear();
+    if (this.timer) clearTimeout(this.timer);
+    this.timer = null;
+    this.retry = 0;
     const client = this.client;
     this.client = null;
     client?.close();
@@ -187,8 +201,10 @@ export class RemoteBackend {
   tryNow(): Promise<void> {
     if (this.timer) clearTimeout(this.timer);
     this.timer = null;
-    this.trying ??= this.attempt().finally(() => {
-      this.trying = null;
+    if (this.trying) return this.trying;
+    const generation = this.generation;
+    this.trying = this.attempt(generation).finally(() => {
+      if (generation === this.generation) this.trying = null;
     });
     return this.trying;
   }
@@ -203,7 +219,7 @@ export class RemoteBackend {
     }, wait);
   }
 
-  private async attempt() {
+  private async attempt(generation: number) {
     if (this.stopped || this.connected || !this.prefs.enabled) return;
     const peer = this.peer();
     if (!peer) {
@@ -217,6 +233,10 @@ export class RemoteBackend {
     try {
       connection = await this.connect(peer.invite);
       const opened = connection;
+      if (generation !== this.generation) {
+        opened.close();
+        return;
+      }
       const { channel, remote } = await RemoteChannel.open(
         opened.stream,
         this.options.core.sync.identity,
@@ -226,25 +246,35 @@ export class RemoteBackend {
           `The device at ${peer.invite.hosts[0] ?? 'that address'} isn't ${peer.name} any more.`,
         );
       }
+      if (generation !== this.generation) {
+        opened.close();
+        return;
+      }
       const client = new RemoteClient(channel, () => opened.close());
+      let timer: ReturnType<typeof setTimeout> | undefined;
       const welcome = await Promise.race<Welcome>([
         client.welcome,
-        new Promise<Welcome>((_, reject) =>
-          setTimeout(() => reject(new SyncError(`${peer.name} didn't answer`)), WELCOME_MS),
-        ),
-      ]);
-      if (this.stopped || !this.prefs.enabled) {
+        new Promise<Welcome>((_, reject) => {
+          timer = setTimeout(() => reject(new SyncError(`${peer.name} didn't answer`)), WELCOME_MS);
+        }),
+      ]).finally(() => clearTimeout(timer));
+      if (generation !== this.generation || this.stopped || !this.prefs.enabled) {
         client.close();
         return;
       }
+      this.activePeer = peer;
+      this.denied.clear();
       this.client = client;
       this.retry = 0;
       this.savePrefs({ proxy: welcome.proxy });
-      client.onEvent = (event, payload) =>
-        this.options.emit(event, pageLinksInEvent(event, payload, this.options.base));
+      client.onEvent = (event, payload) => {
+        if (this.client === client)
+          this.options.emit(event, pageLinksInEvent(event, payload, this.options.base));
+      };
       client.onClose = () => {
         if (this.client !== client) return;
         this.client = null;
+        this.activePeer = null;
         this.publish({ connecting: false });
         void this.refresh();
         this.later();
@@ -253,6 +283,7 @@ export class RemoteBackend {
       void this.refresh();
     } catch (error) {
       connection?.close();
+      if (generation !== this.generation) return;
       this.publish({ connecting: false, error: describe(error) });
       this.later();
     }
@@ -276,15 +307,23 @@ export class RemoteBackend {
   ): Promise<unknown> | null {
     const client = this.client;
     if (!client || client.closed || !goesToApp(command) || this.denied.has(command)) return null;
+    const generation = this.generation;
     return client.call(command, args).then(
       (result) => {
+        if (generation !== this.generation)
+          throw new Error('The linked device changed. Try again.');
         if (result.kind === 'ok') return result.value;
         if (result.kind === 'err') throw result.error;
         this.denied.add(command);
         return local();
       },
-      // The app went away mid-call: the page's own answer.
-      () => local(),
+      // The app might already have applied the change before its reply was lost.
+      () => {
+        if (generation !== this.generation || (this.client && this.client !== client))
+          throw new Error('The linked device changed. Try again.');
+        if (canRepeatInBrowser(command)) return local();
+        throw new Error('The linked app disconnected before it could confirm the request.');
+      },
     );
   }
 
@@ -304,7 +343,7 @@ export class RemoteBackend {
     if (source.kind === 'url' && playsInPage(source.url, this.options.base)) return null;
     try {
       const result = await client.resolve(toAppLinks(item, this.options.base, this.prefs.proxy));
-      if (result.kind !== 'ok') return null;
+      if (client !== this.client || result.kind !== 'ok') return null;
       const found = result.value as {
         kind?: string;
         url?: string;
@@ -347,6 +386,7 @@ export class RemoteBackend {
     invoke: (command: string, args: Record<string, unknown>) => Promise<unknown>,
   ): (command: string, args: Record<string, unknown>) => Promise<unknown> {
     return async (command, args) => {
+      if (command.startsWith('web_local_')) return invoke(command, args);
       const answer = await invoke(command, toAppLinks(args, this.options.base, this.prefs.proxy));
       return toPageLinks(answer, this.options.base);
     };

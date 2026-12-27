@@ -24,6 +24,8 @@ import type { TFunction } from 'i18next';
 
 import { useTrackActionsStore } from '../collections/trackActionsStore';
 import { COLLECTIONS } from '../collections/useCollections';
+import { asStation } from '../radio/stations';
+import { playStations } from '../radio/useRadio';
 import { unwrapResult } from '../lib/commandResult';
 import type { MenuItem } from '../shell/contextMenuStore';
 import { useSongEditStore } from '../sound/songEditStore';
@@ -133,11 +135,33 @@ export const trackMenu = (track: TrackInput, options: TrackMenuOptions): MenuIte
 const stationMenu = (track: TrackInput, options: TrackMenuOptions): MenuItem[] => {
   const { t, client, at, onPlay, playlistItemId, favorite } = options;
   const refresh = () => void client.invalidateQueries({ queryKey: [COLLECTIONS] });
-  const homepage = track.source?.kind === 'station' ? track.source.homepage : null;
+  const station = asStation(track);
+  const homepage = station?.homepage;
+  const alternatives = station?.alternates ?? [];
   return buildMenu({
     heading: { label: track.title, subtitle: t('radio.liveRadio'), artworkUrl: track.artworkUrl },
     play: [
       onPlay && { label: t('menu.play'), icon: Play, onSelect: onPlay },
+      ...(station
+        ? alternatives.map((stream, index) => ({
+            label: t('radio.playBackup', { number: index + 1 }),
+            icon: Play,
+            onSelect: () =>
+              void playStations(
+                [
+                  {
+                    ...station,
+                    ...stream,
+                    alternates: [
+                      { url: station.url, hls: station.hls },
+                      ...alternatives.filter((other) => other.url !== stream.url),
+                    ],
+                  },
+                ],
+                0,
+              ),
+          }))
+        : []),
       {
         label: t('menu.playNext'),
         icon: ListStart,

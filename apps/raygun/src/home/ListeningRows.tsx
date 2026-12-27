@@ -1,3 +1,4 @@
+import { useDownloadDevice } from '../lib/useDownloadDevice';
 import type { PodcastEpisode } from '@raygun/bindings';
 import { Link, useNavigate } from '@tanstack/react-router';
 import { Play } from 'lucide-react';
@@ -85,6 +86,7 @@ const EpisodeCard: FC<{ episode: PodcastEpisode }> = ({ episode }) => {
   const navigate = useNavigate();
   const play = usePlayEpisode();
   const setPlayed = useSetPlayed();
+  const device = useDownloadDevice();
   const download = useDownloadEpisode();
   const removeDownload = useRemoveEpisodeDownload();
   const duration = episode.durationMs ?? 0;
@@ -101,6 +103,10 @@ const EpisodeCard: FC<{ episode: PodcastEpisode }> = ({ episode }) => {
         label={t('menu.options', { name: episode.title })}
         items={() =>
           episodeMenu(episode, t, {
+            canDownload: device.available,
+            downloadLabel: device.remote
+              ? t('destination.saveOn', { name: device.name || t('destination.app') })
+              : undefined,
             play: () => play.mutate(episode.id),
             setPlayed: (played) => setPlayed.mutate({ id: episode.id, played }),
             download: () => download.mutate(episode.id),

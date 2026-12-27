@@ -184,8 +184,9 @@ export const QuickAccessSection: FC<{ id: string }> = ({ id }) => {
   const openSite = useOpenWebsite();
   const favorites = useLatestFavorites();
   const items = [...quick.top, ...quick.rest].slice(0, HOME_SHOWN);
-  // Every kind switched off in quick access, nothing pinned and no favorites: no row.
-  if (!quick.quick.isPending && items.length === 0 && favorites.latest.length === 0) return null;
+  // An empty Favorites shortcut is already in navigation. Keep explicit pins, even if empty.
+  if (!favorites.latest.length && !items.some((item) => item.pinned || item.kind !== 'favorites'))
+    return null;
   return (
     <HomeSection
       id={id}

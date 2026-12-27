@@ -8,6 +8,10 @@ import { resetBackLayers } from '../shell/backLayers';
 // Animations run instantly in tests, so exit transitions don't keep elements mounted.
 MotionGlobalConfig.skipAnimations = true;
 
+// The router restores scroll positions on navigation. jsdom has no layout or scrolling.
+window.scrollTo = () => {};
+Element.prototype.scrollIntoView = () => {};
+
 // jsdom doesn't implement media playback; the engine host still creates an <audio> element.
 window.HTMLMediaElement.prototype.play = () => Promise.resolve();
 window.HTMLMediaElement.prototype.pause = () => {};

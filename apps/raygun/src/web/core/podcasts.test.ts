@@ -260,6 +260,89 @@ describe('podcasts', () => {
     ).toBeTruthy();
   });
 
+  it('merges progress and preferences made during overlapping reads, keeping a missing episode', async () => {
+    const { podcasts, played, rates } = await setUp();
+    const url = 'https://feeds.test/moon';
+    const fetch = vi.spyOn(globalThis, 'fetch').mockResolvedValueOnce(new Response(FEED));
+    const { id, episodes } = await podcasts.openFeed(url);
+    podcasts.setSubscribed(id, true);
+    let one!: (r: Response) => void, two!: (r: Response) => void;
+    fetch
+      .mockImplementationOnce(
+        () =>
+          new Promise<Response>((r) => {
+            one = r;
+          }),
+      )
+      .mockImplementationOnce(
+        () =>
+          new Promise<Response>((r) => {
+            two = r;
+          }),
+      );
+    const older = podcasts.podcast(id, true);
+    const newer = podcasts.podcast(id, true);
+    podcasts.setSubscribed(id, false);
+    const episodeId = episodes[0]!.id;
+    podcasts.play(episodeId);
+    const item = itemOf('q1', played[0]!.items[0]!);
+    podcasts.onPlayback(state({ rate: 1.1 }), item);
+    podcasts.setSpeed(id, 1.75);
+    podcasts.onPlayback(state({ positionMs: 42000, rate: 1.75 }), item);
+    podcasts.setOrder(id, { sort: 'title', descending: false, filters: ['downloaded'] });
+    two(new Response(FEED.replace('Moon Talk', 'New').replace(/<item>[\s\S]*?<\/item>/, '')));
+    await newer;
+    one(new Response(FEED));
+    const after = await older;
+    expect(after).toMatchObject({
+      title: 'New & More',
+      subscribed: false,
+      speed: 1.75,
+      order: { sort: 'title', filters: [] },
+    });
+    expect(after.episodes).toHaveLength(2);
+    expect(after.episodes.find((e) => e.id === episodeId)).toMatchObject({
+      positionMs: 42000,
+      unlisted: true,
+    });
+    podcasts.onPlayback(state({ rate: 1.75 }), null);
+    expect(rates).toEqual([1.75, 1.1]);
+    podcasts.setOrder(id, null);
+    fetch.mockResolvedValueOnce(new Response(FEED));
+    const back = await podcasts.podcast(id, true);
+    expect(back.customOrder).toBe(false);
+    expect(back.episodes[0]).toMatchObject({ id: episodeId, positionMs: 42000 });
+    expect(back.episodes[0]?.unlisted).toBeFalsy();
+  });
+
+  it('separates spoken speed and rewinds only after a long break, preserving an exact bookmark', async () => {
+    const { podcasts, played, rates, open } = await setUp();
+    const url = 'https://feeds.test/moon';
+    respond({ [url]: () => new Response(FEED) });
+    const { id, episodes } = await podcasts.openFeed(url);
+    const episodeId = episodes[0]!.id;
+    podcasts.setOptions(id, {
+      ...podcasts.options(id),
+      defaultSpeed: 1.4,
+      introSeconds: 10,
+      rewindSeconds: 15,
+    });
+    podcasts.play(episodeId);
+    expect(played[0]!.startMs).toBe(10000);
+    const queued = itemOf('q1', played[0]!.items[0]!);
+    podcasts.onPlayback(state({ rate: 1.1 }), queued);
+    podcasts.onPlayback(state({ rate: 1.4, positionMs: 42000 }), queued);
+    podcasts.play(episodeId);
+    expect(played[1]!.startMs).toBe(42000);
+    vi.spyOn(open.core.context, 'now').mockReturnValue(open.core.context.now() + 301000);
+    podcasts.play(episodeId);
+    expect(played[2]!.startMs).toBe(27000);
+    podcasts.play(episodeId, 4000);
+    expect(played[3]!.startMs).toBe(4000);
+    podcasts.onPlayback(state({ rate: 1.4 }), null);
+    expect(rates).toEqual([1.4, 1.1]);
+  });
+
   it('says when a feed’s site doesn’t let web pages read it', async () => {
     const { podcasts } = await setUp();
     respond({});

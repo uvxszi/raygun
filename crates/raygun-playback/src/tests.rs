@@ -43,6 +43,27 @@ fn report(core: &mut PlaybackCore, event: EngineEvent) -> Vec<Effect> {
 }
 
 #[test]
+fn spoken_outro_honors_chapter_sleep_and_ignores_stale_requests() {
+    let mut core = core_with(&["chapter 1", "chapter 2"]);
+    core.play();
+    report(&mut core, EngineEvent::Playing);
+    let id = core.current_item().unwrap().id.clone();
+    core.set_sleep(None, true);
+    assert!(core.finish_spoken("old").is_empty());
+    assert_eq!(current_title(&core).as_deref(), Some("chapter 1"));
+    let effects = core.finish_spoken(&id);
+    assert!(effects.iter().any(|e| matches!(
+        e,
+        Effect::Load {
+            autoplay: false,
+            ..
+        }
+    )));
+    assert_eq!(current_title(&core).as_deref(), Some("chapter 2"));
+    assert!(!core.state().stop_after_current);
+}
+
+#[test]
 fn enqueue_without_play_now_only_changes_the_queue() {
     let mut core = PlaybackCore::new(1);
 
@@ -1477,6 +1498,8 @@ fn station(name: &str) -> QueueItemInput {
             station_id: Some(name.into()),
             provider_id: Some("dev.example.radio/stations".into()),
             homepage: None,
+            hls: false,
+            alternates: vec![],
         },
     }
 }
@@ -1593,6 +1616,35 @@ fn a_station_that_drops_is_connected_again_with_longer_waits() {
     assert_eq!(reconnect_after(&effects), Some(LIVE_RETRY_MS[0]));
     // A reconnect for an older load does nothing.
     assert!(core.reconnect(first).is_empty());
+}
+
+#[test]
+fn a_buffering_station_rotates_streams_and_waits_once() {
+    let mut core = PlaybackCore::new(1);
+    let mut item = station("jazz");
+    if let MediaSource::Station { alternates, .. } = &mut item.source {
+        alternates.push(raygun_model::RadioStream {
+            url: "https://backup.example/live".into(),
+            hls: true,
+        });
+    }
+    core.replace(vec![item, station("next")], Some(0), false);
+    report(&mut core, EngineEvent::Playing);
+    report(&mut core, EngineEvent::Buffering);
+    assert!(core.watchdog(100.0).is_empty());
+    assert_eq!(reconnect_after(&core.watchdog(12_500.0)), Some(1000.0));
+    assert!(core.watchdog(180_000.0).is_empty());
+    assert!(report(&mut core, EngineEvent::Ended).is_empty());
+    let effects = core.reconnect(core.load_id());
+    assert!(effects.iter().any(|effect| matches!(effect, Effect::Load {item, ..}
+        if matches!(&item.source, MediaSource::Station {url,hls:true,..} if url == "https://backup.example/live"))));
+    for _ in 1..LIVE_RETRY_MS.len() {
+        report(&mut core, EngineEvent::Ended);
+        core.reconnect(core.load_id());
+    }
+    report(&mut core, EngineEvent::Ended);
+    assert_eq!(core.state().status, PlaybackStatus::Error);
+    assert_eq!(core.current_item().unwrap().title, "jazz");
 }
 
 #[test]

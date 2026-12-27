@@ -163,6 +163,78 @@ pub fn file_name(
     }
 }
 
+/// CDNs routinely serve another image type under an old extension, or no
+/// extension at all. Inspect only the signature and preserve the entire original
+/// animation. A login page or error response isn't a successful image save.
+pub(super) fn verified_image(
+    path: &std::path::Path,
+    name: &str,
+) -> Result<(String, String), String> {
+    use image::ImageFormat;
+    use std::io::Read;
+    let mut head = Vec::new();
+    std::fs::File::open(path)
+        .and_then(|file| file.take(4096).read_to_end(&mut head))
+        .map_err(|_| "The saved image couldn't be read".to_owned())?;
+    let (mime, ext) = match image::guess_format(&head) {
+        Ok(ImageFormat::Gif) => ("image/gif", "gif"),
+        Ok(ImageFormat::Jpeg) => ("image/jpeg", "jpg"),
+        Ok(ImageFormat::Png) => ("image/png", "png"),
+        Ok(ImageFormat::WebP) => ("image/webp", "webp"),
+        Ok(ImageFormat::Avif) => ("image/avif", "avif"),
+        Ok(ImageFormat::Bmp) => ("image/bmp", "bmp"),
+        Ok(ImageFormat::Tiff) => ("image/tiff", "tif"),
+        Ok(ImageFormat::Ico) => ("image/x-icon", "ico"),
+        _ if head.starts_with(&[0xff, 0x0a]) || head.get(4..12) == Some(b"JXL \r\n\x87\n") => {
+            ("image/jxl", "jxl")
+        }
+        _ if svg_header(&head) => ("image/svg+xml", "svg"),
+        _ => return Err("The site didn't return an image. Open its page and try again".into()),
+    };
+    let stem = match name.rsplit_once('.') {
+        Some((stem, suffix))
+            if matches!(
+                suffix.to_ascii_lowercase().as_str(),
+                "jpeg"
+                    | "jpg"
+                    | "png"
+                    | "apng"
+                    | "gif"
+                    | "webp"
+                    | "avif"
+                    | "bmp"
+                    | "tif"
+                    | "tiff"
+                    | "ico"
+                    | "jxl"
+                    | "svg"
+            ) =>
+        {
+            stem
+        }
+        _ => name,
+    };
+    Ok((crate::export::names::file_name(stem, ext), mime.to_owned()))
+}
+
+fn svg_header(bytes: &[u8]) -> bool {
+    let text = String::from_utf8_lossy(bytes);
+    let mut text = text.trim_start_matches('\u{feff}').trim_start();
+    if text.starts_with("<?xml")
+        && let Some((_, rest)) = text.split_once("?>")
+    {
+        text = rest.trim_start();
+    }
+    while text.starts_with("<!--") {
+        let Some((_, rest)) = text.split_once("-->") else {
+            return false;
+        };
+        text = rest.trim_start();
+    }
+    text.strip_prefix("<svg")
+        .is_some_and(|suffix| suffix.starts_with([' ', '\t', '\n', '\r', '>']))
+}
+
 /// A name's extension (`pdf` for `report.pdf`); dot files and trailing dots have none.
 fn extension(name: &str) -> Option<&str> {
     let (stem, extension) = name.rsplit_once('.')?;
@@ -221,25 +293,23 @@ fn extension_for(mime: &str) -> Option<&'static str> {
 
 /// `name`, or `name (1)`, `name (2)`… before its extension: the first one not `taken`.
 pub fn unique_name(name: &str, taken: impl Fn(&str) -> bool) -> String {
-    if !taken(name) {
-        return name.to_owned();
-    }
+    save_names(name)
+        .find(|candidate| !taken(candidate))
+        .unwrap_or_else(|| format!("{}-{name}", uuid::Uuid::now_v7()))
+}
+
+/// Try the same names for a suggested filename and for an exclusive file creation.
+pub(super) fn save_names(name: &str) -> impl Iterator<Item = String> + '_ {
     let (stem, extension) = match extension(name) {
         Some(extension) => (&name[..name.len() - extension.len() - 1], Some(extension)),
         None => (name, None),
     };
-    for number in 1..10_000 {
-        let candidate = match extension {
-            Some(extension) => format!("{stem} ({number}).{extension}"),
-            None => format!("{stem} ({number})"),
-        };
-        if !taken(&candidate) {
-            return candidate;
+    let suffix = extension.map(|ext| format!(".{ext}")).unwrap_or_default();
+    std::iter::once(name.to_owned()).chain((1..=10_000).map(move |number| {
+        if number == 10_000 {
+            format!("{stem} ({}){suffix}", uuid::Uuid::now_v7())
+        } else {
+            format!("{stem} ({number}){suffix}")
         }
-    }
-    format!(
-        "{stem} ({}){}",
-        uuid::Uuid::now_v7(),
-        extension.map(|e| format!(".{e}")).unwrap_or_default()
-    )
+    }))
 }

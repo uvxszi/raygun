@@ -302,6 +302,10 @@
         "visible": true
       },
       {
+        "id": "continueAll",
+        "visible": true
+      },
+      {
         "id": "continueWatching",
         "visible": true
       },

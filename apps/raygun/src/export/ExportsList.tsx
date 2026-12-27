@@ -2,6 +2,7 @@ import type { ExportJob } from '@raygun/bindings';
 import { FileDown, X } from 'lucide-react';
 import type { FC } from 'react';
 import { useTranslation } from 'react-i18next';
+import { receipt, useDownloadFilter } from '../downloads/recentDownloads';
 
 import { StopDownloadButton } from '../downloads/StopDownload';
 import { EmptyState } from '../shell/EmptyState';
@@ -131,12 +132,14 @@ const JobCard: FC<{ job: ExportJob }> = ({ job }) => {
 export const ExportsList: FC = () => {
   const { t } = useTranslation();
   const jobs = useExportJobs();
+  const dismissed = useDownloadFilter();
+  const visible = jobs.data?.filter((item) => !dismissed.has(receipt.job(item)));
   const dismiss = useDismissExport();
-  if (!jobs.data) return null;
-  if (jobs.data.length === 0) {
+  if (!visible || (!visible.length && jobs.data?.length)) return null;
+  if (visible.length === 0) {
     return <EmptyState icon={FileDown} title={t('export.noneTitle')} body={t('export.none')} />;
   }
-  const finished = jobs.data.filter((job) => !running(job));
+  const finished = visible.filter((job) => !running(job));
   return (
     <div className="flex flex-col gap-2">
       {finished.length > 1 && (
@@ -152,7 +155,7 @@ export const ExportsList: FC = () => {
         </button>
       )}
       <ul data-testid="exports-list" className="flex flex-col gap-2">
-        {jobs.data.map((job) => (
+        {visible.map((job) => (
           <JobCard key={job.id} job={job} />
         ))}
       </ul>

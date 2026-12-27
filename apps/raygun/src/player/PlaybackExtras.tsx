@@ -4,6 +4,7 @@ import { useEffect, useState } from 'react';
 import type { FC } from 'react';
 import { useTranslation } from 'react-i18next';
 
+import { SpokenBookmarks } from '../podcasts/SpokenBookmarks';
 import { Sheet } from '../shell/Sheet';
 import { sendControl, usePlayerSelect } from './usePlayback';
 
@@ -87,6 +88,9 @@ export const PlaybackExtras: FC<{
           onClose={() => setAnchor(null)}
         >
           <ExtrasPanel ending={ending} />
+          {spoken && (
+            <SpokenBookmarks key={spoken.episodeId} id={spoken.podcastId} spoken={spoken} />
+          )}
         </Sheet>
       )}
     </>

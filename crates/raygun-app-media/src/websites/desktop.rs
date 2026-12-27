@@ -11,6 +11,8 @@
 //! messages, Windows) show in an "In Raygun" menu while the page has some; videos on the page are
 //! downloaded from a right click or the Videos menu ([`videos`]).
 
+#[cfg(windows)]
+mod ports;
 mod videos;
 
 use std::collections::HashMap;
@@ -47,6 +49,8 @@ struct Request {
     id: String,
     url: String,
     home: String,
+    #[serde(default)]
+    asked: bool,
     block_ads: bool,
     block_popups: bool,
     blocklist: PathBuf,
@@ -120,7 +124,7 @@ struct OpenSites(Mutex<HashMap<String, Arc<Site>>>);
 #[derive(Default)]
 struct DownloadsMenu {
     menu: Option<Submenu<Wry>>,
-    items: Vec<(BrowserDownload, MenuItem<Wry>)>,
+    items: Vec<(BrowserDownload, Submenu<Wry>)>,
 }
 
 /// One open site.
@@ -244,6 +248,10 @@ pub fn open(
         serde_json::from_value(request.clone()).map_err(|error| error.to_string())?;
     let label = label(&request.id);
     if let Some(window) = app.get_webview_window(&label) {
+        if request.asked {
+            let target = Url::parse(&request.url).map_err(|error| error.to_string())?;
+            window.navigate(target).map_err(|error| error.to_string())?;
+        }
         let _ = window.show();
         let _ = window.unminimize();
         let _ = window.set_focus();
@@ -438,6 +446,7 @@ pub fn open(
             }
         }
         tauri::WindowEvent::Destroyed => {
+            on_close.close_player(&watched);
             report(on_close.report());
             if let Some(sites) = watched.app_handle().try_state::<OpenSites>() {
                 let mut open = sites.0.lock().expect("sites poisoned");
@@ -489,11 +498,13 @@ impl Site {
 
     /// A message from the page's bridge (Windows' web messages): offers come and go.
     #[cfg_attr(not(windows), allow(dead_code))]
-    fn take_message(self: &Arc<Self>, window: &WebviewWindow, source: &str, json: &str) {
-        let Some(message) = page_message(json) else {
-            return;
-        };
-        if self.take_video_message(window, source, &message) {
+    fn take_message(
+        self: &Arc<Self>,
+        window: &WebviewWindow,
+        source: &str,
+        message: &serde_json::Map<String, serde_json::Value>,
+    ) {
+        if self.take_video_message(window, source, message) {
             return;
         }
         let text = |value: Option<&serde_json::Value>| {
@@ -707,6 +718,7 @@ impl Site {
                     .unwrap_or_else(raygun_net::user_agent),
             ),
             referer: Some(self.url.lock().expect("site poisoned").to_string()),
+            page_url: None,
             cookies: None,
             content_disposition: disposition,
             name,
@@ -716,6 +728,7 @@ impl Site {
             ticket: Some(new_ticket(&self.label)),
             local_file: None,
             video: None,
+            image: false,
         }
     }
 
@@ -751,6 +764,19 @@ impl Site {
                     let (_, item) = shown.items.remove(index);
                     menu.remove(&item)
                 }
+                Some(index)
+                    if shown.items[index].0.state != change.state
+                        || shown.items[index].0.page_url.is_some() != change.page_url.is_some()
+                        || shown.items[index].0.page_only != change.page_only
+                        || shown.items[index].0.id.is_empty() != change.id.is_empty() =>
+                {
+                    self.download_actions(app, change).and_then(|item| {
+                        menu.remove(&shown.items[index].1)?;
+                        menu.insert(&item, index)?;
+                        shown.items[index] = ((*change).clone(), item);
+                        Ok(())
+                    })
+                }
                 Some(index) => {
                     let item = &shown.items[index].1;
                     let result = item
@@ -760,14 +786,7 @@ impl Site {
                     result
                 }
                 None if change.state == WebsiteDownloadState::Cancelled => Ok(()),
-                None => MenuItem::with_id(
-                    app,
-                    format!("{}:download:{}", self.label, change.ticket),
-                    menu_safe(&download_text(change)),
-                    download_acts(change),
-                    None::<&str>,
-                )
-                .and_then(|item| {
+                None => self.download_actions(app, change).and_then(|item| {
                     menu.insert(&item, 0)?;
                     shown.items.insert(0, ((*change).clone(), item));
                     Ok(())
@@ -786,6 +805,41 @@ impl Site {
         let _ = menu.set_text(downloads_title(&listed));
     }
 
+    fn download_actions(
+        &self,
+        app: &AppHandle,
+        file: &BrowserDownload,
+    ) -> tauri::Result<Submenu<Wry>> {
+        let menu = Submenu::with_id(
+            app,
+            format!("{}:file:{}", self.label, file.ticket),
+            menu_safe(&download_text(file)),
+            download_acts(file),
+        )?;
+        let add = |action: &str, text: &str| {
+            menu.append(&MenuItem::with_id(
+                app,
+                format!("{}:{action}:{}", self.label, file.ticket),
+                text,
+                true,
+                None::<&str>,
+            )?)
+        };
+        if file.state == WebsiteDownloadState::Done {
+            add("download", "Open")?;
+            add("folder", "Show in folder")?;
+            if !file.page_only {
+                add("redownload", "Redownload")?;
+            }
+        } else if file.state == WebsiteDownloadState::Failed && !file.id.is_empty() {
+            add("download", "Retry")?;
+        }
+        if file.page_url.is_some() {
+            add("download-page", "Go to page")?;
+        }
+        Ok(menu)
+    }
+
     /// The Downloads menu, added to the window's menu bar: the downloads, then a way to Raygun's
     /// list of them.
     fn downloads_menu(
@@ -800,12 +854,19 @@ impl Site {
             true,
             None::<&str>,
         )?;
+        let clear = MenuItem::with_id(
+            app,
+            format!("{}:downloads-clear", self.label),
+            "Clear all",
+            true,
+            None::<&str>,
+        )?;
         let menu = Submenu::with_id_and_items(
             app,
             format!("{}:downloads", self.label),
             "Downloads",
             true,
-            &[&PredefinedMenuItem::separator(app)?, &all],
+            &[&PredefinedMenuItem::separator(app)?, &clear, &all],
         )?;
         if let Some(bar) = window.menu() {
             bar.append(&menu)?;
@@ -879,13 +940,11 @@ fn download_text(download: &BrowserDownload) -> String {
     }
 }
 
-/// Whether clicking a download's line does something: opens it, or tries it again.
+/// The original page can be opened even while a download is still running.
 fn download_acts(download: &BrowserDownload) -> bool {
-    match download.state {
-        WebsiteDownloadState::Done => true,
-        WebsiteDownloadState::Failed => !download.id.is_empty(),
-        _ => false,
-    }
+    download.page_url.is_some()
+        || download.state == WebsiteDownloadState::Done
+        || (download.state == WebsiteDownloadState::Failed && !download.id.is_empty())
 }
 
 /// The Downloads menu's own name: how far the running ones are together, while any runs.
@@ -1135,8 +1194,80 @@ fn menu_action(window: &WebviewWindow, site: &Arc<Site>, action: &str) {
         site.video_picked(window, which);
         return;
     }
+    if let Some(which) = action.strip_prefix("video-page:") {
+        site.page_picked(window, which);
+        return;
+    }
+    if let Some(which) = action.strip_prefix("video-record:") {
+        site.record_picked(window, which);
+        return;
+    }
+    if action == "player-save" || action == "player-discard" {
+        site.stop_player(window, action == "player-save");
+        return;
+    }
     if let Some(ticket) = action.strip_prefix("download:") {
         download_action(window.app_handle(), ticket);
+        return;
+    }
+    if action == "downloads-clear" {
+        let files = site
+            .downloads
+            .lock()
+            .expect("site poisoned")
+            .items
+            .iter()
+            .map(|(file, _)| file.clone())
+            .collect::<Vec<_>>();
+        if let Some(service) =
+            window.try_state::<Arc<crate::website_downloads::WebsiteDownloadService>>()
+        {
+            service.clear_tickets(
+                &files
+                    .iter()
+                    .map(|file| file.ticket.clone())
+                    .collect::<Vec<_>>(),
+            );
+        }
+        let gone = files
+            .iter()
+            .filter(|file| file.id.is_empty())
+            .map(|file| BrowserDownload::gone(&file.ticket))
+            .collect::<Vec<_>>();
+        if !gone.is_empty() {
+            site.show_downloads(window, &gone.iter().collect::<Vec<_>>());
+        }
+        return;
+    }
+    if let Some((kind, ticket)) = action.split_once(':')
+        && matches!(kind, "download-page" | "redownload" | "folder")
+    {
+        let file = site
+            .downloads
+            .lock()
+            .expect("site poisoned")
+            .items
+            .iter()
+            .find(|(file, _)| file.ticket == ticket)
+            .map(|(file, _)| file.clone());
+        if let Some(file) = file
+            && let Some(service) =
+                window.try_state::<Arc<crate::website_downloads::WebsiteDownloadService>>()
+        {
+            let result = match kind {
+                "redownload" => service.inner().redownload(&file.id).map(|_| ()),
+                "folder" => service.reveal(&file.id),
+                _ => file
+                    .page_url
+                    .as_deref()
+                    .and_then(|page| Url::parse(page).ok())
+                    .ok_or_else(|| "This download has no original page".to_owned())
+                    .and_then(|page| window.navigate(page).map_err(|err| err.to_string())),
+            };
+            if let Err(error) = result {
+                tracing::warn!(%error, "download action failed");
+            }
+        }
         return;
     }
     if action == "downloads-all" {
@@ -1287,6 +1418,9 @@ pub fn clear_marked(web: &Path) {
 /// A message of the page bridge, from what WebView2 gives as JSON: text from the page itself
 /// (`page_bridge.js` says why), an object from a frame. `None` for anyone else's.
 fn page_message(json: &str) -> Option<serde_json::Map<String, serde_json::Value>> {
+    if json.len() > 256 * 1024 {
+        return None;
+    }
     let sent = match serde_json::from_str(json).ok()? {
         serde_json::Value::String(text) => serde_json::from_str(&text).ok()?,
         other => other,
@@ -1307,74 +1441,14 @@ fn install_messages(window: &WebviewWindow, site: Arc<Site>) {
     let label = window.label().to_owned();
     let started = window.with_webview(move |platform| {
         // SAFETY: as in `install_blocker`: on the UI thread, with its controller.
-        if let Err(error) = unsafe { add_messages(&platform.controller(), site, app, label) } {
+        if let Err(error) = unsafe { ports::add_messages(&platform.controller(), site, app, label) }
+        {
             tracing::warn!(%error, "the browser's page messages didn't start");
         }
     });
     if let Err(error) = started {
         tracing::warn!(%error, "the browser's page messages didn't start");
     }
-}
-
-#[cfg(windows)]
-unsafe fn add_messages(
-    controller: &webview2_com::Microsoft::Web::WebView2::Win32::ICoreWebView2Controller,
-    site: Arc<Site>,
-    app: AppHandle,
-    label: String,
-) -> windows::core::Result<()> {
-    use webview2_com::Microsoft::Web::WebView2::Win32::{
-        ICoreWebView2_4, ICoreWebView2Frame2, ICoreWebView2WebMessageReceivedEventArgs,
-    };
-    use webview2_com::{
-        FrameCreatedEventHandler, FrameWebMessageReceivedEventHandler,
-        WebMessageReceivedEventHandler,
-    };
-    use windows::core::{Interface, PWSTR};
-
-    type Hear = dyn Fn(&ICoreWebView2WebMessageReceivedEventArgs) -> windows::core::Result<()>;
-
-    unsafe {
-        let webview = controller.CoreWebView2()?;
-        let hear: Arc<Hear> = Arc::new(move |args| {
-            let mut source = PWSTR::null();
-            args.Source(&mut source)?;
-            let source = webview2_com::take_pwstr(source);
-            let mut json = PWSTR::null();
-            args.WebMessageAsJson(&mut json)?;
-            let json = webview2_com::take_pwstr(json);
-            if let Some(window) = app.get_webview_window(&label) {
-                site.take_message(&window, &source, &json);
-            }
-            Ok(())
-        });
-        let of_page = hear.clone();
-        let handler = WebMessageReceivedEventHandler::create(Box::new(move |_sender, args| {
-            args.map_or(Ok(()), |args| of_page(&args))
-        }));
-        let mut token = 0i64;
-        webview.add_WebMessageReceived(&handler, &mut token)?;
-        // Players in frames speak for themselves (their videos).
-        let frames = FrameCreatedEventHandler::create(Box::new(move |_sender, args| {
-            let Some(frame) = args.and_then(|args| args.Frame().ok()) else {
-                return Ok(());
-            };
-            let Ok(frame) = frame.cast::<ICoreWebView2Frame2>() else {
-                return Ok(());
-            };
-            let of_frame = hear.clone();
-            let handler =
-                FrameWebMessageReceivedEventHandler::create(Box::new(move |_sender, args| {
-                    args.map_or(Ok(()), |args| of_frame(&args))
-                }));
-            let mut token = 0i64;
-            frame.add_WebMessageReceived(&handler, &mut token)
-        }));
-        webview
-            .cast::<ICoreWebView2_4>()?
-            .add_FrameCreated(&frames, &mut token)?;
-    }
-    Ok(())
 }
 
 /// Answers listed requests with 403 before they leave (WebView2's `WebResourceRequested`).
@@ -1487,6 +1561,8 @@ mod tests {
             folder: "Downloads/Raygun".into(),
             error: None,
             saved: None,
+            page_url: None,
+            page_only: false,
             mime: None,
             waiting: None,
         }
@@ -1528,6 +1604,9 @@ mod tests {
         assert!(download_acts(&download(Done, 1.0, Some(1.0))));
         assert!(download_acts(&download(Failed, 0.0, None)));
         assert!(!download_acts(&download(Downloading, 0.0, None)));
+        let mut active = download(Downloading, 0.0, None);
+        active.page_url = Some("https://example.org/watch".into());
+        assert!(download_acts(&active));
         // A request that never started can't be tried again.
         let refused = BrowserDownload::refused(&new_ticket("site-abc"), "x.zip", "No");
         assert_eq!(download_text(&refused), "x.zip didn't download");

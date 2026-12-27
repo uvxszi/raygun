@@ -2,6 +2,7 @@ import type { VideoDownloadItem } from '@raygun/bindings';
 import { Clapperboard, Pause, Play, RotateCw, Trash2, X } from 'lucide-react';
 import type { FC } from 'react';
 import { useTranslation } from 'react-i18next';
+import { receipt, useDownloadFilter } from '../downloads/recentDownloads';
 
 import { useVideoDownloadMenu, videoName } from '../downloads/downloadMenus';
 import { StopDownloadButton } from '../downloads/StopDownload';
@@ -20,6 +21,7 @@ import {
   useSetVideoDownloadsPaused,
   useVideoDownloads,
 } from './useVideoLibrary';
+import { useDownloadDevice, useLinkedDownloadLabel } from '../lib/useDownloadDevice';
 import { SourceIssue } from '../shell/SourceIssue';
 
 const ICON = 'grid size-9 shrink-0 place-items-center rounded-full disabled:opacity-60';
@@ -44,6 +46,7 @@ const useAmount = () => {
 /** "Queued", "Paused · 12% · 44 MB of 383 MB", "On this device · 800 MB"... */
 const useStateLine = (paused: boolean) => {
   const { t, i18n } = useTranslation();
+  const linkedLabel = useLinkedDownloadLabel();
   const amount = useAmount();
   return (item: VideoDownloadItem) => {
     const doneBytes = item.doneBytes ?? 0;
@@ -55,6 +58,11 @@ const useStateLine = (paused: boolean) => {
       case 'failed':
         return t('manga.downloadState.failed');
       case 'done':
+        if (linkedLabel) {
+          return doneBytes
+            ? `${linkedLabel} · ${formatBytes(doneBytes, i18n.language)}`
+            : linkedLabel;
+        }
         return doneBytes > 0
           ? t('watch.onDevice', { size: formatBytes(doneBytes, i18n.language) })
           : t('manga.downloadState.done');
@@ -181,10 +189,16 @@ const Row: FC<{ item: VideoDownloadItem; paused: boolean }> = ({ item, paused })
 /** Downloads → Videos: films and episodes saved or saving, newest first (Aniyomi's queue). */
 export const VideoDownloadsList: FC = () => {
   const { t, i18n } = useTranslation();
+  const linkedLabel = useLinkedDownloadLabel();
+  const device = useDownloadDevice();
   const downloads = useVideoDownloads();
   const setPaused = useSetVideoDownloadsPaused();
   const retry = useRetryVideoDownload();
-  const list = downloads.data;
+  const dismissed = useDownloadFilter();
+  const list = downloads.data && {
+    ...downloads.data,
+    items: downloads.data.items.filter((item) => !dismissed.has(receipt.video(item))),
+  };
   const active = list?.items.filter((item) => item.state !== 'done') ?? [];
   const failed = active.filter((item) => item.state === 'failed');
   const saved = list?.items.filter((item) => item.state === 'done') ?? [];
@@ -232,7 +246,8 @@ export const VideoDownloadsList: FC = () => {
           )}
           {saved.length > 0 && (
             <p className="text-muted text-xs">
-              {t('watch.savedVideos', {
+              {t(device.remote ? 'destination.savedVideos' : 'watch.savedVideos', {
+                name: device.name || t('destination.app'),
                 count: saved.length,
                 size: formatBytes(savedBytes, i18n.language),
               })}
@@ -250,7 +265,7 @@ export const VideoDownloadsList: FC = () => {
       {saved.length > 0 && (
         <section aria-labelledby="saved-videos" className="flex flex-col gap-2">
           <h2 id="saved-videos" className="text-muted text-sm font-medium">
-            {t('watch.onThisDevice')}
+            {linkedLabel ?? t('watch.onThisDevice')}
           </h2>
           <ul className="flex flex-col gap-2">
             {saved.map((item) => (

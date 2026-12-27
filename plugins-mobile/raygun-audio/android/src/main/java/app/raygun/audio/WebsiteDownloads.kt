@@ -42,6 +42,8 @@ internal class DownloadRow(val ticket: String) {
     var error: String? = null
     var saved: String? = null
     var mime: String? = null
+    var pageUrl: String? = null
+    var pageOnly = false
     /** Why it waits, as Raygun says it. */
     var waiting: String? = null
     /** The request, kept until Raygun has heard of it (it's sent again till then). */
@@ -53,6 +55,9 @@ internal class DownloadRow(val ticket: String) {
 /** Rows' words, apart from views (tested on the JVM). */
 internal object DownloadWords {
     fun running(row: DownloadRow): Boolean = row.state == "queued" || row.state == "downloading"
+
+    fun clearable(row: DownloadRow): Boolean =
+        row.state == "done" || row.state == "failed" || row.state == "cancelled"
 
     /** What a row says under its name; `size` writes a byte count. */
     fun status(row: DownloadRow, size: (Double) -> String): String {
@@ -147,9 +152,12 @@ internal class DownloadList(
     private val close: () -> Unit,
     /** The videos on the page shown, and the options for one of them. */
     private val videos: () -> List<PageVideo> = { emptyList() },
+    private val images: () -> List<PageVideo> = { emptyList() },
+    private val player: WebsitePlayer? = null,
     /** Whether the page has a video that has to be played before it can be downloaded. */
     private val videoWaits: () -> Boolean = { false },
     private val onVideo: (PageVideo) -> Unit = {},
+    private val onPage: (String) -> Unit = {},
 ) {
     private companion object {
         /** Rows kept, the newest. */
@@ -224,7 +232,9 @@ internal class DownloadList(
     /** The panel while it's open: its rows' column. */
     private var panelRows: LinearLayout? = null
     private var panelEmpty: TextView? = null
+    private var panelClear: View? = null
     private var panelVideos: LinearLayout? = null
+    private var imagesOpen: Boolean? = null
 
     /** A download handed to Raygun just now, with its request (kept until Raygun says more). */
     fun add(ticket: String, name: String, folder: String, request: JSONObject) {
@@ -278,7 +288,8 @@ internal class DownloadList(
      */
     fun watch() {
         resend(watching = false)
-        val waiting = rows.filter(DownloadWords::running).map { it.ticket }
+        // A finished receipt may have been cleared while the browser was in the background.
+        val waiting = rows.map { it.ticket }
         ask(JSONObject().put("action", "watch").put("tickets", JSONArray(waiting)))
     }
 
@@ -322,6 +333,8 @@ internal class DownloadList(
                     .put("error", row.error ?: JSONObject.NULL)
                     .put("saved", row.saved ?: JSONObject.NULL)
                     .put("mime", row.mime ?: JSONObject.NULL)
+                    .put("pageUrl", row.pageUrl ?: JSONObject.NULL)
+                    .put("pageOnly", row.pageOnly)
                     .put("request", row.request ?: JSONObject.NULL),
             )
         }
@@ -355,6 +368,8 @@ internal class DownloadList(
         row.error = item.text("error")
         row.saved = item.text("saved")
         row.mime = item.text("mime")
+        row.pageUrl = item.text("pageUrl")?.takeIf { it.startsWith("https://") || it.startsWith("http://") }
+        row.pageOnly = item.optBoolean("pageOnly")
         row.waiting = item.text("waiting")
     }
 
@@ -382,10 +397,20 @@ internal class DownloadList(
     /** The page shown has other videos now (or another page is shown). */
     fun videosChanged() {
         val found = videos()
+        val pictures = images()
+        val active = player?.title
+        val waiting = player?.waiting == true
+        val recording = player?.recording == true && !waiting
         val running = rows.count(DownloadWords::running)
-        dot.visibility = if (found.isNotEmpty() && running == 0) View.VISIBLE else View.GONE
+        dot.visibility = if (active != null || ((found.isNotEmpty() || pictures.isNotEmpty()) && running == 0)) View.VISIBLE else View.GONE
+        (dot.background as? GradientDrawable)?.setColor(if (recording) Color.rgb(255, 73, 92) else ACCENT)
         button.contentDescription = when {
+            waiting -> "Tap Play in the video to start recording"
+            active != null && recording -> "Recording video. Open Downloads to stop and save"
+            active != null -> "Saving file from page"
             running > 0 -> "Downloads, $running running"
+            pictures.isNotEmpty() && found.isEmpty() -> "Downloads, images and GIFs on this page"
+            pictures.isNotEmpty() -> "Downloads, videos, images and GIFs on this page"
             found.size == 1 -> "Downloads, 1 video on this page"
             found.isNotEmpty() -> "Downloads, ${found.size} videos on this page"
             else -> "Downloads"
@@ -393,14 +418,44 @@ internal class DownloadList(
         val column = panelVideos ?: return
         column.removeAllViews()
         val waits = videoWaits()
-        if (found.isEmpty() && !waits) return
-        column.addView(label(13f, bold = true).apply { text = "Videos on this page" })
-        column.addView(label(13f).apply {
-            text = if (waits) VideoWords.PLAY_FIRST else "You can also hold a video on the page"
-            alpha = 0.7f
-            maxLines = 2
-        })
-        found.forEach { video -> column.addView(activity.videoRow(video) { onVideo(video) }, LinearLayout.LayoutParams(-1, -2)) }
+        val hasMedia = found.isNotEmpty() || pictures.isNotEmpty() || waits || active != null
+        panelEmpty?.visibility = if (rows.isEmpty() && !hasMedia) View.VISIBLE else View.GONE
+        if (!hasMedia) return
+        if (active != null) {
+            column.addView(label(15f, bold = true).apply {
+                text = when {
+                    waiting -> "Tap Play to start recording · $active"
+                    recording -> "Recording · $active"
+                    else -> "Saving · $active"
+                }
+            })
+            if (recording) column.addView(activity.pill("Stop and save", true) {
+                closePanel()
+                player?.stop(true)
+            })
+            column.addView(activity.pill(if (recording) "Discard recording" else "Cancel save", false) {
+                closePanel()
+                player?.stop(false)
+            })
+        } else {
+            if (pictures.isNotEmpty()) {
+                val show = imagesOpen ?: (found.isEmpty() && !waits && rows.isEmpty())
+                column.addView(activity.pill("Images and GIFs (${pictures.size})" + if (show) "  ▴" else "  ▾", false) {
+                    imagesOpen = !show
+                    videosChanged()
+                }.apply { isSelected = show })
+                if (show) pictures.forEach { image -> column.addView(activity.videoRow(image) { onVideo(image) }, LinearLayout.LayoutParams(-1, -2)) }
+            }
+            if (found.isNotEmpty() || waits) {
+                column.addView(label(13f, bold = true).apply { text = "Videos on this page" })
+                column.addView(label(13f).apply {
+                    text = if (waits) VideoWords.PLAY_FIRST else "You can also hold a video on the page"
+                    alpha = 0.7f
+                    maxLines = 2
+                })
+                found.forEach { video -> column.addView(activity.videoRow(video) { onVideo(video) }, LinearLayout.LayoutParams(-1, -2)) }
+            }
+        }
         if (rows.isNotEmpty()) {
             column.addView(label(13f, bold = true).apply {
                 text = "Downloaded here"
@@ -419,7 +474,7 @@ internal class DownloadList(
         ellipsize = TextUtils.TruncateAt.END
     }
 
-    fun showPanel() {
+    fun showPanel(showImages: Boolean = false) {
         val panel = LinearLayout(activity).apply {
             orientation = LinearLayout.VERTICAL
             background = rounded(PANEL, activity.dp(20).toFloat())
@@ -431,10 +486,15 @@ internal class DownloadList(
             gravity = Gravity.CENTER_VERTICAL
         }
         head.addView(label(17f, bold = true).apply { text = "Downloads" }, LinearLayout.LayoutParams(0, -2, 1f))
-        head.addView(activity.pill("Clear finished") {
-            rows.filter { !DownloadWords.running(it) }.forEach(::drop)
-            changed()
-        })
+        val clear = activity.pill("Clear all") {
+            val finished = rows.filter(DownloadWords::clearable)
+            if (finished.isNotEmpty()) {
+                ask(JSONObject().put("action", "clear").put("tickets", JSONArray(finished.map { it.ticket })))
+                finished.forEach(::drop)
+                changed()
+            }
+        }
+        head.addView(clear)
         head.addView(activity.iconButton(R.drawable.raygun_ic_close, "Close", size = 40) { closePanel() })
         panel.addView(head)
         val column = LinearLayout(activity).apply { orientation = LinearLayout.VERTICAL }
@@ -442,7 +502,9 @@ internal class DownloadList(
         val scroll = object : ScrollView(activity) {
             override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
                 val most = (resources.displayMetrics.heightPixels * 0.6f).toInt()
-                super.onMeasure(widthMeasureSpec, MeasureSpec.makeMeasureSpec(most, MeasureSpec.AT_MOST))
+                val available = if (MeasureSpec.getMode(heightMeasureSpec) == MeasureSpec.UNSPECIFIED) most
+                    else minOf(most, MeasureSpec.getSize(heightMeasureSpec))
+                super.onMeasure(widthMeasureSpec, MeasureSpec.makeMeasureSpec(available, MeasureSpec.AT_MOST))
             }
         }
         scroll.addView(LinearLayout(activity).apply {
@@ -459,8 +521,10 @@ internal class DownloadList(
         }
         panel.addView(empty)
         host(panel)
+        imagesOpen = true.takeIf { showImages }
         panelRows = column
         panelEmpty = empty
+        panelClear = clear
         panelVideos = found
         views.clear()
         renderPanel()
@@ -471,7 +535,9 @@ internal class DownloadList(
     fun panelClosed() {
         panelRows = null
         panelEmpty = null
+        panelClear = null
         panelVideos = null
+        imagesOpen = null
     }
 
     private fun closePanel() {
@@ -489,6 +555,7 @@ internal class DownloadList(
         }
         rows.forEach { render(it) }
         panelEmpty?.visibility = if (rows.isEmpty()) View.VISIBLE else View.GONE
+        panelClear?.visibility = if (rows.any(DownloadWords::clearable)) View.VISIBLE else View.GONE
     }
 
     private fun build(row: DownloadRow): RowViews {
@@ -512,7 +579,10 @@ internal class DownloadList(
             addView(name)
             addView(status)
             addView(progress, LinearLayout.LayoutParams(-1, activity.dp(4)).apply { topMargin = activity.dp(6) })
-            addView(actions, LinearLayout.LayoutParams(-1, -2).apply { topMargin = activity.dp(4) })
+            addView(android.widget.HorizontalScrollView(activity).apply {
+                isHorizontalScrollBarEnabled = true
+                addView(actions)
+            }, LinearLayout.LayoutParams(-1, -2).apply { topMargin = activity.dp(4) })
         }
         return RowViews(box, name, status, progress, actions)
     }
@@ -524,14 +594,20 @@ internal class DownloadList(
         row.unheard -> listOf("Open Raygun" to ::openRaygun, "Remove" to { remove(row) })
         row.state == "done" -> listOfNotNull(
             if (row.saved != null) "Open" to { open(row) } else null,
+            if (!row.pageOnly) "Redownload" to { retry(row, true) } else null,
+            row.pageUrl?.let { url -> "Go to page" to { closePanel(); onPage(url) } },
             if (row.saved != null) "Show in folder" to { showFolder(row) } else null,
             "Remove" to { remove(row) },
         )
         row.state == "failed" -> listOfNotNull(
             if (row.id.isNotEmpty()) "Retry" to { retry(row) } else null,
+            row.pageUrl?.let { url -> "Go to page" to { closePanel(); onPage(url) } },
             "Remove" to { remove(row) },
         )
-        DownloadWords.running(row) && row.id.isNotEmpty() -> listOf("Cancel" to { cancel(row) })
+        DownloadWords.running(row) -> listOfNotNull(
+            if (row.id.isNotEmpty()) "Cancel" to { cancel(row) } else null,
+            row.pageUrl?.let { url -> "Go to page" to { closePanel(); onPage(url) } },
+        )
         else -> emptyList()
     }
 
@@ -545,7 +621,7 @@ internal class DownloadList(
         shown.progress.isIndeterminate = running && (total == null || row.state == "queued")
         if (total != null) shown.progress.progress = (row.done / total * 1000).toInt().coerceIn(0, 1000)
         val actions = actionsOf(row)
-        val key = actions.joinToString("|") { it.first }
+        val key = actions.joinToString("|") { it.first } + "|" + row.pageUrl + "|" + row.name
         if (key != shown.shownActions) {
             shown.shownActions = key
             shown.actions.removeAllViews()
@@ -565,8 +641,8 @@ internal class DownloadList(
         ask(JSONObject().put("action", "cancel").put("ticket", row.ticket))
     }
 
-    private fun retry(row: DownloadRow) {
-        ask(JSONObject().put("action", "retry").put("ticket", row.ticket))
+    private fun retry(row: DownloadRow, again: Boolean = false) {
+        ask(JSONObject().put("action", if (again) "redownload" else "retry").put("ticket", row.ticket))
         row.state = "queued"
         row.error = null
         changed()

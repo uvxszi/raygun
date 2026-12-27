@@ -5,6 +5,8 @@
 // fetch, DOMParser and timers; the page talks to it by postMessage. With a web relay set
 // (relay.ts), requests to hosts that refuse web pages, and every request of a source known to need
 // it, go through the relay: the sandbox asks the page, which sends them (Raygun's own origin).
+import type { SourceCallStats } from '@raygun/bindings';
+import { issueKind } from '../../lib/issue';
 import { netAllows, noteRefusedHost, relayAddress, relayFetch } from './relay';
 import type { RawAnswer, RelayInit } from './relay';
 
@@ -123,7 +125,11 @@ export const SANDBOX_PAGE = `<!doctype html><meta charset="utf-8"><script>
     if (init.bodyBase64 != null) options.body = fromBase64(String(init.bodyBase64));
     else if (init.body != null) options.body = init.body;
     const host = new URL(address).hostname.toLowerCase();
+    const timeoutMs = typeof init.timeoutMs === 'number' && Number.isFinite(init.timeoutMs)
+      ? Math.max(1000, Math.min(60000, Math.floor(init.timeoutMs))) : 20000;
+    const started = Date.now();
     const relayed = () => viaRelay(address, {
+      timeoutMs: timeoutMs - (Date.now() - started),
       method: options.method,
       headers: sent,
       body: options.body == null ? null : options.body,
@@ -132,10 +138,15 @@ export const SANDBOX_PAGE = `<!doctype html><meta charset="utf-8"><script>
       userAgent,
     });
     if (state.relay && (state.viaRelay || refusedHosts.has(host))) return relayed();
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), timeoutMs);
+    options.signal = controller.signal;
+    try {
     let response;
     try {
       response = await fetch(address, options);
     } catch (error) {
+      if (controller.signal.aborted) throw error;
       if (state.relay) {
         // Refused (no CORS), or unreachable: the relay is asked from now on this session.
         refusedHosts.add(host);
@@ -151,6 +162,12 @@ export const SANDBOX_PAGE = `<!doctype html><meta charset="utf-8"><script>
     if (init.binary && !looksTextual(type)) raw.bytes = new Uint8Array(await response.arrayBuffer());
     else raw.body = await response.text();
     return toResponse(raw);
+    } catch (error) {
+      if (controller.signal.aborted) throw new Error(host + ' timed out after ' + timeoutMs + ' ms');
+      throw error;
+    } finally {
+      clearTimeout(timer);
+    }
   };
 
   const elementOf = (element) => {
@@ -302,6 +319,12 @@ export class Sandbox {
     { resolve: (value: unknown) => void; reject: (error: Error) => void }
   >();
   private nextCall = 1;
+  private readonly stats = new Map<string, SourceCallStats>();
+  private relayed = false;
+
+  diagnostics() {
+    return [...this.stats.values()].map((stat) => ({ ...stat, viaRelay: this.relayed }));
+  }
   private readonly listener: (event: MessageEvent) => void;
   private loaded: Promise<void>;
 
@@ -380,6 +403,7 @@ export class Sandbox {
       return;
     }
     try {
+      this.relayed = true;
       reply({ raw: await relayFetch(relay, address, init) });
     } catch (error) {
       reply({ error: error instanceof Error ? error.message : String(error) });
@@ -392,6 +416,35 @@ export class Sandbox {
   }
 
   async call<T>(provider: string, method: string, args: unknown): Promise<T> {
+    const started = performance.now();
+    let failure: string | null = null;
+    let ignore = false;
+    try {
+      return await this.ask<T>(provider, method, args);
+    } catch (error) {
+      const text = error instanceof Error ? error.message : String(error);
+      ignore = /^\[raygun:needs-setup\]|the source was turned off|offline mode is on/i.test(text);
+      failure = issueKind(text) ?? 'source';
+      throw error;
+    } finally {
+      if (!ignore) {
+        const providerId = this.request.id + '/' + provider;
+        const previous = this.stats.get(providerId);
+        this.stats.set(providerId, {
+          providerId,
+          calls: (previous?.calls ?? 0) + 1,
+          failures: (previous?.failures ?? 0) + Number(failure !== null),
+          responseMs: Math.round(performance.now() - started),
+          lastSuccessAt: failure === null ? Date.now() : (previous?.lastSuccessAt ?? null),
+          lastFailureAt: failure !== null ? Date.now() : (previous?.lastFailureAt ?? null),
+          failureKind: failure ?? previous?.failureKind ?? null,
+          viaRelay: this.relayed,
+        });
+      }
+    }
+  }
+
+  private async ask<T>(provider: string, method: string, args: unknown): Promise<T> {
     await this.loaded;
     const id = this.nextCall++;
     return new Promise<T>((resolve, reject) => {

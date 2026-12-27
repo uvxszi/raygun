@@ -89,6 +89,24 @@ class WebsiteDownloadsTest {
     }
 
     @Test
+    fun clearAllOnlyTakesFinishedEntries() {
+        val rows = listOf("queued", "downloading", "done", "failed", "cancelled", "unknown").map {
+            DownloadRow(it).apply { state = it }
+        }
+        assertEquals(listOf("done", "failed", "cancelled"), rows.filter(DownloadWords::clearable).map { it.ticket })
+    }
+
+    @Test
+    fun repeatingAFileKeepsEveryReservedName() {
+        val names = mutableSetOf("book.epub", "book (1).epub")
+        val reserve = { name: String -> !names.add(name) }
+        assertEquals("book (2).epub", uniqueName("book.epub", reserve))
+        assertEquals("book (3).epub", uniqueName("book.epub", reserve))
+        assertEquals(".notes", uniqueName(".notes", reserve))
+        assertEquals(".notes (1)", uniqueName(".notes", reserve))
+    }
+
+    @Test
     fun theButtonsRingFollowsTheRunningOnes() {
         val half = DownloadRow("a").apply {
             state = "downloading"

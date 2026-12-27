@@ -32,6 +32,8 @@ pub struct OpenTabs {
     /// The tab shown.
     pub shown: i32,
     pub list: Vec<OpenTab>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub closed: Vec<OpenTab>,
     /// A page to open besides them (or go to, when a tab has it): a bookmark.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub open_at: Option<String>,
@@ -44,11 +46,18 @@ fn key(site: &str) -> String {
 /// Only web pages at a sane length; the tab shown always stays among those kept.
 fn checked(mut open: OpenTabs) -> OpenTabs {
     open.open_at = None;
-    open.list.retain(|tab| {
-        (tab.url.starts_with("https://") || tab.url.starts_with("http://"))
-            && tab.url.len() <= MAX_URL
-    });
-    for tab in &mut open.list {
+    let valid = |tab: &OpenTab| {
+        tab.url.len() <= MAX_URL
+            && url::Url::parse(&tab.url).is_ok_and(|address| {
+                matches!(address.scheme(), "http" | "https")
+                    && address.username().is_empty()
+                    && address.password().is_none()
+            })
+    };
+    open.list.retain(valid);
+    open.closed.retain(valid);
+    open.closed.truncate(10);
+    for tab in open.list.iter_mut().chain(open.closed.iter_mut()) {
         if tab.title.chars().count() > MAX_TITLE {
             tab.title = tab.title.chars().take(MAX_TITLE).collect();
         }
@@ -60,6 +69,35 @@ fn checked(mut open: OpenTabs) -> OpenTabs {
     open
 }
 
+fn preference(site: &str) -> String {
+    format!("{KEY}override.{site}")
+}
+
+pub async fn enabled(db: &Db, site: &str, default: bool) -> bool {
+    raygun_db::local_value(db, &preference(site))
+        .await
+        .ok()
+        .flatten()
+        .and_then(|s| s.parse().ok())
+        .unwrap_or(default)
+}
+
+pub async fn set_enabled(db: &Db, site: &str, on: bool, default: bool) -> Result<(), DbError> {
+    if !on {
+        forget(db, site).await?;
+    }
+    if on == default {
+        raygun_db::remove_local_value(db, &preference(site)).await
+    } else {
+        raygun_db::set_local_value(db, &preference(site), &on.to_string()).await
+    }
+}
+
+pub async fn reset_site(db: &Db, site: &str) -> Result<(), DbError> {
+    forget(db, site).await?;
+    raygun_db::remove_local_value(db, &preference(site)).await
+}
+
 /// Keeps the tabs of a site as the browser reported them; none left forgets them.
 pub async fn keep(db: &Db, site: &str, open: OpenTabs) -> Result<(), DbError> {
     let on = crate::settings::load(db)
@@ -69,7 +107,7 @@ pub async fn keep(db: &Db, site: &str, open: OpenTabs) -> Result<(), DbError> {
     // A report that arrives after the site was removed.
     let known = raygun_db::websites::get(db, site).await?.is_some();
     let open = checked(open);
-    if !on || !known || open.list.is_empty() {
+    if !known || !enabled(db, site, on).await || (open.list.is_empty() && open.closed.is_empty()) {
         return forget(db, site).await;
     }
     let value = serde_json::to_string(&open).unwrap_or_default();
@@ -104,6 +142,10 @@ pub async fn to_open(db: &Db, site: &str, on: bool, url: &str, asked: bool) -> O
         .ok()
         .flatten()?;
     let mut open = checked(serde_json::from_str(&stored).ok()?);
+    if open.list.is_empty() && !open.closed.is_empty() {
+        open.open_at = Some(url.to_owned());
+        return Some(open);
+    }
     let last = open.list.last()?.id;
     let shown = match open.list.iter().find(|tab| tab.id == open.shown) {
         Some(tab) => tab,
@@ -139,6 +181,7 @@ mod tests {
         OpenTabs {
             shown,
             list,
+            closed: vec![],
             open_at: None,
         }
     }
@@ -210,6 +253,26 @@ mod tests {
         store::remove(&db, &id).await.unwrap();
         keep(&db, &id, open(1, vec![tab(1, url)])).await.unwrap();
         assert_eq!(to_open(&db, &id, true, url, false).await, None);
+    }
+
+    #[tokio::test]
+    async fn closed_tabs_are_bounded_and_follow_the_site_preference() {
+        let (_temp, db, id) = site().await;
+        let url = "https://archive.org/a";
+        let mut tabs = open(1, vec![]);
+        tabs.closed.push(tab(1, "data:text/html,old"));
+        tabs.closed.extend((2..20).map(|i| tab(i, url)));
+        keep(&db, &id, tabs.clone()).await.unwrap();
+        let left = to_open(&db, &id, true, url, false).await.unwrap();
+        assert_eq!(left.closed.len(), 10);
+        assert_eq!(left.closed[0].id, 2);
+        assert_eq!(left.open_at.as_deref(), Some(url));
+        set_enabled(&db, &id, false, true).await.unwrap();
+        assert!(!enabled(&db, &id, true).await);
+        keep(&db, &id, tabs).await.unwrap();
+        assert!(to_open(&db, &id, true, url, false).await.is_none());
+        reset_site(&db, &id).await.unwrap();
+        assert!(enabled(&db, &id, true).await);
     }
 
     #[test]

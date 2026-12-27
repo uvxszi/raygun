@@ -101,6 +101,7 @@ export const netAllows = (net: string[], address: string): boolean => {
 
 /** A request a sandbox asks the page to send through the relay. */
 export type RelayInit = {
+  timeoutMs?: number;
   method?: string;
   headers?: Record<string, string>;
   body?: string | Uint8Array | null;
@@ -122,12 +123,39 @@ export type RawAnswer = {
 export const looksTextual = (type: string) =>
   /^text\/|json|xml|javascript|html|x-www-form-urlencoded/i.test(type);
 
+/** Matches the native SDK's HTTP timeout, separate from the provider call deadline. */
+export const requestTimeout = (milliseconds?: number): number =>
+  typeof milliseconds === 'number' && Number.isFinite(milliseconds)
+    ? Math.max(1000, Math.min(60_000, Math.floor(milliseconds)))
+    : 20_000;
+
 /** Sends one request through the relay. */
 export const relayFetch = async (
   relay: string,
   address: string,
   init: RelayInit = {},
   send: typeof fetch = fetch,
+): Promise<RawAnswer> => {
+  const controller = new AbortController();
+  const timeout = requestTimeout(init.timeoutMs);
+  const timer = setTimeout(() => controller.abort(), timeout);
+  try {
+    return await fetchAnswer(relay, address, init, send, controller.signal);
+  } catch (error) {
+    if (controller.signal.aborted)
+      throw new Error(`The relay request timed out after ${timeout} ms`, { cause: error });
+    throw error;
+  } finally {
+    clearTimeout(timer);
+  }
+};
+
+const fetchAnswer = async (
+  relay: string,
+  address: string,
+  init: RelayInit,
+  send: typeof fetch,
+  signal: AbortSignal,
 ): Promise<RawAnswer> => {
   const headers: Record<string, string> = {};
   for (const [name, value] of Object.entries(init.headers ?? {})) {
@@ -139,6 +167,7 @@ export const relayFetch = async (
   try {
     response = await send(relayedUrl(relay, address, init.redirect === 'manual'), {
       method: init.method ?? 'GET',
+      signal,
       headers,
       body: init.body == null ? undefined : (init.body as BodyInit),
       credentials: 'omit',

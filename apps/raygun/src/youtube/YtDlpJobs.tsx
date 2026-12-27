@@ -2,6 +2,7 @@ import type { YtDlpJob } from '@raygun/bindings';
 import { FolderOpen, Music, RotateCw, Video, X } from 'lucide-react';
 import type { FC } from 'react';
 import { useTranslation } from 'react-i18next';
+import { receipt, useDownloadFilter } from '../downloads/recentDownloads';
 
 import { SourceIssue } from '../shell/SourceIssue';
 import { useYtDlpActions, useYtDlpJobs } from './useYtDlp';
@@ -119,12 +120,14 @@ export const YtDlpJobCard: FC<{ job: YtDlpJob }> = ({ job }) => {
 export const YtDlpJobs: FC = () => {
   const { t } = useTranslation();
   const jobs = useYtDlpJobs();
-  if (!jobs.data?.length) return null;
+  const dismissed = useDownloadFilter();
+  const visible = jobs.data?.filter((item) => !dismissed.has(receipt.job(item)));
+  if (!visible?.length) return null;
   return (
     <section aria-label={t('youtube.downloads')} className="flex flex-col gap-2">
       <h2 className="text-muted text-sm font-semibold">{t('youtube.downloads')}</h2>
       <ul className="flex flex-col gap-2">
-        {jobs.data.map((job) => (
+        {visible.map((job) => (
           <YtDlpJobCard key={job.id} job={job} />
         ))}
       </ul>

@@ -60,6 +60,22 @@ describe('Updates (M46.47)', () => {
     expect(commands.appOpenPage).toHaveBeenCalledWith('https://github.com/uvxszi/raygun');
   });
 
+  it('waits for the installer without reporting an installed copy up to date', async () => {
+    commands.appUpdate.mockResolvedValue(
+      ok({
+        ...OUT,
+        available: false,
+        assetName: null,
+        message: 'The installer for this device is not ready yet.',
+      }),
+    );
+    await AppShellWrapper.mount('/about');
+    const card = await screen.findByTestId('app-update');
+    expect(within(card).getByTestId('update-note')).toHaveTextContent('not ready yet');
+    expect(within(card).getByTestId('update-status')).toHaveTextContent('This is Raygun 1.0.0.');
+    expect(within(card).queryByRole('button', { name: /1.1.0/ })).toBeNull();
+  });
+
   it('sends a portable copy to the release page, and says so on Home', async () => {
     const user = userEvent.setup();
     const portable = { ...OUT, installKind: 'portable' as const, assetName: null };

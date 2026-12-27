@@ -4,6 +4,9 @@ import { useState } from 'react';
 import type { FC, ReactNode } from 'react';
 import { useTranslation } from 'react-i18next';
 
+import { DownloadDestination } from '../downloads/DownloadDestination';
+import { ClearDownloads } from '../downloads/ClearDownloads';
+import { receipt, useDismissedReceipts } from '../downloads/recentDownloads';
 import { POPOVER_DOWNLOADS } from '../downloads/barDownloads';
 import {
   useChapterDownloadMenu,
@@ -146,7 +149,7 @@ const UpdatesPopover: FC<{ anchor: HTMLElement; onClose: () => void }> = ({ anch
 };
 
 /** A download in the bar's list: its row, whether it's under way, and its own menu. */
-type DownloadRow = MiniRow & { busy: boolean; menu: () => MenuItem[] };
+type DownloadRow = MiniRow & { receipt?: string; busy: boolean; menu: () => MenuItem[] };
 
 /** The downloads, each with its ⋮ (the menu Downloads gives it); the list scrolls. */
 const DownloadList: FC<{ rows: DownloadRow[]; empty: string }> = ({ rows, empty }) => {
@@ -207,8 +210,10 @@ const DownloadsPopover: FC<{ anchor: HTMLElement; onClose: () => void }> = ({
   const videosPaused = videos.data?.paused ?? false;
   // Saved songs taken off the downloads' list stay off it here too.
   const listedSongs = (songs.data ?? []).filter((song) => !song.unlisted);
+  const hidden = useDismissedReceipts();
   const rows: DownloadRow[] = [
     ...listedSongs.map((song) => ({
+      receipt: receipt.song(song),
       key: `s-${song.id}`,
       picture: (
         <Artwork
@@ -227,6 +232,7 @@ const DownloadsPopover: FC<{ anchor: HTMLElement; onClose: () => void }> = ({
       menu: () => songMenu(song, songsPaused),
     })),
     ...(chapters.data?.items ?? []).map((item, index) => ({
+      receipt: receipt.chapter(item),
       key: `m-${item.chapterId}`,
       picture: <MangaCover url={null} className="w-full rounded" />,
       title: item.title,
@@ -237,6 +243,7 @@ const DownloadsPopover: FC<{ anchor: HTMLElement; onClose: () => void }> = ({
       menu: () => chapterMenu(item, chaptersPaused),
     })),
     ...(videos.data?.items ?? []).map((item) => ({
+      receipt: receipt.video(item),
       key: `v-${item.id}`,
       picture: <MangaCover url={item.poster} video className="w-full rounded" />,
       title: item.title,
@@ -258,9 +265,10 @@ const DownloadsPopover: FC<{ anchor: HTMLElement; onClose: () => void }> = ({
       busy: busy(file.state),
       menu: () => fileMenu(file),
     })),
-  ]
-    .sort((a, b) => Number(b.busy) - Number(a.busy) || b.at - a.at)
-    .slice(0, shown);
+  ];
+  const recent = rows
+    .filter((row) => row.busy || !row.receipt || !hidden.has(row.receipt))
+    .sort((a, b) => Number(b.busy) - Number(a.busy) || b.at - a.at);
   return (
     <Frame
       anchor={anchor}
@@ -269,7 +277,15 @@ const DownloadsPopover: FC<{ anchor: HTMLElement; onClose: () => void }> = ({
       to="/downloads"
       onClose={onClose}
     >
-      <DownloadList rows={rows} empty={t('barPopover.noDownloads')} />
+      <DownloadDestination />
+      <ClearDownloads
+        files={files.data ?? []}
+        receipts={recent.flatMap((row) => (row.receipt && !row.busy ? [row.receipt] : []))}
+      />
+      <DownloadList
+        rows={recent.slice(0, shown)}
+        empty={t(hidden.size ? 'downloads.noRecent' : 'barPopover.noDownloads')}
+      />
     </Frame>
   );
 };

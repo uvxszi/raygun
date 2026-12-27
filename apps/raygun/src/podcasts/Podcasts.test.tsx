@@ -3,7 +3,8 @@ import { screen, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 
 import { AppShellWrapper } from '../shell/AppShell.test-wrapper';
-import { bindingsMock, emitEvent } from '../test/bindingsMock';
+import { setRemoteState } from '../web/remoteState';
+import { ANDROID_INFO, bindingsMock, emitEvent } from '../test/bindingsMock';
 import { sourceExtension } from '../test/sourceExtension';
 
 vi.mock('@raygun/bindings', async () => (await import('../test/bindingsMock')).bindingsMock);
@@ -109,6 +110,44 @@ describe('Podcasts', () => {
     expect(commands.podcastOpenFeed).toHaveBeenCalledWith(SHOW.feedUrl);
     const page = await screen.findByTestId('podcast-page');
     expect(within(page).getByRole('heading', { name: 'The Example Show' })).toBeInTheDocument();
+  });
+
+  it('offers downloads only when a device can save them and labels its destination', async () => {
+    commands.appInfo.mockResolvedValue({ ...ANDROID_INFO, platform: 'web' });
+    commands.podcastGet.mockResolvedValue(ok({ ...SHOW, subscribed: true }));
+    const user = userEvent.setup();
+    await AppShellWrapper.mount('/podcast?id=p1');
+    const one = await screen.findByRole('listitem', { name: 'Episode One' });
+    await vi.waitFor(() =>
+      expect(
+        within(one).queryByRole('button', { name: 'Download episode' }),
+      ).not.toBeInTheDocument(),
+    );
+    await user.click(screen.getByRole('button', { name: 'Sort and filter' }));
+    const filter = await screen.findByRole('dialog', { name: 'Sort and filter' });
+    expect(within(filter).queryByText('Downloaded')).not.toBeInTheDocument();
+    await user.keyboard('{Escape}');
+    try {
+      setRemoteState({ connected: true, deviceId: 'device-a', device: 'Laptop' });
+      await within(one).findByRole('button', { name: 'Download on Laptop' });
+      await user.click(screen.getByRole('button', { name: 'Listening preferences' }));
+      const prefs = await screen.findByRole('dialog', { name: 'Listening preferences' });
+      await user.click(
+        await within(prefs).findByRole('checkbox', { name: /Download new episodes on Laptop/ }),
+      );
+      const rewind = within(prefs).getByLabelText(/Rewind after/);
+      await user.clear(rewind);
+      await user.type(rewind, '15');
+      await user.click(within(prefs).getByRole('button', { name: 'Save' }));
+      await vi.waitFor(() =>
+        expect(commands.spokenSetOptions).toHaveBeenCalledWith(
+          'p1',
+          expect.objectContaining({ autoDownload: true, rewindSeconds: 15, keepDownloads: 5 }),
+        ),
+      );
+    } finally {
+      setRemoteState({ connected: false, deviceId: null, device: null });
+    }
   });
 
   it('subscribes, plays, marks played and downloads episodes', async () => {

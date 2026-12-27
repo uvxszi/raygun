@@ -64,6 +64,33 @@ async fn serve(State(seen): State<Seen>, uri: Uri, headers: HeaderMap) -> Respon
                 None => body.into_response(),
             }
         }
+        "/range" | "/wrong" | "/short" | "/long" | "/length" => {
+            let bounds = if uri.path() == "/wrong" {
+                "bytes 1-3/10"
+            } else {
+                "bytes 2-4/10"
+            };
+            let headers = [(header::CONTENT_RANGE, bounds)];
+            if uri.path() == "/length" {
+                return (StatusCode::PARTIAL_CONTENT, headers, "12345").into_response();
+            }
+            let data = match uri.path() {
+                "/short" => "23",
+                "/long" => "2345",
+                _ => "234",
+            };
+            let chunks = stream::iter(
+                data.as_bytes()
+                    .iter()
+                    .map(|n| Ok::<_, std::io::Error>(vec![*n])),
+            );
+            (
+                StatusCode::PARTIAL_CONTENT,
+                headers,
+                axum::body::Body::from_stream(chunks),
+            )
+                .into_response()
+        }
         "/hls/master.m3u8" => text(
             "#EXTM3U\n\
              #EXT-X-STREAM-INF:BANDWIDTH=500000,RESOLUTION=640x360\n\
@@ -115,6 +142,43 @@ fn job<'a>(
         progress,
         torrents: None,
     }
+}
+
+#[tokio::test]
+async fn a_segment_must_be_exactly_the_requested_range() {
+    let (base, seen) = server().await;
+    let temp = TempDir::new().unwrap();
+    let client = raygun_net::http_client().unwrap();
+    let headers = BTreeMap::new();
+    let progress = Progress::default();
+    let job = job(&client, temp.path(), &headers, &|| false, &progress);
+    let segment = |path: &str, start, length| hls::Fetch {
+        url: format!("{base}/{path}"),
+        name: "piece".into(),
+        range: Some((start, length)),
+    };
+    let path = temp.path().join("piece");
+    for endpoint in ["film.mp4", "wrong", "length", "short", "long"] {
+        assert!(
+            job.save(&segment(endpoint, 2, 3)).await.is_err(),
+            "{endpoint}"
+        );
+        assert!(!path.exists());
+        if let Ok(meta) = std::fs::metadata(temp.path().join("piece.part")) {
+            assert!(meta.len() <= 3);
+        }
+    }
+    for (start, length) in [(0, 0), (u64::MAX, 2)] {
+        assert!(job.save(&segment("range", start, length)).await.is_err());
+    }
+    std::fs::write(&path, b"old invalid segment").unwrap();
+    for _ in 0..2 {
+        assert!(job.save(&segment("range", 2, 3)).await.is_ok());
+        assert_eq!(std::fs::read(&path).unwrap(), b"234");
+    }
+    let seen = seen.0.lock().unwrap();
+    assert_eq!(seen.len(), 6);
+    assert!(seen.iter().all(|(_, h)| h.as_deref() == Some("bytes=2-4")));
 }
 
 #[tokio::test]

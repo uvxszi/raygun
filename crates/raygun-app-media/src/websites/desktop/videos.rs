@@ -5,9 +5,12 @@
 //! included, so this is Windows only.
 #![cfg_attr(not(windows), allow(dead_code))]
 
+mod player;
+
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
+use base64::Engine;
 use serde::Deserialize;
 use tauri::menu::{IsMenuItem, Menu, MenuItem, PredefinedMenuItem, Submenu};
 use tauri::{AppHandle, Manager, Url, WebviewWindow, Wry};
@@ -29,6 +32,7 @@ struct Source {
     url: String,
     label: String,
     mime: String,
+    bytes: Option<u64>,
 }
 
 /// A video as its page describes it (`page_videos.js`); Raygun looks at its addresses itself.
@@ -36,7 +40,16 @@ struct Source {
 #[serde(rename_all = "camelCase", default)]
 pub(super) struct PageVideo {
     id: u32,
+    version: u32,
     title: String,
+    record: String,
+    image: bool,
+    inline: bool,
+    image_type: String,
+    blob: Option<String>,
+    blob_type: Option<String>,
+    blob_size: Option<u64>,
+    tracks: Vec<Source>,
     sources: Vec<Source>,
     streams: Vec<String>,
     width: u32,
@@ -45,6 +58,7 @@ pub(super) struct PageVideo {
     live: bool,
     protected: bool,
     playing: bool,
+    preview: String,
     area: f64,
     /// The frame it's in and that frame's address, from the message.
     #[serde(skip)]
@@ -57,6 +71,7 @@ pub(super) struct PageVideo {
 #[derive(Default)]
 pub(super) struct Videos {
     frames: Vec<(String, Vec<PageVideo>)>,
+    pictures: Vec<(String, Vec<PageVideo>)>,
     /// Frames with a video that has no address until it's played.
     waiting: Vec<String>,
     menu: Option<Submenu<Wry>>,
@@ -65,11 +80,15 @@ pub(super) struct Videos {
     popup: Option<Menu<Wry>>,
     /// Counts the looks, so a menu's pick finds the video it was made for.
     looks: u64,
+    player: Option<player::Active>,
 }
 
 fn web_address(address: &str) -> bool {
     address.len() <= MAX_ADDRESS
         && (address.starts_with("https://") || address.starts_with("http://"))
+        && Url::parse(address).is_ok_and(|url| {
+            url.has_host() && url.username().is_empty() && url.password().is_none()
+        })
 }
 
 /// `1:02:03`, `4:05`.
@@ -87,8 +106,41 @@ impl PageVideo {
     /// Read from a message; `source` is the address WebView2 says it came from.
     fn read(value: serde_json::Value, frame: &str, page: &str) -> Option<Self> {
         let mut video: Self = serde_json::from_value(value).ok()?;
+        if video.protected || video.preview.len() != 48 * 27 * 4 {
+            video.preview.clear();
+        }
         video.sources.retain(|source| web_address(&source.url));
+        video.sources.truncate(8);
+        if video.tracks.len() > 2 || video.tracks.iter().any(|track| !web_address(&track.url)) {
+            video.tracks.clear();
+        }
+        if video.protected || !matches!(video.record.as_str(), "mp4" | "webm") {
+            video.record.clear();
+        }
+        video.blob = video.blob.filter(|url| {
+            !video.protected
+                && url.len() <= MAX_ADDRESS
+                && url.starts_with("blob:")
+                && video.blob_size.is_some_and(|bytes| bytes > 0)
+        });
+        if video.image {
+            if video.sources.is_empty() && !video.inline {
+                return None;
+            }
+            video.record.clear();
+            video.blob = None;
+            if !video.image_type.starts_with("image/")
+                || video.image_type.len() > 32
+                || !video
+                    .image_type
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || b"/+-".contains(&b))
+            {
+                video.image_type.clear();
+            }
+        }
         video.streams.retain(|address| web_address(address));
+        video.streams.truncate(8);
         video.title = video.title.trim().chars().take(200).collect();
         video.seconds = video
             .seconds
@@ -98,9 +150,25 @@ impl PageVideo {
         Some(video)
     }
 
+    fn icon(&self) -> Option<tauri::image::Image<'static>> {
+        let bytes = base64::engine::general_purpose::STANDARD
+            .decode(&self.preview)
+            .ok()?;
+        if bytes.len() != 48 * 27 * 3 {
+            return None;
+        }
+        let rgba = bytes
+            .as_chunks::<3>()
+            .0
+            .iter()
+            .flat_map(|&[r, g, b]| [r, g, b, 255])
+            .collect();
+        Some(tauri::image::Image::new_owned(rgba, 48, 27))
+    }
+
     fn name(&self) -> &str {
         if self.title.is_empty() {
-            "Video"
+            if self.image { "Image" } else { "Video" }
         } else {
             &self.title
         }
@@ -108,8 +176,25 @@ impl PageVideo {
 
     /// Its line in the Videos menu: "Big Buck Bunny · 720p · 9:56".
     fn line(&self) -> String {
+        if self.image {
+            let kind = if self.image_type == "image/gif" {
+                "GIF · "
+            } else {
+                ""
+            };
+            let title = shorten(self.name(), 56);
+            return if self.width > 0 && self.height > 0 {
+                format!("{kind}{title} · {}×{}", self.width, self.height)
+            } else {
+                format!("{kind}{title}")
+            };
+        }
         let height = self.height.min(self.width);
-        let mut parts = vec![shorten(self.name(), 60)];
+        let mut parts = Vec::new();
+        if self.playing {
+            parts.push("Playing".into());
+        }
+        parts.push(shorten(self.name(), 60));
         if height > 0 {
             parts.push(format!("{height}p"));
         }
@@ -121,11 +206,21 @@ impl PageVideo {
         parts.join(" · ")
     }
 
+    /// Only WebView2's own document URL is eligible for page extraction.
+    /// Never let page scripts supply an arbitrary address to a local program.
+    fn page_link(&self) -> Option<String> {
+        if self.protected || self.live || self.image || !web_address(&self.page) {
+            return None;
+        }
+        crate::ytdlp::video_page(&self.page)
+    }
+
     fn addresses(&self) -> impl Iterator<Item = &str> {
         self.sources
             .iter()
             .map(|source| source.url.as_str())
             .chain(self.streams.iter().map(String::as_str))
+            .chain(self.tracks.iter().map(|track| track.url.as_str()))
     }
 }
 
@@ -138,13 +233,32 @@ impl Videos {
         list
     }
 
+    fn images(&self) -> Vec<&PageVideo> {
+        let mut seen = std::collections::HashSet::new();
+        self.pictures
+            .iter()
+            .rev()
+            .flat_map(|(_, images)| images)
+            .filter(|item| {
+                item.sources
+                    .first()
+                    .is_none_or(|s| seen.insert(s.url.as_str()))
+            })
+            .take(24)
+            .collect()
+    }
+
     fn report(&mut self, frame: &str, videos: Vec<PageVideo>) {
-        self.frames.retain(|(known, _)| known != frame);
-        if !videos.is_empty() {
-            self.frames.push((frame.to_owned(), videos));
+        Self::update(&mut self.frames, frame, videos);
+    }
+
+    fn update(frames: &mut Vec<(String, Vec<PageVideo>)>, frame: &str, items: Vec<PageVideo>) {
+        frames.retain(|(known, _)| known != frame);
+        if !items.is_empty() {
+            frames.push((frame.to_owned(), items));
         }
-        if self.frames.len() > MAX_FRAMES {
-            self.frames.remove(0);
+        if frames.len() > MAX_FRAMES {
+            frames.remove(0);
         }
     }
 }
@@ -195,7 +309,11 @@ impl Site {
         message: &serde_json::Map<String, serde_json::Value>,
     ) -> bool {
         let kind = message.get("type").and_then(serde_json::Value::as_str);
-        if !matches!(kind, Some("videos" | "videoMenu")) {
+        if kind == Some("playerFile") {
+            self.player_message(source, message);
+            return true;
+        }
+        if !matches!(kind, Some("videos" | "videoMenu" | "images" | "imageMenu")) {
             return false;
         }
         let frame: String = message
@@ -211,26 +329,34 @@ impl Site {
         if frame.is_empty() || !web_address(page) {
             return true;
         }
-        if kind == Some("videoMenu") {
+        let image = matches!(kind, Some("images" | "imageMenu"));
+        if matches!(kind, Some("videoMenu" | "imageMenu")) {
             if let Some(video) = message
                 .get("video")
                 .and_then(|video| PageVideo::read(video.clone(), &frame, page))
+                && image == video.image
             {
                 self.look_at_video(window, video);
             }
             return true;
         }
         let videos = message
-            .get("videos")
+            .get(if image { "images" } else { "videos" })
             .and_then(serde_json::Value::as_array)
             .map(|list| {
                 list.iter()
-                    .take(MAX_VIDEOS)
+                    .take(if image { 24 } else { MAX_VIDEOS })
                     .filter_map(|video| PageVideo::read(video.clone(), &frame, page))
+                    .filter(|video| video.image == image)
                     .collect()
             })
             .unwrap_or_default();
         let mut state = self.videos.lock().expect("site poisoned");
+        if image {
+            Videos::update(&mut state.pictures, &frame, videos);
+            self.show_videos(window, &mut state);
+            return true;
+        }
         state.report(&frame, videos);
         state.waiting.retain(|waiting| *waiting != frame);
         if message.get("waiting") == Some(&serde_json::Value::Bool(true))
@@ -244,11 +370,20 @@ impl Site {
 
     /// A new page: the old one's videos go with it.
     pub(super) fn clear_videos(&self, window: &WebviewWindow) {
+        self.close_player(window);
         let mut state = self.videos.lock().expect("site poisoned");
-        if state.frames.is_empty() && state.waiting.is_empty() {
+        state.looks += 1;
+        state.offered = None;
+        state.popup = None;
+        if state.frames.is_empty()
+            && state.waiting.is_empty()
+            && state.pictures.is_empty()
+            && state.menu.is_none()
+        {
             return;
         }
         state.frames.clear();
+        state.pictures.clear();
         state.waiting.clear();
         self.show_videos(window, &mut state);
     }
@@ -260,10 +395,17 @@ impl Site {
         }
         let listed = state.listed();
         let waits = !state.waiting.is_empty();
-        if listed.is_empty() && !waits {
+        let images = state.images();
+        if listed.is_empty() && images.is_empty() && !waits && state.player.is_none() {
             return;
         }
-        let made = self.videos_menu(window.app_handle(), &listed, waits);
+        let made = self.videos_menu(
+            window.app_handle(),
+            &listed,
+            &images,
+            waits,
+            state.player.as_ref(),
+        );
         match made {
             Ok(menu) => {
                 if let Some(bar) = window.menu()
@@ -280,17 +422,80 @@ impl Site {
         &self,
         app: &AppHandle,
         list: &[&PageVideo],
+        images: &[&PageVideo],
         waits: bool,
+        player: Option<&player::Active>,
     ) -> tauri::Result<Submenu<Wry>> {
-        let menu = Submenu::with_id(app, format!("{}:videos", self.label), "Videos", true)?;
-        for video in list {
+        let title = match player {
+            Some(active) if active.recording => "● Recording",
+            Some(_) => "Saving file…",
+            None if !images.is_empty() && list.is_empty() && !waits => "Images and GIFs",
+            None if !images.is_empty() => "Videos and images",
+            None => "Videos",
+        };
+        let menu = Submenu::with_id(app, format!("{}:videos", self.label), title, true)?;
+        if let Some(active) = player {
+            menu.append(&MenuItem::new(
+                app,
+                menu_safe(&shorten(&active.title, 60)),
+                false,
+                None::<&str>,
+            )?)?;
+            if active.recording {
+                menu.append(&MenuItem::with_id(
+                    app,
+                    format!("{}:player-save", self.label),
+                    "Stop and save",
+                    true,
+                    None::<&str>,
+                )?)?;
+            }
             menu.append(&MenuItem::with_id(
                 app,
-                format!("{}:video:{}:{}", self.label, video.frame, video.id),
-                menu_safe(&format!("Download {}…", video.line())),
+                format!("{}:player-discard", self.label),
+                if active.recording {
+                    "Discard recording"
+                } else {
+                    "Cancel save"
+                },
                 true,
                 None::<&str>,
             )?)?;
+            return Ok(menu);
+        }
+        let add = |target: &Submenu<Wry>, video: &PageVideo| -> tauri::Result<()> {
+            let id = format!("{}:video:{}:{}", self.label, video.frame, video.id);
+            let label = menu_safe(&format!("{} · Download…", video.line()));
+            if let Some(icon) = video.icon() {
+                target.append(&tauri::menu::IconMenuItem::with_id(
+                    app,
+                    id,
+                    label,
+                    true,
+                    Some(icon),
+                    None::<&str>,
+                )?)
+            } else {
+                target.append(&MenuItem::with_id(app, id, label, true, None::<&str>)?)
+            }
+        };
+        for video in list {
+            add(&menu, video)?;
+        }
+        if !images.is_empty() {
+            if list.is_empty() && !waits {
+                for image in images {
+                    add(&menu, image)?;
+                }
+            } else {
+                let pictures =
+                    Submenu::new(app, format!("Images and GIFs ({})", images.len()), true)?;
+                for image in images {
+                    add(&pictures, image)?;
+                }
+                menu.append(&PredefinedMenuItem::separator(app)?)?;
+                menu.append(&pictures)?;
+            }
         }
         if waits {
             menu.append(&MenuItem::with_id(
@@ -311,6 +516,7 @@ impl Site {
             state
                 .frames
                 .iter()
+                .chain(&state.pictures)
                 .flat_map(|(_, videos)| videos)
                 .find(|video| format!("{}:{}", video.frame, video.id) == which)
                 .cloned()
@@ -325,22 +531,37 @@ impl Site {
     fn look_at_video(self: &Arc<Self>, window: &WebviewWindow, video: PageVideo) {
         let look = {
             let mut state = self.videos.lock().expect("site poisoned");
+            if state.player.is_some() {
+                return;
+            }
             state.looks += 1;
+            state.offered = None;
             state.looks
         };
+        if video.image {
+            let (site, window) = (self.clone(), window.clone());
+            std::thread::spawn(move || site.offer_image(&window, look, &video));
+            return;
+        }
         let _ = window.set_title("Looking at the video…");
         let (site, window) = (self.clone(), window.clone());
         std::thread::spawn(move || {
-            let sent = cookies(&window, video.addresses());
+            let sent = if video.protected || video.blob.is_some() {
+                BTreeMap::new()
+            } else {
+                cookies(&window, video.addresses())
+            };
             let address = |url: &str, label: &str, mime: &str| Address {
                 url: url.to_owned(),
                 label: label.to_owned(),
                 mime: mime.to_owned(),
+                bytes: None,
                 cookies: host_of(url).and_then(|host| sent.get(&host).cloned()),
             };
             let ask = VideoAsk {
                 ticket: String::new(),
                 page: video.page.clone(),
+                page_url: Some(site.url.lock().expect("site poisoned").to_string()),
                 user_agent: site.user_agent.lock().expect("site poisoned").clone(),
                 sources: video
                     .sources
@@ -352,6 +573,14 @@ impl Site {
                     .iter()
                     .map(|url| address(url, "", ""))
                     .collect(),
+                tracks: video
+                    .tracks
+                    .iter()
+                    .map(|track| Address {
+                        bytes: track.bytes,
+                        ..address(&track.url, "", &track.mime)
+                    })
+                    .collect(),
                 seconds: video.seconds,
                 width: video.width,
                 height: video.height,
@@ -362,7 +591,29 @@ impl Site {
                 return;
             };
             let service = service.inner().clone();
-            let answer = tauri::async_runtime::block_on(service.inspect(&ask));
+            let answer = if let Some(url) = &video.blob {
+                let quality = crate::website_downloads::video::player_file(
+                    url,
+                    video.blob_type.as_deref().unwrap_or_default(),
+                    video.blob_size.unwrap_or_default(),
+                    video.width,
+                    video.height,
+                );
+                let mut answer = VideoAnswer {
+                    qualities: vec![quality],
+                    seconds: video.seconds,
+                    ..VideoAnswer::default()
+                };
+                answer.customize(
+                    ask.page_url
+                        .as_deref()
+                        .and_then(|page| service.last_choice(page)),
+                    0,
+                );
+                answer
+            } else {
+                tauri::async_runtime::block_on(service.inspect(&ask))
+            };
             site.show_title(&window);
             // Another video was asked about since.
             if site.videos.lock().expect("site poisoned").looks != look {
@@ -373,13 +624,23 @@ impl Site {
     }
 
     fn show_answer(
-        &self,
+        self: &Arc<Self>,
         window: &WebviewWindow,
         look: u64,
-        video: PageVideo,
+        mut video: PageVideo,
         answer: VideoAnswer,
     ) {
-        if let Some(error) = answer.error {
+        if answer.record_blocked {
+            video.protected = true;
+            video.record.clear();
+        }
+        if let Some(error) = &answer.error
+            && video.page_link().is_none()
+        {
+            if !video.record.is_empty() {
+                self.record_dialog(window, look, video, true);
+                return;
+            }
             rfd::MessageDialog::new()
                 .set_level(rfd::MessageLevel::Info)
                 .set_title("Download video")
@@ -389,7 +650,7 @@ impl Site {
                 .show();
             return;
         }
-        let menu = match self.answer_menu(window.app_handle(), look, &video, &answer.qualities) {
+        let menu = match self.answer_menu(window.app_handle(), look, &video, &answer) {
             Ok(menu) => menu,
             Err(error) => {
                 tracing::warn!(%error, "the video's menu wasn't made");
@@ -413,8 +674,9 @@ impl Site {
         app: &AppHandle,
         look: u64,
         video: &PageVideo,
-        qualities: &[Quality],
+        answer: &VideoAnswer,
     ) -> tauri::Result<Menu<Wry>> {
+        let qualities = &answer.qualities;
         let menu = Menu::new(app)?;
         menu.append(&MenuItem::new(
             app,
@@ -423,6 +685,29 @@ impl Site {
             None::<&str>,
         )?)?;
         menu.append(&PredefinedMenuItem::separator(app)?)?;
+        if let Some(last) = answer.last_format
+            && let Some(quality) = qualities.get(answer.chosen)
+            && let Some((place, format)) = quality
+                .formats
+                .iter()
+                .enumerate()
+                .find(|(_, f)| f.id == last)
+        {
+            let label = format!(
+                "Last used · {} · {}{}",
+                quality.label,
+                format.label,
+                if format.sound { " (audio only)" } else { "" }
+            );
+            menu.append(&MenuItem::with_id(
+                app,
+                format!("{}:video-pick:{look}:{}:{place}", self.label, answer.chosen),
+                menu_safe(&label),
+                true,
+                None::<&str>,
+            )?)?;
+            menu.append(&PredefinedMenuItem::separator(app)?)?;
+        }
         for (index, quality) in qualities.iter().enumerate() {
             let words = quality_text(quality);
             let items = quality
@@ -435,7 +720,7 @@ impl Site {
                     } else {
                         format.label.clone()
                     };
-                    let text = if qualities.len() == 1 {
+                    let text = if qualities.len() == 1 && !format.sound {
                         format!("{kind} · {words}")
                     } else {
                         kind
@@ -461,7 +746,86 @@ impl Site {
                 .collect();
             menu.append(&Submenu::with_items(app, menu_safe(&words), true, &items)?)?;
         }
+        let page = video.page_link();
+        let youtube = page
+            .as_deref()
+            .is_some_and(|url| crate::ytdlp::parse_link(url).is_some());
+        let record = !video.protected && !video.record.is_empty();
+        if !qualities.is_empty() && (page.is_some() || record) {
+            menu.append(&PredefinedMenuItem::separator(app)?)?;
+        }
+        if youtube {
+            menu.append(&MenuItem::with_id(
+                app,
+                format!("{}:video-page:{look}", self.label),
+                "Download from YouTube…",
+                true,
+                None::<&str>,
+            )?)?;
+        }
+        if record {
+            menu.append(&MenuItem::with_id(
+                app,
+                format!("{}:video-record:{look}", self.label),
+                "Record playback…",
+                true,
+                None::<&str>,
+            )?)?;
+        }
+        if !youtube && page.is_some() {
+            menu.append(&MenuItem::with_id(
+                app,
+                format!("{}:video-page:{look}", self.label),
+                "Find video by page link…",
+                true,
+                None::<&str>,
+            )?)?;
+        }
         Ok(menu)
+    }
+
+    /// The folder prompt shows the actual link before the user starts the job.
+    /// Keep this in the normal website queue for progress, redownload and history.
+    pub(super) fn page_picked(self: &Arc<Self>, window: &WebviewWindow, which: &str) {
+        let Ok(look) = which.parse::<u64>() else {
+            return;
+        };
+        let Some(video) = self.offered_video(look) else {
+            return;
+        };
+        let Some(url) = video.page_link() else {
+            return;
+        };
+        let mut request =
+            self.download_request(url.clone(), Some(video.name().to_owned()), None, None, None);
+        request.page_url = window
+            .url()
+            .ok()
+            .map(String::from)
+            .or_else(|| request.referer.clone());
+        request.referer = Some(video.page);
+        request.user_agent = None;
+        request.video = Some(VideoPick {
+            pick: crate::website_downloads::video::Pick::Page { url },
+            format: crate::website_downloads::video::Format::Mp4,
+            quality: "From page link".into(),
+            cookies: BTreeMap::new(),
+        });
+        offer(window.app_handle().clone(), self.label.clone(), request);
+    }
+
+    fn offered_video(&self, look: u64) -> Option<PageVideo> {
+        let state = self.videos.lock().expect("site poisoned");
+        let (_, video, _) = state.offered.as_ref().filter(|(id, _, _)| *id == look)?;
+        let current = state
+            .frames
+            .iter()
+            .find(|(frame, _)| frame == &video.frame)
+            .and_then(|(_, videos)| videos.iter().find(|v| v.id == video.id));
+        if current.is_some_and(|latest| latest.version != video.version || latest.protected) {
+            return None;
+        }
+        Some(video.clone())
     }
 
     /// A quality and format picked (`<look>:<quality>:<format>`): asked where, then downloaded.
@@ -490,8 +854,19 @@ impl Site {
         let (site, window) = (self.clone(), window.clone());
         std::thread::spawn(move || {
             let url = quality.pick.url().to_owned();
+            if video.blob.as_ref() == Some(&url) {
+                let pick = VideoPick {
+                    pick: quality.pick,
+                    quality: quality.label,
+                    format,
+                    cookies: BTreeMap::new(),
+                };
+                site.begin_player(&window, look as u64, &video, "file", pick);
+                return;
+            }
             let audio = match &quality.pick {
                 crate::website_downloads::video::Pick::Hls { audio, .. } => audio.clone(),
+                crate::website_downloads::video::Pick::Tracks { audio, .. } => Some(audio.clone()),
                 _ => None,
             };
             let wanted = std::iter::once(url.as_str())
@@ -499,12 +874,18 @@ impl Site {
                 .chain(video.addresses());
             let pick = VideoPick {
                 pick: quality.pick.clone(),
+                quality: quality.label.clone(),
                 format,
                 cookies: cookies(&window, wanted),
             };
             let size = quality.bytes.filter(|_| pick.plain());
             let mut request =
                 site.download_request(url, Some(video.name().to_owned()), None, size, None);
+            request.page_url = window
+                .url()
+                .ok()
+                .map(String::from)
+                .or_else(|| request.referer.clone());
             request.referer = Some(video.page.clone());
             request.video = Some(pick);
             offer(window.app_handle().clone(), site.label.clone(), request);
@@ -564,11 +945,44 @@ mod tests {
         videos.report("b2", vec![read(3, 5.0, true)]);
         let ids: Vec<u32> = videos.listed().iter().map(|video| video.id).collect();
         assert_eq!(ids, [3, 2, 1]);
+        assert!(videos.listed()[0].line().starts_with("Playing · "));
+        videos.report("a1", (4..=20).map(|id| read(id, 200.0, false)).collect());
+        assert_eq!(videos.listed()[0].id, 3);
         // A frame's next word replaces its last, and nothing takes it out.
         videos.report("a1", vec![read(4, 1.0, false)]);
         videos.report("b2", Vec::new());
         let ids: Vec<u32> = videos.listed().iter().map(|video| video.id).collect();
         assert_eq!(ids, [4]);
+    }
+
+    #[test]
+    fn a_short_uses_the_canonical_video_link_only_for_a_youtube_document() {
+        let mut item = PageVideo::read(
+            video(1, 2.0, true),
+            "a1",
+            "https://www.youtube.com/shorts/TestClip_01?feature=share",
+        )
+        .unwrap();
+        assert_eq!(
+            item.page_link().as_deref(),
+            Some("https://www.youtube.com/watch?v=TestClip_01")
+        );
+        item.protected = true;
+        assert!(item.page_link().is_none());
+        item.protected = false;
+        item.page = "https://media.example/watch?clip=3".into();
+        assert_eq!(
+            item.page_link().as_deref(),
+            Some("https://media.example/watch?clip=3")
+        );
+        for url in [
+            "https://www.youtube.com/playlist?list=PL1abcdefghijkl",
+            "https://www.youtube.com/shorts/too-short",
+            "https://name@youtube.com/watch?v=TestClip_01",
+        ] {
+            item.page = url.to_owned();
+            assert!(item.page_link().is_none(), "{url}");
+        }
     }
 
     #[test]

@@ -6,7 +6,10 @@
 
 mod bulk;
 mod directory;
+mod linked;
 mod order;
+mod preferences;
+mod refresh;
 mod titles;
 
 use std::collections::{HashMap, HashSet};
@@ -23,7 +26,7 @@ use raygun_model::{
     AudiobookPage, AudiobookResult, AudiobookSummary, AudiobookView, BookResume, EpisodeDownload,
     EpisodeDownloadState, EpisodeOrder, ListeningItem, MediaKind, MediaSource, PlaybackControl,
     PlaybackState, PlaybackStatus, PodcastEpisode, PodcastPicks, PodcastSearchResult,
-    PodcastSummary, PodcastView, QueueItem, QueueItemInput, SpokenItem, SpokenKind,
+    PodcastSummary, PodcastView, QueueItem, QueueItemInput, SpokenItem, SpokenKind, SpokenOptions,
 };
 use raygun_net::ImageLinks;
 use tauri::{AppHandle, Manager};
@@ -82,6 +85,9 @@ pub struct PodcastService {
     /// Downloads to stop (M46.48).
     cancelled: Arc<Mutex<HashSet<String>>>,
     download_turns: Arc<tokio::sync::Semaphore>,
+    /// Serializes the decision to claim a file as automatic with manual saves, removals and imports.
+    download_changes: tokio::sync::Mutex<()>,
+    refreshes: refresh::Refreshes,
     /// Audiobook sources' pages, kept a while (M46.48).
     pages: Arc<directory::Pages>,
 }
@@ -94,6 +100,10 @@ struct Follow {
     podcast_id: Option<String>,
     saved_ms: f64,
     finished: bool,
+    options: SpokenOptions,
+    first_play: bool,
+    paused_at: Option<i64>,
+    skipped_outro: bool,
     /// The player's speed at the last state change.
     rate: f64,
     /// The show's own speed, while one of its episodes plays (M46.48).
@@ -117,6 +127,8 @@ impl PodcastService {
             images,
             downloads_dir,
             follow: Arc::default(),
+            download_changes: tokio::sync::Mutex::new(()),
+            refreshes: refresh::Refreshes::default(),
             downloading: Arc::default(),
             cancelled: Arc::default(),
             download_turns: Arc::new(tokio::sync::Semaphore::new(DOWNLOADS_AT_ONCE)),
@@ -135,7 +147,20 @@ impl PodcastService {
                     .iter()
                     .filter(|download| matches!(download.state.as_str(), "downloading" | "queued"))
                 {
-                    if let Err(error) = service.download(&download.episode_id).await {
+                    if let Err(error) = service
+                        .queue_download(
+                            &download.episode_id,
+                            raygun_db::local_value(
+                                &db,
+                                &preferences::auto_key(&download.episode_id),
+                            )
+                            .await
+                            .ok()
+                            .flatten()
+                            .is_some(),
+                        )
+                        .await
+                    {
                         tracing::info!(%error, "an unfinished episode download was dropped");
                         let _ = store::remove_download(&db, &download.episode_id).await;
                     }
@@ -297,18 +322,22 @@ impl PodcastService {
     /// Plays a book from `chapter` (else where listening goes on: the chapter being listened, or
     /// the one after the last finished), with the rest of the book queued after it.
     pub async fn play_audiobook(&self, id: &str, chapter: Option<&str>) -> Result<(), String> {
+        self.play_audiobook_from(id, chapter, None).await
+    }
+
+    async fn play_audiobook_from(
+        &self,
+        id: &str,
+        chapter: Option<&str>,
+        position: Option<f64>,
+    ) -> Result<(), String> {
         let db = self.db();
         let row = self.row(id).await?;
         let chapters = store::episodes(&db, id).await.map_err(to_message)?;
-        if chapters.is_empty() {
-            return Err("This book has no chapters".into());
-        }
-        let start = match chapter {
-            Some(chapter) => chapters
-                .iter()
-                .position(|row| row.id == chapter)
-                .ok_or_else(|| "This chapter is no longer in the book".to_owned())?,
-            None => resume_point(&chapters).unwrap_or(0),
+        let start = chapter_start(&chapters, chapter)?;
+        let start_ms = match position {
+            Some(position) => position,
+            None => preferences::start_ms(&chapters[start], &self.options(id).await?, now_ms()),
         };
         let downloads = self.downloads_by_episode().await?;
         let name = book_name(&row.fields);
@@ -318,7 +347,7 @@ impl PodcastService {
             .collect();
         self.app
             .state::<PlaybackService>()
-            .replace_from(items, resume_ms(&chapters[start]));
+            .replace_from(items, start_ms);
         Ok(())
     }
 
@@ -826,21 +855,8 @@ impl PodcastService {
             if follow.podcast_id.as_deref() != Some(id) {
                 None
             } else {
-                match speed {
-                    Some(speed) => {
-                        let current = follow.rate;
-                        follow.rate_before_show.get_or_insert(current);
-                        follow.show_speed = Some(speed);
-                        follow.awaiting_rate = Some(speed);
-                        Some(speed)
-                    }
-                    None => {
-                        follow.show_speed = None;
-                        let before = follow.rate_before_show.take();
-                        follow.awaiting_rate = before;
-                        before
-                    }
-                }
+                let fallback = follow.options.default_speed;
+                follow.use_speed(speed, fallback)
             }
         };
         if let Some(rate) = rate {
@@ -913,6 +929,7 @@ impl PodcastService {
         feed_url: &str,
         kind: Option<&str>,
     ) -> Result<(String, u32), String> {
+        let revision = self.refreshes.begin(feed_url);
         let (mut podcast, mut episodes) = match parse_listed_key(feed_url) {
             Some((provider, book)) => self.listed_book(feed_url, provider, book).await?,
             None => {
@@ -922,6 +939,11 @@ impl PodcastService {
                     .await
                     .map_err(to_message)??
             }
+        };
+        // Network reads can overlap. Serialize only the save for the same feed, after parsing.
+        let mut commit = match revision.commit().await {
+            Ok(commit) => commit,
+            Err(already_saved) => return Ok((already_saved, 0)),
         };
         let db = self.db();
         podcast.kind = match kind {
@@ -938,10 +960,15 @@ impl PodcastService {
         let id = store::upsert_podcast(&db, &podcast, now)
             .await
             .map_err(to_message)?;
-        let added = store::sync_episodes(&db, &id, &episodes, now)
+        let added = store::sync_episodes_added(&db, &id, &episodes, now)
             .await
             .map_err(to_message)?;
-        Ok((id, added as u32))
+        *commit = Some((revision.number, id.clone()));
+        let count = added.len();
+        if let Err(error) = self.after_refresh(&id, &episodes, added).await {
+            tracing::warn!(%error, "could not update episode availability or automatic downloads");
+        }
+        Ok((id, count as u32))
     }
 
     /// A book from a source that lists its chapters itself (M46.48), stored under `key`.
@@ -1067,6 +1094,19 @@ impl PodcastService {
         book: Option<&BookName>,
     ) -> Result<Vec<PodcastEpisode>, String> {
         let downloads = self.downloads_by_episode().await?;
+        let mut missing = HashSet::<String>::new();
+        for id in rows
+            .iter()
+            .map(|row| &row.podcast_id)
+            .collect::<HashSet<_>>()
+        {
+            if let Ok(Some(value)) =
+                raygun_db::local_value(&self.db(), &preferences::missing_key(id)).await
+                && let Ok(ids) = serde_json::from_str::<Vec<String>>(&value)
+            {
+                missing.extend(ids);
+            }
+        }
         Ok(rows
             .into_iter()
             .enumerate()
@@ -1087,6 +1127,7 @@ impl PodcastService {
                     ),
                 };
                 PodcastEpisode {
+                    unlisted: missing.contains(&row.id),
                     video: row
                         .fields
                         .audio_type
@@ -1208,6 +1249,30 @@ impl PodcastService {
 
     // ---- Playback ----
 
+    async fn episode(&self, episode_id: &str) -> Result<EpisodeRow, String> {
+        store::episode(&self.db(), episode_id)
+            .await
+            .map_err(to_message)?
+            .ok_or_else(|| "This episode was removed".to_owned())
+    }
+
+    pub async fn play_from(&self, episode_id: &str, position_ms: f64) -> Result<(), String> {
+        if !position_ms.is_finite() || position_ms < 0.0 {
+            return Err("Invalid bookmark".into());
+        }
+        let row = self.episode(episode_id).await?;
+        if row.podcast_kind == AUDIOBOOK {
+            return self
+                .play_audiobook_from(&row.podcast_id, Some(episode_id), Some(position_ms))
+                .await;
+        }
+        let item = self.queue_item(episode_id).await?.0;
+        self.app
+            .state::<PlaybackService>()
+            .replace_from(vec![item], position_ms);
+        Ok(())
+    }
+
     /// Plays an episode, resuming where listening stopped (from the start once played).
     pub async fn play(&self, episode_id: &str) -> Result<(), String> {
         let (item, start_ms) = self.queue_item(episode_id).await?;
@@ -1240,7 +1305,8 @@ impl PodcastService {
         let book = (episode.podcast_kind == AUDIOBOOK)
             .then(|| titles::book(&episode.podcast_title, episode.podcast_author.as_deref()));
         let item = self.item_for(&episode, download.as_ref(), book.as_ref());
-        Ok((item, resume_ms(&episode)))
+        let prefs = self.options(&episode.podcast_id).await?;
+        Ok((item, preferences::start_ms(&episode, &prefs, now_ms())))
     }
 
     /// An episode as a queue item: its download when there is one; a book's chapter (`book`)
@@ -1308,10 +1374,16 @@ impl PodcastService {
     /// and plays each show at its own speed (M46.48). Called with every state change, so it does
     /// nothing slow itself.
     pub fn on_playback(&self, state: &PlaybackState, item: Option<&QueueItem>) {
+        let mut follow = self.follow.lock().unwrap_or_else(|p| p.into_inner());
         let Some(item) = item else {
+            let restore = follow.rate_before_show;
+            *follow = Follow::default();
+            drop(follow);
+            if let Some(rate) = restore {
+                self.set_rate(rate);
+            }
             return;
         };
-        let mut follow = self.follow.lock().unwrap_or_else(|p| p.into_inner());
         if follow.item_id.as_deref() != Some(item.id.as_str()) {
             *follow = Follow {
                 item_id: Some(item.id.clone()),
@@ -1345,13 +1417,44 @@ impl PodcastService {
         let Some(episode_id) = follow.episode_id.clone() else {
             return;
         };
-        // Incognito (M47): where it was and what was finished aren't saved.
+        let position = state.position_ms;
+        let duration = state.duration_ms.or(item.duration_ms.map(f64::from));
+        let playing = state.status == PlaybackStatus::Playing;
+        let at_outro =
+            duration.is_some_and(|length| preferences::at_outro(&follow.options, position, length));
+        if state.status == PlaybackStatus::Paused {
+            follow.paused_at.get_or_insert_with(now_ms);
+        } else if playing {
+            let first = std::mem::replace(&mut follow.first_play, false);
+            let rewind = follow
+                .paused_at
+                .take()
+                .is_some_and(|at| now_ms().saturating_sub(at) >= preferences::LONG_PAUSE);
+            let intro = preferences::intro_ms(&follow.options, duration);
+            let target = if rewind && follow.options.rewind_seconds > 0 {
+                Some((position - f64::from(follow.options.rewind_seconds) * 1000.0).max(intro))
+            } else if first && position < 1000.0 && position < intro {
+                Some(intro)
+            } else {
+                None
+            };
+            let end = at_outro && !follow.skipped_outro;
+            follow.skipped_outro = at_outro;
+            if end || target.is_some() {
+                let app = self.app.clone();
+                let id = item.id.clone();
+                tauri::async_runtime::spawn(async move {
+                    app.state::<PlaybackService>()
+                        .adjust_spoken(&id, if end { None } else { target });
+                });
+            }
+        }
+        // Incognito respects listening preferences, but no progress is written.
         if crate::privacy::incognito(&self.app) {
             return;
         }
-        let position = state.position_ms;
-        let duration = state.duration_ms.unwrap_or(0.0);
-        let near_end = duration > 0.0 && position >= duration * PLAYED_SHARE;
+        let near_end = (at_outro && playing)
+            || duration.is_some_and(|d| d > 0.0 && position >= d * PLAYED_SHARE);
         if (state.status == PlaybackStatus::Ended || near_end) && !follow.finished {
             follow.finished = true;
             let db = self.db();
@@ -1422,24 +1525,7 @@ impl PodcastService {
         let Some(episode) = store::episode(&db, &episode_id).await.map_err(to_message)? else {
             return Ok(None);
         };
-        let book = episode.podcast_kind == AUDIOBOOK;
-        let (show, author) = if book {
-            let name = titles::book(&episode.podcast_title, episode.podcast_author.as_deref());
-            (name.title, name.author)
-        } else {
-            (episode.podcast_title, episode.podcast_author)
-        };
-        Ok(Some(SpokenItem {
-            kind: if book {
-                SpokenKind::Audiobook
-            } else {
-                SpokenKind::Podcast
-            },
-            podcast_id: episode.podcast_id,
-            episode_id,
-            show,
-            author,
-        }))
+        Ok(Some(linked::spoken(&episode)))
     }
 
     /// The episode playing now, if any (M46.32).
@@ -1471,6 +1557,12 @@ impl PodcastService {
                 Some(id) => store::episode(&db, &id).await.ok().flatten(),
                 None => None,
             };
+            let options = match &episode {
+                Some(row) => preferences::prefs(&db, &row.podcast_id)
+                    .await
+                    .unwrap_or_default(),
+                None => SpokenOptions::default(),
+            };
             let rate = {
                 let mut follow = follow.lock().unwrap_or_else(|p| p.into_inner());
                 if follow.item_id.as_deref() != Some(item_id.as_str()) {
@@ -1480,25 +1572,11 @@ impl PodcastService {
                 if let Some(episode) = episode {
                     follow.episode_id = Some(episode.id);
                     follow.podcast_id = Some(episode.podcast_id);
+                    follow.first_play = true;
                 }
-                match speed {
-                    Some(speed) => {
-                        let current = follow.rate;
-                        follow.rate_before_show.get_or_insert(current);
-                        follow.show_speed = Some(speed);
-                        ((current - speed).abs() >= SAME_RATE).then(|| {
-                            follow.awaiting_rate = Some(speed);
-                            speed
-                        })
-                    }
-                    None => follow.rate_before_show.take().filter(|before| {
-                        let differs = (follow.rate - before).abs() >= SAME_RATE;
-                        if differs {
-                            follow.awaiting_rate = Some(*before);
-                        }
-                        differs
-                    }),
-                }
+                let fallback = options.default_speed;
+                follow.options = options;
+                follow.use_speed(speed, fallback)
             };
             if let Some(rate) = rate {
                 app.state::<PlaybackService>()
@@ -1599,23 +1677,46 @@ impl PodcastService {
     /// Downloads an episode in the background, two at a time; progress arrives as
     /// `PodcastsChangedEvent`s.
     pub async fn download(&self, episode_id: &str) -> Result<(), String> {
+        self.queue_download(episode_id, false).await
+    }
+
+    async fn queue_download(&self, episode_id: &str, automatic: bool) -> Result<(), String> {
         let db = self.db();
         let episode = store::episode(&db, episode_id)
             .await
             .map_err(to_message)?
             .ok_or_else(|| "This episode was removed".to_owned())?;
-        if !self
-            .downloading
-            .lock()
-            .unwrap_or_else(|p| p.into_inner())
-            .insert(episode_id.to_owned())
-        {
+        let _lock = self.download_changes.lock().await;
+        let marker = preferences::auto_key(episode_id);
+        if automatic {
+            // A manual transfer or a received file may have won while we awaited the database.
+            if let Some(current) = store::download(&db, episode_id).await.map_err(to_message)?
+                && (!matches!(current.state.as_str(), "queued" | "downloading")
+                    || raygun_db::local_value(&db, &marker)
+                        .await
+                        .map_err(to_message)?
+                        .is_none())
+            {
+                return Ok(());
+            }
+        } else {
+            // An explicit save also keeps an already queued auto-download.
+            raygun_db::remove_local_value(&db, &marker)
+                .await
+                .map_err(to_message)?;
+        }
+        if self.is_downloading(episode_id) {
             return Ok(());
         }
         self.cancelled
             .lock()
             .unwrap_or_else(|p| p.into_inner())
             .remove(episode_id);
+        if automatic {
+            raygun_db::set_local_value(&db, &marker, "1")
+                .await
+                .map_err(to_message)?;
+        }
         let waiting = store::EpisodeDownload {
             episode_id: episode.id.clone(),
             state: "queued".into(),
@@ -1624,7 +1725,13 @@ impl PodcastService {
             total_bytes: None,
             error: None,
         };
-        let _ = store::put_download(&db, &waiting, now_ms()).await;
+        store::put_download(&db, &waiting, now_ms())
+            .await
+            .map_err(to_message)?;
+        self.downloading
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .insert(episode_id.to_owned());
         announce(&self.app, &episode.podcast_id);
         let job = DownloadJob {
             app: self.app.clone(),
@@ -1651,6 +1758,12 @@ impl PodcastService {
                 .lock()
                 .unwrap_or_else(|p| p.into_inner())
                 .remove(&id);
+            if automatic
+                && let Some(service) = job.app.try_state::<Arc<PodcastService>>()
+                && let Err(error) = service.trim_automatic(&job.episode.podcast_id).await
+            {
+                tracing::warn!(%error, "could not apply automatic download retention");
+            }
         });
         Ok(())
     }
@@ -1681,7 +1794,13 @@ impl PodcastService {
 
     /// Deletes a downloaded episode, or stops its download (which then leaves nothing behind).
     pub async fn remove_download(&self, episode_id: &str) -> Result<(), String> {
+        let _lock = self.download_changes.lock().await;
+        self.remove_download_locked(episode_id).await
+    }
+
+    async fn remove_download_locked(&self, episode_id: &str) -> Result<(), String> {
         let db = self.db();
+        let _ = raygun_db::remove_local_value(&db, &preferences::auto_key(episode_id)).await;
         if self.is_downloading(episode_id) {
             self.cancelled
                 .lock()
@@ -1799,6 +1918,7 @@ impl PodcastService {
         file: &Path,
     ) -> Result<(), String> {
         let db = self.db();
+        let _lock = self.download_changes.lock().await;
         if self.has_episode(&podcast.feed_url, &episode.guid).await {
             return Ok(());
         }
@@ -1834,6 +1954,9 @@ impl PodcastService {
             .file_name()
             .and_then(|name| name.to_str())
             .unwrap_or("episode");
+        raygun_db::remove_local_value(&db, &preferences::auto_key(&row.id))
+            .await
+            .map_err(to_message)?;
         let relative = format!("{FOLDER}/{podcast_id}/{}-{name}", row.id);
         let target = self.downloads_dir.join(&relative);
         if let Some(parent) = target.parent() {
@@ -1957,6 +2080,19 @@ fn resume_point(chapters: &[EpisodeRow]) -> Option<usize> {
             .map(|after| done + 1 + after)
             .or_else(|| chapters.iter().position(|row| row.played_at.is_none())),
         (None, None) => (!chapters.is_empty()).then_some(0),
+    }
+}
+
+fn chapter_start(chapters: &[EpisodeRow], chapter: Option<&str>) -> Result<usize, String> {
+    if chapters.is_empty() {
+        return Err("This book has no chapters".into());
+    }
+    match chapter {
+        Some(chapter) => chapters
+            .iter()
+            .position(|row| row.id == chapter)
+            .ok_or_else(|| "This chapter is no longer in the book".to_owned()),
+        None => Ok(resume_point(chapters).unwrap_or(0)),
     }
 }
 
@@ -2353,6 +2489,105 @@ mod tests {
             extension(Some("application/octet-stream"), "https://x/a"),
             "mp3"
         );
+    }
+
+    #[tokio::test]
+    async fn retention_only_counts_completed_automatic_copies_with_a_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        std::fs::create_dir_all(root.join("podcasts/b")).unwrap();
+        let cases = [
+            ("waiting", "queued", true),
+            ("manual", "done", false),
+            ("new", "done", true),
+            ("failed", "failed", true),
+            ("manual2", "done", false),
+            ("middle", "done", true),
+            ("old", "done", true),
+        ];
+        let mut downloads = HashMap::new();
+        let mut managed = HashMap::new();
+        let mut episodes = Vec::new();
+        for (id, state, automatic) in cases {
+            let row = chapter(id, None, 0, None);
+            episodes.push(row);
+            std::fs::write(root.join(format!("podcasts/b/{id}")), b"audio").unwrap();
+            downloads.insert(
+                id.to_owned(),
+                store::EpisodeDownload {
+                    episode_id: id.to_owned(),
+                    state: state.to_owned(),
+                    path: Some(format!("podcasts/b/{id}")),
+                    received_bytes: 5,
+                    total_bytes: None,
+                    error: None,
+                },
+            );
+            if automatic {
+                managed.insert(preferences::auto_key(id), "1".to_owned());
+            }
+        }
+        let excess = preferences::automatic_excess(root, &episodes, &downloads, &managed, 2).await;
+        assert_eq!(
+            excess.iter().map(|e| e.id.as_str()).collect::<Vec<_>>(),
+            ["old"]
+        );
+        for path in [
+            None,
+            Some("podcasts/b/gone"),
+            Some("podcasts/b/../b/middle"),
+        ] {
+            downloads.get_mut("new").unwrap().path = path.map(str::to_owned);
+            assert!(
+                preferences::automatic_excess(root, &episodes, &downloads, &managed, 2)
+                    .await
+                    .is_empty()
+            );
+        }
+        downloads.get_mut("new").unwrap().path = Some("podcasts/b/new".into());
+        std::fs::write(root.join("podcasts/b/new"), b"cut").unwrap();
+        assert!(
+            preferences::automatic_excess(root, &episodes, &downloads, &managed, 2)
+                .await
+                .is_empty()
+        );
+        std::fs::write(root.join("podcasts/b/new"), b"audio").unwrap();
+        managed.remove(&preferences::auto_key("old"));
+        assert!(
+            preferences::automatic_excess(root, &episodes, &downloads, &managed, 2)
+                .await
+                .is_empty()
+        );
+    }
+
+    #[test]
+    fn spoken_skips_protect_short_chapters_and_rewind_only_after_five_minutes() {
+        let opts = SpokenOptions {
+            intro_seconds: 20,
+            outro_seconds: 15,
+            rewind_seconds: 10,
+            ..Default::default()
+        };
+        let row = chapter("two", None, 42_000, Some(0));
+        assert_eq!(preferences::start_ms(&row, &opts, 299_999), 42000.0);
+        assert_eq!(preferences::start_ms(&row, &opts, 300_000), 32000.0);
+        let mut near = chapter("one", None, 22_000, Some(0));
+        assert_eq!(preferences::start_ms(&near, &opts, 300_000), 20000.0);
+        assert!(preferences::at_outro(&opts, 585000.0, 600000.0));
+        assert!(!preferences::at_outro(&opts, 580000.0, 600000.0));
+        near.fields.duration_ms = Some(25000);
+        near.position_ms = 0;
+        assert_eq!(preferences::start_ms(&near, &opts, 300_000), 0.0);
+        assert!(!preferences::at_outro(&opts, 14000.0, 25000.0));
+        let mut state = Follow {
+            rate: 1.1,
+            ..Default::default()
+        };
+        assert_eq!(state.use_speed(None, Some(1.25)), Some(1.25));
+        state.rate = 1.25;
+        assert_eq!(state.use_speed(Some(1.75), Some(1.25)), Some(1.75));
+        state.rate = 1.75;
+        assert_eq!(state.use_speed(None, None), Some(1.1));
     }
 
     fn chapter(

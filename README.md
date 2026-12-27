@@ -79,7 +79,7 @@ pnpm bindings            # regenerate the TypeScript bindings after changing com
 pnpm build:extensions    # rebuild the first-party extensions' bundles
 ```
 
-Continuous integration (`.github/workflows/ci.yml`) runs these checks and builds a debug Android APK. Tags matching `v*` build the Windows packages and signed Android APKs (`.github/workflows/release.yml`), with release notes from `docs/releases/<tag>.md`.
+Continuous integration (`.github/workflows/ci.yml`) runs these checks and builds a debug Android APK. Tags matching `v*` build the [desktop packages and signed Android APKs](docs/PLATFORMS.md) with release notes from `docs/releases/<tag>.md`. The [release workflow](.github/workflows/release.yml) checks the uploaded installers before publishing.
 
 ## Repository layout
 

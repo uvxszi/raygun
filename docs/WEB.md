@@ -107,8 +107,16 @@ Check it from a PC: `cargo run -p raygun-sync --example peer -- <dir> serve --bi
 While a linked app is reachable, the page uses it for everything a browser can't do itself: every
 source and format the app runs (Raygun's extensions without the browser's CORS limits, Stremio,
 Kodi, Mihon, Shosetsu, Nuclear, servers), searches, catalogues and readers, and downloads, which
-land on that device. The page keeps its own library, settings, history and player, which sync
-anyway.
+land on that device. The page keeps its own library, settings, history and player. The player
+and download controls show their destinations separately.
+
+Radio, podcast and audiobook Play commands keep the browser's queue. For a linked podcast or
+book, `spoken_resolve` returns the media addresses, show and episode IDs, position and playback
+preferences. A bookmark in a book includes the chapters that follow it. The page sends progress
+to the originating app with `spoken_save_position`. It serializes writes for each episode and
+holds unsent updates in memory across disconnections until the same device reconnects. Closing
+the page can discard unsent updates. Switching devices invalidates an unfinished connection.
+The browser keeps any notes you attach to bookmarks in its own storage.
 
 - **Channel**: the browser opens a second negotiated data channel (id 1, `raygun-remote`) on a
   connection of its own and runs the same Noise `XX` handshake on it (`raygun-sync` `remote.rs`).
@@ -151,10 +159,15 @@ anyway.
   (`web/remote/media.ts`). HLS and DASH playlists get their links rewritten on the way.
 - **Page side** (`web/remote/`): `backend.ts` connects to the chosen linked app (else the one
   synced with last), sets the web core's `setRemoteHandler`, and sends commands there unless the
-  page keeps them (`routing.ts`) or the app denied them; when the app goes away mid-call or before,
-  the page answers by itself, and it tries again after 2 s, 5 s, 15 s, 30 s, then every minute
-  (and when the tab is shown or the network comes back). `web/remoteState.ts` tells the screens:
-  Devices has a "Sources from your apps" switch and a choice of app, Browse says "via <device>".
+  page keeps them (`routing.ts`) or the app denies them. If a connection drops during a request,
+  the browser can repeat independent lookups such as searches. Changes already sent to the app
+  are never replayed against the browser's own library. New requests use the browser while it
+  reconnects after 2 s, 5 s, 15 s, 30 s, then every minute and when the tab or network returns.
+  `web/remoteState.ts` reports the selected device. Devices offers a "Sources from your apps"
+  switch and a choice of app. Browse says "via <device>".
+- Download lists and spoken details refresh when the linked device changes. Clearing recent
+  library downloads in the browser affects only its history for the selected device. Saved
+  items remain in each media tab. The native app keeps its own website download history.
 
 Check it from a PC: `peer -- <dir> serve --bind 127.0.0.1 --web --remote` answers the back-end
 channel as a stand-in: `test_echo`, `video_play` opening the page's player on a tone with
@@ -176,21 +189,20 @@ a header of its own would make the browser ask the site first) and adds `origin=
 `api.php` requests, which is how those APIs answer web pages. A source that fails says why. Other
 formats (Nuclear, Shosetsu, Kodi, Mihon, Stremio addons) need the app.
 
-- **Starter sources** (`extensions/webSources.ts`): a browser's first start installs, from
-  Paraline, the first-party sources measured to work in browsers (`WEB_STARTER_SOURCES`:
-  Internet Archive, MusicBrainz, ListenBrainz, Wikimedia Commons, Live Music Archive, Great 78,
-  Blender movies, ESA/Hubble, ESO, NASA, Library of Congress, PeerTube, Green Tea Press, Saylor,
-  Standard Ebooks, Wikisource, Wikibooks, fyyd, LibriVox, Gutenberg audiobooks), each once
-  (`ext.startersOffered`), so a removed one stays removed; starters added to the list later
-  (`LATER_STARTERS`) are installed at the next start of browsers set up before.
-- **Needs the app**: Paraline sources whose sites refuse web pages (`APP_ONLY_SOURCES`:
-  archive-books (PDF chapters), archive-comics (the Archive's page servers), bccampus,
-  gnu-manuals, gutenberg, incompetech, loyalbooks, nasa-svs, open-webcomics, openstax,
-  peppercarrot, ucsb-cylinders, xkcd) and sources of kinds the web core doesn't call (answers,
-  recommendations, artist info) are listed in the catalogue with "Needs the app" and their
-  reason instead of Install. Wikibooks searches and reads; its Popular list asks Wikimedia's
-  pageviews API with a header that API's preflight refuses. The lists were measured by installing every Paraline source in the
-  web build and asking each for a listing, a title and a chapter or video.
+- **Starter sources** come from Paraline. `WEB_STARTER_SOURCES` in
+  `extensions/webSources.ts` lists candidates, including Radio Browser. The page stores successful
+  installs and explicit cancellations or removals separately in `ext.starterChoices`. A failed or
+  interrupted install stays eligible at the next start. An older installation's offer list cannot
+  distinguish earlier removals from failures, so the migration preserves those choices. The user
+  can still install individual sources in Browse.
+- **Compatibility** labels show direct browser support, relay use, a linked app or an unverified
+  source. Some sites block requests from a browser. Examples include Open Beelden and several
+  first-party comics providers. A configured relay can handle permitted requests to these sites.
+  Other provider formats and the Internet Archive PDF chapter renderer require a linked app.
+- **Source activity** on an extension's details page shows the latest response time, calls,
+  failures, and last successful and failed requests by provider for this session. Refresh reads
+  counters without sending a test request. The counters hold no search terms, URLs, or response
+  text. A direct or relayed extension fetch observes its requested timeout within 1–60 seconds.
 - **Music**: Search → Music (`online_search`; each source's answer is sent as a
   `SearchProgressEvent` as it comes, so the slowest doesn't hold Search back), playback (`music.stream` candidates for songs
   found elsewhere) and charts (`core/charts.ts`: `music_charts`, `music_chart`; Home's chart rows).
@@ -218,8 +230,23 @@ formats (Nuclear, Shosetsu, Kodi, Mihon, Stremio addons) need the app.
   on pause, played near the end), episode order and speed are kept in the `podcasts` table
   (device-local); subscriptions, the library's books, latest episodes, Continue listening and
   `spoken_item` (captions aside, the player shows the show or book) work from it. A feed whose
-  site refuses web pages says so and points to Devices. The page's decks ask for audio with CORS
-  (Web Audio), so an episode on a host that refuses it doesn't play in the browser.
+  site refuses web pages says so and points to Devices. When Web Audio cannot read a stream,
+  the player can fall back to ordinary media playback where the browser permits it.
+  A refresh merges metadata by episode ID and preserves user changes made while the feed was
+  loading. Episodes omitted from a rolling feed keep their progress and are marked as unlisted.
+  The show settings include rewind after five minutes away, intro and outro skips and a spoken
+  playback speed. A per-show speed takes priority. The native app can automatically save new
+  episodes of followed podcasts. Its retention limit counts only completed automatic downloads
+  with a usable file. Manual downloads remain independent.
+- **Radio** supports saved stations, presets, custom HTTP(S) addresses and M3U/PLS imports.
+  Favorite and playlist entries retain their station identity, stream, alternatives and HLS hint.
+  A stalled station can retry or move to an alternative stream. The listener can retry immediately
+  or move on to the next station. The device keeps a short list of stations and song titles when
+  the source provides them and history is enabled. Incognito skips recording them.
+- **Home** combines in-progress items across media, with filters and separate rows available in
+  Edit Home. Hiding a recent song keeps its play count and offers Undo. Charts display the first
+  responding source, add later songs without moving visible cards, and let the user choose
+  sources for each row or filter a mix on its full page.
 
 Sessions and cookies: a sandboxed source sends no cookies and keeps none (the browser doesn't let
 a page set other sites' cookies), so sources that need a sign-in work only with keys set in their
@@ -269,6 +296,20 @@ The build adds `manifest.webmanifest`, icons and a service worker (`sw.js`, writ
 the page itself is asked for first, the hashed files come from the cache. Routes live in the URL
 fragment, so Pages needs no fallback page.
 
+## Local files
+
+Library → Local files accepts selected files, folders and dropped files. When available,
+`showDirectoryPicker` opens folders read-only. Rescan updates the listing and can request read
+permission again. A failed scan leaves the previous listing intact. Individual files and folder
+imports without directory access are copies in IndexedDB, subject to the browser's storage limit.
+Removing an item in Raygun clears the browser entry or copy and leaves the original alone.
+A file inside a connected folder can reappear on a later rescan.
+
+The browser supports local audio and video using its available codecs, images, CBZ comics,
+EPUB, plain text and Markdown, and PDF where a PDF viewer is available. Reading and viewing
+positions are local to the browser. Incognito skips saving progress. The picker, file handles
+and object URLs stay in the browser even when a linked app answers other commands.
+
 ## What works and what doesn't
 
 Works: the interface, settings, favorites, playlists, history and what was played from (kept and
@@ -286,16 +327,11 @@ address or a YouTube id; the queue and its restore; YouTube's player; installing
 With a linked app reachable, also its sources in every format, catalogues, searches, readers'
 pages and downloads to that device.
 
-Not in the browser, and why:
+### Browser limits
 
-- Files on this computer: not yet (the next step: File System Access for folders, files copied
-  into IndexedDB elsewhere). Files on other devices can't be reached.
-- Comics: every first-party comics source's pictures or lists come from servers that refuse web
-  pages, so none runs in a browser yet (the catalogue says so, and Search's sections without a
-  source here say that the app has them, with the way to link one: `search/NoSources.tsx`).
-- Podcast feeds whose sites refuse web pages (about a third of a typical search: Spreaker,
-  Feedburner, Podomatic, many personal sites) and Loyal Books' audiobooks; downloading episodes.
-- PDF books (their pages are drawn by the app's renderer) and torrents.
+- Some online comics, podcast feeds and audiobooks reject cross-origin requests. Source badges
+  show which can use a relay or a linked app. Downloading episodes requires a linked app.
+- Online PDF chapter rendering and torrents require the app.
 - Downloads, exports, recordings, yt-dlp, torrents, casting, the LAN remote, Connect (playing on
   another device), on-device AI (transcription, translation, OCR) and the apps' system integrations:
   they need the app; downloads and exports work through a linked app, landing on it.
@@ -312,12 +348,13 @@ can do while the page runs on the web without a linked app answering for it (wit
 
 | Where | What | Why |
 | --- | --- | --- |
-| Library → Local files | the page is a note with a link to Devices | the browser can't read this computer's folders yet |
+| Library → Local files | shows how each folder is stored | the browser can retain read-only access or store a copy |
 | Settings → Data | the screen is a note | backups, caches, storage and erasing are the app's files |
 | More | Offline mode and Data Saver row hidden | they steer the app's network stack |
 | About | Crash logs and Logs folder hidden | the logs are the app's files |
 | Comic, book and video title pages | Download and Export hidden | downloads and exports write files through the app |
-| Extension catalogue | Needs the app instead of Install | the source's site refuses web pages, or its kind isn't used here |
+| Podcast and audiobook pages | offline actions and Downloaded filter hidden when unlinked | a linked app manages offline copies |
+| Extension catalogue | shows direct, relay, linked or unverified support | providers have different network and format requirements |
 
 Answered in the page so they work: incognito (`incognito_*`), library updates
 (`manga_update_library`), opening pages (`app_open_page`, `catalog_open_page`,
@@ -336,6 +373,4 @@ The `github-pages` environment allows the default branch to publish.
 
 ## Next steps
 
-- Local files: File System Access (`showDirectoryPicker`) where the browser has it, files kept in
-  IndexedDB elsewhere, played as object URLs; `local_folders_*` and the library commands.
 - More of the shared logic as WebAssembly where it pays off (the resolver's ranking).

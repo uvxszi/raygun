@@ -1,7 +1,8 @@
 import { commands } from '@raygun/bindings';
+import { useState } from 'react';
 import type { SavedTrack } from '@raygun/bindings';
 import { useQueryClient } from '@tanstack/react-query';
-import { CheckSquare, Download, EyeOff, Heart, ListPlus } from 'lucide-react';
+import { CheckSquare, Download, EyeOff, Heart, ListPlus, Trash2 } from 'lucide-react';
 import type { FC } from 'react';
 import { useTranslation } from 'react-i18next';
 
@@ -20,6 +21,9 @@ import { useMenuSheetsStore } from '../music/menuSheetsStore';
 import { downloadSongs } from '../music/useSongDownloads';
 import { PickTarget } from '../select/PickTarget';
 import { usePickList } from '../select/usePickList';
+import { showToast } from '../shell/toastStore';
+import { ConfirmSheet } from '../settings/ConfirmSheet';
+import { useRecentVisibility } from './recentVisibility';
 import { useSettings } from '../settings/useSettings';
 import { ContinuePickBar } from './ContinuePickBar';
 import { HomeSection } from './HomeSection';
@@ -37,12 +41,14 @@ export const RecentlyPlayedRow: FC<{ id: string }> = ({ id }) => {
   const client = useQueryClient();
   const history = useHistory(HOME_HISTORY_LIMIT);
   const clear = useClearHistory();
+  const [confirm, setConfirm] = useState(false);
+  const recent = useRecentVisibility();
   const hidden = useHidden();
   // Listening history off (M46.41): nothing of it shows.
   const keep = useSettings().data?.privacy.history !== false;
   const entries = (history.data ?? [])
     .map((entry, index) => ({ entry, index }))
-    .filter(({ entry }) => !hidden.hidesSong(entry.track));
+    .filter(({ entry }) => recent.visible(entry) && !hidden.hidesSong(entry.track));
   const picks = usePickList(entries.map(({ entry }) => entry.track.trackKey));
   if (!keep || entries.length === 0) return null;
 
@@ -56,6 +62,19 @@ export const RecentlyPlayedRow: FC<{ id: string }> = ({ id }) => {
     label: t('home.continue.removeRecent'),
     icon: EyeOff,
     run: async () => {
+      const keys = new Set(chosen.map((track) => track.trackKey));
+      const undo = recent.hide(
+        entries.filter(({ entry }) => keys.has(entry.track.trackKey)).map(({ entry }) => entry),
+      );
+      showToast(t('home.continue.hiddenRecent', { count: keys.size }), undo);
+      return null;
+    },
+  });
+  const erase = (chosen: SavedTrack[]): PickAction => ({
+    label: t('home.continue.eraseRecent'),
+    icon: Trash2,
+    confirm: t('home.continue.confirmErase', { count: chosen.length }),
+    run: async () => {
       try {
         await unwrapResult(commands.historyRemove(chosen.map((track) => track.trackKey)));
       } finally {
@@ -66,6 +85,7 @@ export const RecentlyPlayedRow: FC<{ id: string }> = ({ id }) => {
   });
   const actions: PickAction[] = [
     removal(picked),
+    erase(picked),
     {
       label: t('search.select.favorite'),
       icon: Heart,
@@ -110,13 +130,21 @@ export const RecentlyPlayedRow: FC<{ id: string }> = ({ id }) => {
         <button
           type="button"
           disabled={clear.isPending}
-          onClick={() => clear.mutate()}
+          onClick={() => setConfirm(true)}
           className="text-muted hover:text-foreground px-1 text-sm font-semibold"
         >
           {t('home.clearHistory')}
         </button>
       }
     >
+      {confirm && (
+        <ConfirmSheet
+          title={t('home.confirmClear')}
+          confirm={t('home.clearHistory')}
+          onConfirm={() => clear.mutate(undefined, { onSuccess: recent.clear })}
+          onClose={() => setConfirm(false)}
+        />
+      )}
       {picks.selecting && (
         <ContinuePickBar
           label={t('home.continue.actions', { name: t('home.recentlyPlayed') })}
@@ -145,6 +173,7 @@ export const RecentlyPlayedRow: FC<{ id: string }> = ({ id }) => {
                     onSelect: () => picks.toggle(entry.track.trackKey),
                   },
                   pickMenuItem(removal([entry.track])),
+                  pickMenuItem(erase([entry.track])),
                 ]}
                 onPlay={() =>
                   void playCollection({

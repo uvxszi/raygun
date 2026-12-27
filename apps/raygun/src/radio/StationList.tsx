@@ -4,6 +4,7 @@ import { memo, useCallback, useMemo } from 'react';
 import type { FC } from 'react';
 import { useTranslation } from 'react-i18next';
 
+import { SaveButton } from '../collections/SaveButton';
 import { TrackMoreButton } from '../collections/TrackMoreButton';
 import { useCurrentItem } from '../player/usePlayback';
 import { Picture } from '../shell/Picture';
@@ -70,6 +71,7 @@ const StationRowView: FC<StationRowProps> = ({ station, index, playing, onPlay, 
           )}
         </span>
       </button>
+      <SaveButton track={track} compact />
       <TrackMoreButton track={track} extras={{ onPlay: () => onPlay(index) }} />
     </li>
   );

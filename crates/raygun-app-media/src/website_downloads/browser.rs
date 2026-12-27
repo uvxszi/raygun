@@ -33,6 +33,8 @@ pub struct BrowserDownload {
     pub error: Option<String>,
     /// The finished file, to open it: a content URI on Android, a path on desktop.
     pub saved: Option<String>,
+    pub page_url: Option<String>,
+    pub page_only: bool,
     pub mime: Option<String>,
     /// Why one that isn't moving waits, as said to the person.
     pub waiting: Option<String>,
@@ -52,6 +54,8 @@ impl BrowserDownload {
             folder: String::new(),
             error: None,
             saved: None,
+            page_url: None,
+            page_only: false,
             mime: None,
             waiting: None,
         }
@@ -82,6 +86,8 @@ pub fn view(stored: &Stored) -> Option<BrowserDownload> {
         folder: item.folder.clone(),
         error: item.error.clone(),
         saved: stored.saved.clone(),
+        page_url: item.page_url.clone(),
+        page_only: item.page_only,
         mime: item.mime.clone(),
         waiting: item
             .converting
@@ -123,6 +129,12 @@ pub enum BrowserAsk {
     },
     Retry {
         ticket: String,
+    },
+    Redownload {
+        ticket: String,
+    },
+    Clear {
+        tickets: Vec<String>,
     },
 }
 

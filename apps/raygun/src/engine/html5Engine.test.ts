@@ -556,6 +556,26 @@ describe('files whose sites refuse web pages', () => {
     expect(medias[1].src).toBe('');
   });
 
+  it('preserves speed and ignores a late play failure from the replaced element', async () => {
+    const { medias, plain, reports, engine, load } = setupPlain();
+    let rejectOld!: (error: Error) => void;
+    medias[0].play.mockReturnValueOnce(
+      new Promise<void>((_, reject) => {
+        rejectOld = reject;
+      }),
+    );
+    engine.handle({ type: 'setRate', rate: 1.5 });
+    load('https://files.example.org/program.mp3');
+    medias[0].error = { code: 4 };
+    medias[0].fire('error');
+    rejectOld(new Error('old source'));
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(plain[0].playbackRate).toBe(1.5);
+    expect(plain[0].defaultPlaybackRate).toBe(1.5);
+    expect(reports.some(({ event }) => event.type === 'error')).toBe(false);
+  });
+
   it('reports the failure when the plain element fails too', () => {
     const { medias, plain, reports, load } = setupPlain();
     load('https://files.example.org/gone.mp3');

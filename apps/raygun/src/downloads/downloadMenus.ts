@@ -275,7 +275,7 @@ export const useSongDownloadMenu = () => {
 /** A file from a website: open it, show it in its folder, try again, stop or delete it. */
 export const useFileDownloadMenu = () => {
   const { t } = useTranslation();
-  const { cancel, retry, remove, open, reveal } = useFileDownloadActions();
+  const { cancel, retry, remove, open, reveal, repeat, page } = useFileDownloadActions();
   return (file: WebsiteDownload): MenuItem[] =>
     buildMenu({
       heading: { label: file.name, subtitle: file.site },
@@ -292,13 +292,25 @@ export const useFileDownloadMenu = () => {
           icon: FolderOpen,
           onSelect: () => reveal.mutate(file.id),
         },
+        !!file.pageUrl && {
+          label: t('downloads.files.source'),
+          icon: ExternalLink,
+          onSelect: () => page.mutate(file),
+        },
       ],
       keep: [
-        (file.state === 'failed' || file.state === 'cancelled') && {
-          label: t('downloads.popover.retry'),
-          icon: RotateCw,
-          onSelect: () => retry.mutate(file.id),
-        },
+        file.state === 'done' &&
+          !file.pageOnly && {
+            label: t('downloads.files.repeat'),
+            icon: FileDown,
+            onSelect: () => repeat.mutate(file.id),
+          },
+        (file.state === 'failed' || file.state === 'cancelled') &&
+          (!file.pageOnly || file.resumable) && {
+            label: t('downloads.popover.retry'),
+            icon: RotateCw,
+            onSelect: () => retry.mutate(file.id),
+          },
       ],
       remove: [
         running(file.state)

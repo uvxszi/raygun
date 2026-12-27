@@ -1486,6 +1486,14 @@ impl PlaybackService {
         });
     }
 
+    pub(crate) fn adjust_spoken(&self, id: &str, position: Option<f64>) {
+        self.run(|core| match position {
+            None => core.finish_spoken(id),
+            Some(ms) if core.current_item().is_some_and(|item| item.id == id) => core.seek(ms),
+            Some(_) => vec![],
+        });
+    }
+
     fn run(&self, operation: impl FnOnce(&mut PlaybackCore) -> Vec<Effect>) {
         let outbox = {
             let mut inner = self.lock();
@@ -2010,7 +2018,9 @@ impl PlaybackService {
                     MediaSource::Url { url, headers } if raygun_net::manifest::names_hls(url) => {
                         self.proxy.media().link(url, headers)
                     }
-                    MediaSource::Station { url, .. } if raygun_net::manifest::names_hls(url) => {
+                    MediaSource::Station { url, hls, .. }
+                        if *hls || raygun_net::manifest::names_hls(url) =>
+                    {
                         self.proxy.media().link(url, &Default::default())
                     }
                     _ => None,
@@ -2450,6 +2460,7 @@ mod tests {
             live: false,
             stream_title: None,
             reconnecting: false,
+            reconnect_after_ms: None,
         }
     }
 

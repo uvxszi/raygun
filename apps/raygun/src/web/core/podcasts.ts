@@ -23,8 +23,11 @@ import type {
   PodcastView,
   QueueItem,
   QueueItemInput,
+  SpokenOptions,
 } from '@raygun/bindings';
 
+import { bookmarks } from '../../podcasts/bookmarks';
+import type { Origin, SpokenLinks } from './spokenLinks';
 import type { ExtensionsService } from '../extensions/service';
 import { bookName, chapterTitle, simple } from './bookTitles';
 import type { BookName } from './bookTitles';
@@ -40,6 +43,7 @@ export const AUDIOBOOK_DIRECTORY = 'audiobook.directory';
 type Kind = 'podcast' | 'audiobook';
 
 export type StoredEpisode = FeedEpisode & {
+  unlisted?: boolean;
   id: string;
   positionMs: number;
   playedAt: number | null;
@@ -114,6 +118,12 @@ const defaultOrder = (book: boolean): EpisodeOrder =>
   book
     ? { sort: 'number', descending: false, filters: [] }
     : { sort: 'date', descending: true, filters: [] };
+
+// A saved filter from a previous session must never hide the whole browser library.
+const webOrder = (order: EpisodeOrder | null, book: boolean): EpisodeOrder =>
+  order
+    ? { ...order, filters: order.filters.filter((filter) => filter !== 'downloaded') }
+    : defaultOrder(book);
 
 const sameOrder = (a: EpisodeOrder, b: EpisodeOrder) =>
   a.sort === b.sort &&
@@ -225,7 +235,17 @@ const bookScore = (query: string, book: AudiobookResult) => {
   return found + (title === simple(query) ? 1 : title.startsWith(simple(query)) ? 0.5 : 0);
 };
 
+const LONG_PAUSE = 5 * 60 * 1000;
+const DEFAULT_SPEED = 'spoken.defaultSpeed';
+const introMs = (options: SpokenOptions, duration: number | null) =>
+  duration !== null && duration <= (options.introSeconds + options.outroSeconds + 1) * 1000
+    ? 0
+    : options.introSeconds * 1000;
+
 type Follow = {
+  origin?: Origin;
+  firstPlay?: boolean;
+  pausedAt?: number;
   itemId: string | null;
   episodeId: string | null;
   showId: string | null;
@@ -235,6 +255,8 @@ type Follow = {
 };
 
 export type PodcastDeps = {
+  links?: SpokenLinks;
+  adjust?: (id: string, position: number | null) => void;
   /** Replaces the queue and starts the first item at `startMs`. */
   replaceFrom: (items: QueueItemInput[], startMs: number) => void;
   enqueue: (items: QueueItemInput[], next: boolean) => void;
@@ -246,6 +268,9 @@ export type PodcastDeps = {
 export class PodcastsService {
   private readonly pages = new Map<string, { at: number; page: ParsedPage }>();
   private readonly hints = new Map<string, BookHint>();
+  private sequence = 0;
+  private readonly committed = new Map<string, number>();
+  private lastRate = 1;
   private follow: Follow = {
     itemId: null,
     episodeId: null,
@@ -288,7 +313,12 @@ export class PodcastsService {
     const now = this.context.now();
     for (const show of this.shows()) {
       const listened = show.episodes.some((episode) => episode.positionMs > 0 || episode.playedAt);
-      if (show.subscribedAt === null && !listened && now - show.openedAt > FORGET_UNKEPT_MS) {
+      if (
+        show.subscribedAt === null &&
+        !listened &&
+        now - show.openedAt > FORGET_UNKEPT_MS &&
+        !bookmarks(show.id).length
+      ) {
         this.context.store.remove('podcasts', show.id);
       }
     }
@@ -439,11 +469,11 @@ export class PodcastsService {
   /** Reads a show's feed (or a book's chapters) and keeps it, with what was listened of it. */
   private async refresh(feedUrl: string, kind: Kind): Promise<StoredShow> {
     const id = showIdOf(feedUrl);
-    const before = this.show(id);
+    const revision = ++this.sequence;
     const what = kind === 'audiobook' ? 'book' : 'podcast';
     const listed = parseListedKey(feedUrl);
     let read: { show: FeedShow; episodes: FeedEpisode[] };
-    let archiveItem = before?.archiveItem ?? null;
+    let archiveItem = this.show(id)?.archiveItem ?? null;
     if (listed) {
       read = await this.listedBook(listed[0], listed[1]);
     } else if (archiveItem) {
@@ -459,17 +489,32 @@ export class PodcastsService {
         read = await this.archiveBook(archiveItem);
       }
     }
+    // Re-read after all network awaits. Progress, preferences and faster refreshes may
+    // have committed in the meantime. A failed newer request doesn't invalidate this one.
+    const before = this.show(id);
+    if (before && (this.committed.get(id) ?? 0) > revision) return before;
     const kept = new Map(before?.episodes.map((episode) => [episode.guid, episode]));
     let episodes: StoredEpisode[] = read.episodes.map((episode) => {
       const old = kept.get(episode.guid);
+      kept.delete(episode.guid);
       return {
         ...episode,
-        id: episodeIdOf(id, episode.guid),
+        id: old?.id ?? episodeIdOf(id, episode.guid),
         positionMs: old?.positionMs ?? 0,
         playedAt: old?.playedAt ?? null,
         listenedAt: old?.listenedAt ?? null,
       };
     });
+    const marked = new Set(bookmarks(id).map((mark) => mark.episodeId));
+    for (const episode of kept.values()) {
+      if (
+        marked.has(episode.id) ||
+        episode.positionMs > 0 ||
+        episode.playedAt !== null ||
+        episode.listenedAt !== null
+      )
+        episodes.push({ ...episode, unlisted: true });
+    }
     const book = (before?.kind ?? kind) === 'audiobook';
     if (book) {
       // A book's chapters in order: by their numbers, else as the feed lists them.
@@ -498,6 +543,7 @@ export class PodcastsService {
       episodes,
     };
     this.save(show);
+    this.committed.set(id, revision);
     return show;
   }
 
@@ -541,6 +587,7 @@ export class PodcastsService {
       played: episode.playedAt !== null,
       artworkUrl: episode.artworkUrl ?? show.artworkUrl,
       video: episode.audioType?.startsWith('video/') === true,
+      ...(episode.unlisted ? { unlisted: true } : {}),
       download: null,
       number: book ? index + 1 : episode.number,
     } satisfies PodcastEpisode;
@@ -551,7 +598,7 @@ export class PodcastsService {
   }
 
   private view(show: StoredShow): PodcastView {
-    const order = show.order ?? defaultOrder(false);
+    const order = webOrder(show.order, false);
     return {
       id: show.id,
       feedUrl: show.feedUrl,
@@ -671,20 +718,68 @@ export class PodcastsService {
     return fresh;
   }
 
-  setOrder(id: string, order: EpisodeOrder) {
+  setOrder(id: string, requested: EpisodeOrder | null) {
     const show = this.showOrFail(id);
     const book = show.kind === 'audiobook';
+    const order = webOrder(requested, book);
     this.save({ ...show, order: sameOrder(order, defaultOrder(book)) ? null : order });
     this.changed(id);
+  }
+
+  options(id: string): SpokenOptions {
+    return {
+      rewindSeconds: 0,
+      introSeconds: 0,
+      outroSeconds: 0,
+      keepDownloads: 5,
+      ...this.context.meta<SpokenOptions>('spoken.options.' + id),
+      autoDownload: false,
+      defaultSpeed: this.context.meta<number>(DEFAULT_SPEED) ?? null,
+    };
+  }
+
+  setOptions(id: string, options: SpokenOptions) {
+    this.showOrFail(id);
+    this.context.setMeta('spoken.options.' + id, {
+      introSeconds: Math.min(600, Math.max(0, options.introSeconds)),
+      outroSeconds: Math.min(600, Math.max(0, options.outroSeconds)),
+      rewindSeconds: Math.min(120, Math.max(0, options.rewindSeconds)),
+    });
+    this.context.setMeta(DEFAULT_SPEED, options.defaultSpeed ?? undefined);
+    this.applySpeed();
+    this.changed(id);
+  }
+
+  private startMs(id: string, episode: StoredEpisode) {
+    const options = this.options(id);
+    const rewind =
+      episode.listenedAt !== null && this.context.now() - episode.listenedAt >= LONG_PAUSE
+        ? options.rewindSeconds * 1000
+        : 0;
+    return Math.max(introMs(options, episode.durationMs), resumeMs(episode) - rewind);
+  }
+
+  applySpeed() {
+    const { origin, showId, rateBefore } = this.follow;
+    const speed = origin
+      ? (origin.speed ?? origin.options.defaultSpeed)
+      : showId
+        ? (this.show(showId)?.speed ?? this.options(showId).defaultSpeed)
+        : null;
+    if (speed != null) {
+      this.follow.rateBefore ??= this.lastRate;
+      if (Math.abs(speed - this.lastRate) >= 0.01) this.deps.setRate(speed);
+    } else if (rateBefore !== null) {
+      this.follow.rateBefore = null;
+      // A set-rate effect may still be in flight.
+      this.deps.setRate(rateBefore);
+    }
   }
 
   setSpeed(id: string, speed: number | null) {
     const show = this.showOrFail(id);
     this.save({ ...show, speed });
-    if (this.follow.showId === id) {
-      if (speed !== null) this.deps.setRate(speed);
-      else if (this.follow.rateBefore !== null) this.deps.setRate(this.follow.rateBefore);
-    }
+    if (this.follow.showId === id) this.applySpeed();
     this.changed(id);
   }
 
@@ -919,7 +1014,7 @@ export class PodcastsService {
             positionMs: resumeMs(chapter),
           }
         : null;
-    const order = show.order ?? defaultOrder(true);
+    const order = webOrder(show.order, true);
     const progress = this.progress(show);
     return {
       id: show.id,
@@ -965,9 +1060,22 @@ export class PodcastsService {
     };
   }
 
-  play(episodeId: string) {
+  isLocal(args: Record<string, unknown>) {
+    const picks = args.picks as PodcastPicks | undefined;
+    const showId = picks?.shows[0] ?? args.id;
+    if (typeof showId === 'string') return !!this.show(showId);
+    const id = picks?.episodes[0] ?? args.episodeId;
+    return this.shows().some((show) => show.episodes.some((episode) => episode.id === id));
+  }
+
+  play(episodeId: string, position?: number) {
     const { show, episode } = this.episodeOf(episodeId);
-    this.deps.replaceFrom([this.itemFor(show, episode)], resumeMs(episode));
+    if (show.kind === 'audiobook' && position !== undefined)
+      return this.playBook(show.id, episodeId, position);
+    this.deps.replaceFrom(
+      [this.itemFor(show, episode)],
+      position ?? this.startMs(show.id, episode),
+    );
   }
 
   queue(episodeId: string, next: boolean) {
@@ -975,7 +1083,7 @@ export class PodcastsService {
     this.deps.enqueue([this.itemFor(show, episode)], next);
   }
 
-  playBook(id: string, chapterId: string | null) {
+  playBook(id: string, chapterId: string | null, position?: number) {
     const show = this.showOrFail(id);
     if (show.episodes.length === 0) fail('This book has no chapters');
     const start =
@@ -986,7 +1094,7 @@ export class PodcastsService {
     const chapters = show.episodes.slice(start);
     this.deps.replaceFrom(
       chapters.map((chapter) => this.itemFor(show, chapter)),
-      resumeMs(chapters[0]!),
+      position ?? this.startMs(id, chapters[0]!),
     );
   }
 
@@ -1160,6 +1268,8 @@ export class PodcastsService {
   /** What a queue item is when it's a podcast episode or a book's chapter. */
   spokenItem(source: MediaSource) {
     if (source.kind !== 'url') return null;
+    const origin = this.deps.links?.origin(source);
+    if (origin) return origin.spoken;
     for (const show of this.shows()) {
       const episode = show.episodes.find((each) => each.audioUrl === source.url);
       if (!episode) continue;
@@ -1180,38 +1290,71 @@ export class PodcastsService {
    * plays each show at its own speed. Called with every state change.
    */
   onPlayback(state: PlaybackState, item: QueueItem | null) {
-    if (!item) return;
     const follow = this.follow;
     const rate = state.rate ?? 1;
+    this.lastRate = rate;
+    if (!item) {
+      const restore = follow.rateBefore;
+      this.follow = {
+        itemId: null,
+        episodeId: null,
+        showId: null,
+        savedMs: 0,
+        finished: false,
+        rateBefore: null,
+      };
+      if (restore !== null && Math.abs(rate - restore) >= 0.01) this.deps.setRate(restore);
+      return;
+    }
     const position = state.positionMs ?? 0;
     if (follow.itemId !== item.id) {
       const found = this.spokenItem(item.source);
-      const show = found ? this.show(found.podcastId) : undefined;
+      const origin = this.deps.links?.origin(item.source);
       const rateBefore = follow.rateBefore;
       this.follow = {
         itemId: item.id,
         episodeId: found?.episodeId ?? null,
         showId: found?.podcastId ?? null,
         savedMs: position,
+        origin,
+        firstPlay: true,
         finished: false,
         rateBefore,
       };
-      if (show?.speed != null) {
-        this.follow.rateBefore ??= rate;
-        if (Math.abs(rate - show.speed) >= 0.01) this.deps.setRate(show.speed);
-      } else if (rateBefore !== null) {
-        this.follow.rateBefore = null;
-        if (Math.abs(rate - rateBefore) >= 0.01) this.deps.setRate(rateBefore);
-      }
+      this.applySpeed();
       return;
     }
-    const { episodeId, showId } = follow;
-    if (!episodeId || !showId || this.deps.incognito()) return;
-    const duration = state.durationMs ?? 0;
-    const nearEnd = duration > 0 && position >= duration * PLAYED_SHARE;
+    const { episodeId, showId, origin } = follow;
+    if (!episodeId || !showId) return;
+    const duration = state.durationMs ?? item.durationMs ?? 0;
     const now = this.context.now();
+    const opts = origin?.options ?? this.options(showId);
+    const playing = state.status === 'playing';
+    const outro =
+      playing &&
+      opts.outroSeconds > 0 &&
+      duration > (opts.introSeconds + opts.outroSeconds + 1) * 1000 &&
+      position >= duration - opts.outroSeconds * 1000;
+    if (state.status === 'paused') follow.pausedAt ??= now;
+    if (playing) {
+      const first = follow.firstPlay;
+      const rewind =
+        follow.pausedAt !== undefined &&
+        now - follow.pausedAt >= LONG_PAUSE &&
+        opts.rewindSeconds > 0;
+      follow.firstPlay = false;
+      follow.pausedAt = undefined;
+      const intro = introMs(opts, duration || null);
+      if (outro) this.deps.adjust?.(item.id, null);
+      else if (rewind)
+        this.deps.adjust?.(item.id, Math.max(intro, position - opts.rewindSeconds * 1000));
+      else if (first && position < 1000 && position < intro) this.deps.adjust?.(item.id, intro);
+    }
+    if (this.deps.incognito()) return;
+    const nearEnd = outro || (duration > 0 && position >= duration * PLAYED_SHARE);
     if ((state.status === 'ended' || nearEnd) && !follow.finished) {
       follow.finished = true;
+      if (origin) return this.deps.links?.save(origin, position, true);
       this.updateEpisodes(showId, (episode) =>
         episode.id === episodeId ? { ...episode, playedAt: now, listenedAt: now } : null,
       );
@@ -1222,6 +1365,7 @@ export class PodcastsService {
     const moved = Math.abs(position - follow.savedMs);
     if (follow.finished || (moved < SAVE_EVERY_MS && !(paused && moved >= 1000))) return;
     follow.savedMs = position;
+    if (origin) return this.deps.links?.save(origin, position, false);
     this.updateEpisodes(showId, (episode) =>
       episode.id === episodeId
         ? {

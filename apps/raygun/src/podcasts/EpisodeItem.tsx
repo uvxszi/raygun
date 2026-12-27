@@ -1,3 +1,4 @@
+import { useDownloadDevice } from '../lib/useDownloadDevice';
 import type { PodcastEpisode } from '@raygun/bindings';
 import { Check, Clock, Download, LoaderCircle, Play, Trash2 } from 'lucide-react';
 import { useNavigate } from '@tanstack/react-router';
@@ -65,6 +66,7 @@ export const EpisodeItem: FC<{
   const setPlayed = useSetPlayed();
   const setEarlier = useSetEarlierPlayed();
   const forget = useForgetPosition();
+  const device = useDownloadDevice();
   const download = useDownloadEpisode();
   const cancel = useCancelEpisodeDownload();
   const removeDownload = useRemoveEpisodeDownload();
@@ -72,7 +74,7 @@ export const EpisodeItem: FC<{
   const duration = episode.durationMs ?? 0;
   const position = episode.positionMs ?? 0;
   const started = !episode.played && position > 0;
-  const downloadState = episode.download?.state;
+  const downloadState = device.available ? episode.download?.state : undefined;
   const percent = episode.download
     ? share(episode.download.receivedBytes ?? 0, episode.download.totalBytes)
     : null;
@@ -158,7 +160,9 @@ export const EpisodeItem: FC<{
             {episode.title}
           </span>
           <span className="text-muted text-xs">
-            {[date, status, downloadNote].filter(Boolean).join(' · ')}
+            {[date, status, downloadNote, episode.unlisted && t('podcasts.unlisted')]
+              .filter(Boolean)
+              .join(' · ')}
           </span>
         </button>
         <button
@@ -182,7 +186,7 @@ export const EpisodeItem: FC<{
         >
           <Check aria-hidden size={16} />
         </button>
-        {downloadState === 'done' ? (
+        {!device.available ? null : downloadState === 'done' ? (
           <ConfirmButton
             label={t('podcasts.removeDownload')}
             confirm={t('podcasts.removeDownloadConfirm')}
@@ -209,9 +213,16 @@ export const EpisodeItem: FC<{
         ) : (
           <button
             type="button"
-            aria-label={t(
-              downloadState === 'failed' ? 'podcasts.downloadAgain' : 'podcasts.download',
-            )}
+            aria-label={
+              device.remote
+                ? t('destination.saveOn', { name: device.name || t('destination.app') })
+                : t(downloadState === 'failed' ? 'podcasts.downloadAgain' : 'podcasts.download')
+            }
+            title={
+              device.remote
+                ? t('destination.saveOn', { name: device.name || t('destination.app') })
+                : undefined
+            }
             disabled={download.isPending}
             onClick={() => download.mutate(episode.id)}
             className={ICON_BUTTON}
@@ -224,6 +235,10 @@ export const EpisodeItem: FC<{
           items={() =>
             withSelect(
               episodeMenu(episode, t, {
+                canDownload: device.available,
+                downloadLabel: device.remote
+                  ? t('destination.saveOn', { name: device.name || t('destination.app') })
+                  : undefined,
                 chapter,
                 play: start,
                 setPlayed: (played) => setPlayed.mutate({ id: episode.id, played }),

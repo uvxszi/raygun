@@ -46,6 +46,7 @@ export const LAYOUT_ENTRIES: Record<LayoutSurface, readonly (readonly [string, b
   ],
   homeSections: [
     ['getStarted', true],
+    ['continueAll', true],
     ['continueWatching', true],
     ['continueReading', true],
     ['continueListening', true],

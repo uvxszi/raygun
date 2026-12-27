@@ -90,8 +90,6 @@ export class ChartsService {
       region,
       limit: 50,
     });
-    return (answer?.tracks ?? [])
-      .map(trackOf)
-      .filter((track): track is OnlineTrack => track !== null);
+    return (answer?.tracks ?? []).map(trackOf).filter((track) => track !== null);
   }
 }

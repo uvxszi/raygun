@@ -1,6 +1,6 @@
 import { commands } from '@raygun/bindings';
 import type { ContinueReadingItem } from '@raygun/bindings';
-import { keepPreviousData, useQuery, useQueryClient } from '@tanstack/react-query';
+import { useQueryClient } from '@tanstack/react-query';
 import { Link } from '@tanstack/react-router';
 import { BookmarkMinus, CheckCheck, Download, EyeOff, Pin } from 'lucide-react';
 import type { FC } from 'react';
@@ -11,7 +11,7 @@ import { bookWords } from '../manga/bookWords';
 import { MangaCover } from '../manga/MangaCover';
 import { ROUTES } from '../manga/medium';
 import type { Medium } from '../manga/medium';
-import { useMangaLibrary } from '../manga/useManga';
+import { CONTINUE_READING_KEY, useContinueReading } from './useContinueReading';
 import { useTitleMenuItems } from '../music/cardMenus';
 import { PickTarget } from '../select/PickTarget';
 import { usePickList } from '../select/usePickList';
@@ -23,25 +23,6 @@ import { ContinuePickBar } from './ContinuePickBar';
 import { HomeCarousel, HomeSection } from './HomeSection';
 import { pickMenuItem, withSelectAll } from './pickActions';
 import type { PickAction } from './pickActions';
-
-/** Most titles in Continue reading. */
-const CONTINUE_READING = 12;
-
-const CONTINUE_READING_KEY = ['continueReading'];
-
-/**
- * Comics and books read lately, newest first (Rust leaves out the ones taken out of the row until
- * they're read again). Asked again whenever either library changes.
- */
-const useContinueReading = () => {
-  const manga = useMangaLibrary('manga');
-  const novels = useMangaLibrary('novel');
-  return useQuery({
-    queryKey: [...CONTINUE_READING_KEY, manga.dataUpdatedAt, novels.dataUpdatedAt],
-    queryFn: () => unwrapResult(commands.continueReading(CONTINUE_READING)),
-    placeholderData: keepPreviousData,
-  });
-};
 
 /** The picked titles' ids, by medium. */
 const byMedium = (items: ContinueReadingItem[]) => {

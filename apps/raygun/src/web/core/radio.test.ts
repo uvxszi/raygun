@@ -218,6 +218,16 @@ describe('radio in the web core', () => {
     stopState();
   });
 
+  it('uses a directory HLS hint even when a station URL has no suffix', async () => {
+    const loads: EngineCommand[] = [];
+    const stop = await events.engineCommandEvent.listen(({ payload }) => {
+      if (payload.type === 'load') loads.push(payload);
+    });
+    await commands.radioPlay([{ ...station('hls', 'https://radio.example/live'), hls: true }], 0);
+    await vi.waitFor(() => expect(loads[0]).toMatchObject({ type: 'load', hls: true, live: true }));
+    stop();
+  });
+
   it('tells no directory what plays in incognito', async () => {
     ok(await commands.incognitoSetEnabled(true));
     const loads: Extract<EngineCommand, { type: 'load' }>[] = [];

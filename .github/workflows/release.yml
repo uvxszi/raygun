@@ -8,9 +8,8 @@ name: Release
 # Without a tag it builds the branch it runs on and keeps the files as the run's artifacts; nothing
 # is released. `only` picks jobs by name (e.g. `linux,macos`).
 #
-# The release is published as soon as Windows x64 and Android are built (the platforms every earlier
-# release had); the other platforms' files are added by a last job once they're built, so the slower
-# ones never hold a release back.
+# Wait for the builds that supply in-app installers. A later job adds packages
+# for manually managed platforms. A targeted rerun can update an existing release.
 #
 # File names are what the in-app updater looks for (`updates.rs` `pick_asset`). Copies of 1.9.4 and
 # earlier take the first `-setup.exe` and the first `.msi` in GitHub's name order, so no other
@@ -799,8 +798,12 @@ jobs:
 
   release:
     name: Release
-    needs: [meta, windows, android]
-    if: ${{ !cancelled() && needs.meta.outputs.release == 'true' && needs.windows.result == 'success' && needs.android.result == 'success' }}
+    needs: [meta, windows, windows-more, linux, android]
+    if: >-
+      ${{ !cancelled() && needs.meta.outputs.release == 'true' &&
+          needs.windows.result == 'success' && needs.android.result == 'success' &&
+          (needs.windows-more.result == 'success' || needs.windows-more.result == 'skipped') &&
+          (needs.linux.result == 'success' || needs.linux.result == 'skipped') }}
     runs-on: ubuntu-24.04
     env:
       VERSION: ${{ needs.meta.outputs.version }}
@@ -829,6 +832,14 @@ jobs:
           else
             gh release create "$TAG" files/* --draft --title "Raygun ${VERSION}" --notes-file "$notes" --verify-tag
           fi
+          # Check the actual uploads, including any already there from a previous run.
+          assets=$(gh release view "$TAG" --json assets -q '.assets[] | select(.size > 0) | .name')
+          for suffix in x64-setup.exe x64_en-US.msi x86-setup.exe x86_en-US.msi arm64_setup.exe android_universal.apk amd64.AppImage aarch64.AppImage; do
+            if ! grep -Fxq "Raygun_${VERSION}_${suffix}" <<<"$assets"; then
+              echo "::error::Missing installer for $suffix. Leave the draft until its build finishes."
+              exit 1
+            fi
+          done
           gh release edit "$TAG" --draft=false --latest
 
   more-files:

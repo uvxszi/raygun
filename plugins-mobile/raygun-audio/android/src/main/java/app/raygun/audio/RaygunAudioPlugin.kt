@@ -1712,6 +1712,15 @@ class RaygunAudioPlugin(firstActivity: Activity) : Plugin(firstActivity) {
     }
 
     @Command
+    fun savedMissing(invoke: Invoke) {
+        val args = invoke.parseArgs(FileArgs::class.java)
+        thread(name = "raygun-file-check") {
+            val missing = runCatching { storage.missing(Uri.parse(args.uri)) }.getOrDefault(false)
+            invoke.resolve(JSObject().apply { put("missing", missing) })
+        }
+    }
+
+    @Command
     fun deleteFile(invoke: Invoke) {
         val args = invoke.parseArgs(FileArgs::class.java)
         thread(name = "raygun-output") {

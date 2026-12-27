@@ -1,5 +1,5 @@
 import type { RemoteHandler } from '../core';
-import { remoteState } from '../remoteState';
+import { remoteControls, remoteState } from '../remoteState';
 import { ByteStream, readFrame, writeFrame } from '../sync/channel';
 import type { Connection, PeerRecord } from '../sync/engine';
 import { Handshake, generateKeyPair } from '../sync/noise';
@@ -290,10 +290,72 @@ describe('a linked app as the back end', () => {
     test.backend.start();
     stops.push(() => test.backend.stop());
     await vi.waitFor(() => expect(remoteState().connected).toBe(true));
-    const { remoteControls } = await import('../remoteState');
     remoteControls()?.setEnabled(false);
     expect(remoteState()).toMatchObject({ enabled: false, connected: false });
     expect(await test.invoke('catalog_search', {})).toBe('local catalog_search');
+  });
+
+  it('discards a late connection after switching between two devices with the same name', async () => {
+    const second = { ...peer, deviceId: 'second', invite: { ...peer.invite, deviceId: 'second' } };
+    let release!: (connection: Connection) => void;
+    const close = vi.fn();
+    const calls: string[] = [];
+    const backend = new RemoteBackend({
+      core: {
+        sync: { peers: () => [peer, second], identity: pageIdentity } as never,
+        invoke: vi.fn(),
+      },
+      emit: vi.fn(),
+      base: BASE,
+      storage: null,
+      connect: async (invite) => {
+        calls.push(invite.deviceId);
+        if (invite.deviceId === second.deviceId) throw new Error('Second device is offline');
+        return new Promise<Connection>((resolve) => {
+          release = resolve;
+        });
+      },
+    });
+    backend.start();
+    stops.push(() => backend.stop());
+    const opening = backend.tryNow();
+    remoteControls()?.choose(second.deviceId);
+    await backend.tryNow();
+    expect(calls).toEqual([peer.deviceId, second.deviceId]);
+    release({ stream: new ByteStream(() => undefined), close });
+    await opening;
+    expect(close).toHaveBeenCalledTimes(1);
+    expect(remoteState()).toMatchObject({
+      connected: false,
+      deviceId: second.deviceId,
+      error: 'Second device is offline',
+    });
+  });
+
+  it('does not redirect an in-flight write locally after a deliberate disconnect', async () => {
+    const { backend, apps } = await started(() => undefined);
+    const fallback = vi.fn(async () => null);
+    const writing = backend.handle('spoken_set_options', { id: 'example' }, fallback);
+    await vi.waitFor(() => expect(apps[0]?.received[0]?.cmd).toBe('spoken_set_options'));
+    remoteControls()?.setEnabled(false);
+    await expect(writing).rejects.toThrow('linked device changed');
+    expect(fallback).not.toHaveBeenCalled();
+  });
+
+  it('only repeats safe lookups in the browser when a connection drops during a write', async () => {
+    const { backend, apps, closers } = await started(() => undefined);
+    const saveHere = vi.fn(async () => null);
+    const searchHere = vi.fn(async () => ['local match']);
+    const save = backend.handle('podcast_set_speed', { id: 'same-id', speed: 1.75 }, saveHere);
+    const search = backend.handle('catalog_search', { query: 'one' }, searchHere);
+    await vi.waitFor(() => expect(apps[0]?.received).toHaveLength(2));
+    const results = Promise.allSettled([save, search]);
+    closers[0]?.();
+    const [write, lookup] = await results;
+    expect(saveHere).not.toHaveBeenCalled();
+    expect(write).toMatchObject({ status: 'rejected', reason: expect.any(Error) });
+    expect(lookup).toEqual({ status: 'fulfilled', value: ['local match'] });
+    expect(searchHere).toHaveBeenCalledTimes(1);
   });
 
   it('never uses an app whose key changed', async () => {

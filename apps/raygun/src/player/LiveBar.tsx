@@ -1,7 +1,65 @@
+import { useEffect, useState } from 'react';
 import type { FC } from 'react';
 import { useTranslation } from 'react-i18next';
 
 import { useLiveStation } from './liveStation';
+import { sendControl, usePlayerSelect, useUpNext } from './usePlayback';
+
+const Countdown: FC<{ delay: number }> = ({ delay }) => {
+  const { t } = useTranslation();
+  const [left, setLeft] = useState(Math.ceil(delay / 1000));
+  useEffect(() => {
+    const end = Date.now() + delay;
+    const timer = setInterval(() => {
+      const remaining = Math.max(0, Math.ceil((end - Date.now()) / 1000));
+      setLeft(remaining);
+      if (!remaining) clearInterval(timer);
+    }, 500);
+    return () => clearInterval(timer);
+  }, [delay]);
+  return <span>{left ? t('radio.retryIn', { seconds: left }) : t('radio.reconnecting')}</span>;
+};
+
+const Recovery: FC = () => {
+  const { t } = useTranslation();
+  const { id, delay, failed } = usePlayerSelect((state) => ({
+    id: state?.currentItemId,
+    delay: state?.reconnectAfterMs,
+    failed: state?.status === 'error',
+  }));
+  const next = useUpNext()[0];
+  if (!id) return null;
+  return (
+    <div
+      className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1"
+      onClick={(event) => event.stopPropagation()}
+    >
+      {failed ? (
+        <span role="status">{t('radio.dropped')}</span>
+      ) : delay ? (
+        <Countdown key={id + delay} delay={delay} />
+      ) : (
+        <span role="status">{t('radio.reconnecting')}</span>
+      )}
+      <button
+        type="button"
+        className="text-primary py-1 font-semibold hover:underline"
+        onClick={() => void sendControl({ type: 'playItem', itemId: id })}
+      >
+        {t('radio.retryNow')}
+      </button>
+      {next && (
+        <button
+          type="button"
+          className="text-primary py-1 font-semibold hover:underline"
+          onClick={() => void sendControl({ type: 'next' })}
+        >
+          {t(next.source.kind === 'station' ? 'radio.nextStation' : 'radio.next')}
+        </button>
+      )}
+    </div>
+  );
+};
 
 /** In place of the seek bar while a station plays: a red "Live", and a note while it reconnects. */
 export const LiveBar: FC<{ variant: 'sheet' | 'bar'; className?: string }> = ({
@@ -10,6 +68,7 @@ export const LiveBar: FC<{ variant: 'sheet' | 'bar'; className?: string }> = ({
 }) => {
   const { t } = useTranslation();
   const station = useLiveStation();
+  const failed = usePlayerSelect((state) => state?.live && state.status === 'error');
   return (
     <div
       data-testid="live-bar"
@@ -21,7 +80,7 @@ export const LiveBar: FC<{ variant: 'sheet' | 'bar'; className?: string }> = ({
         {t('radio.liveBadge')}
       </span>
       {variant === 'bar' && <span className="h-px min-w-0 flex-1 bg-current opacity-30" />}
-      {station.reconnecting && <span role="status">{t('radio.reconnecting')}</span>}
+      {(station.reconnecting || failed) && <Recovery />}
     </div>
   );
 };

@@ -9,7 +9,10 @@ import { isWebBuild } from '../lib/webBuild';
  * Search with nothing to ask: what's missing, and the way to the extensions that bring it. On the
  * web, also that the app has sources a browser can't run, and the way to link one.
  */
-export const NoSources: FC<{ label: string }> = ({ label }) => {
+export const NoSources: FC<{ label: string; browserSupported?: boolean }> = ({
+  label,
+  browserSupported = false,
+}) => {
   const { t } = useTranslation();
   return (
     <div data-testid="no-sources" className="flex flex-col items-start gap-2">
@@ -22,7 +25,7 @@ export const NoSources: FC<{ label: string }> = ({ label }) => {
         <Package aria-hidden size={16} />
         {t('search.findExtensions')}
       </Link>
-      {isWebBuild() && (
+      {isWebBuild() && !browserSupported && (
         <p className="text-muted flex items-start gap-2 text-sm">
           <MonitorSmartphone aria-hidden size={16} className="mt-0.5 shrink-0" />
           <span>

@@ -121,7 +121,9 @@ const DENIED: &[&str] = &[
     "song_capture_report",
     "youtube_play",
     "youtube_embed_url",
+    "radio_play",
     "podcast_play",
+    "spoken_play_from",
     "podcast_queue",
     "podcast_queue_picks",
     "audiobook_play",
@@ -278,6 +280,12 @@ async fn resolve(app: &AppHandle, item: &Value) -> Result<Value, String> {
                 MediaSource::Url { url, headers } if raygun_net::manifest::names_hls(url) => app
                     .try_state::<MediaLinks>()
                     .and_then(|media| media.link(url, headers)),
+                MediaSource::Station { url, hls, .. }
+                    if *hls || raygun_net::manifest::names_hls(url) =>
+                {
+                    app.try_state::<MediaLinks>()
+                        .and_then(|media| media.link(url, &Default::default()))
+                }
                 _ => None,
             };
             let url = hls

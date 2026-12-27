@@ -3,69 +3,9 @@ import type { TestCore } from '../test/webCore';
 import { ExtensionsService, PARALINE_URL, matchScore, mediaSourceOf, trackOf } from './service';
 import { readZip } from './zip';
 
+import { zipOf } from '../test/zipOf';
+
 const encoder = new TextEncoder();
-
-const deflate = async (data: Uint8Array) => {
-  const stream = new ReadableStream<Uint8Array<ArrayBuffer>>({
-    start: (controller) => {
-      controller.enqueue(data.slice());
-      controller.close();
-    },
-  }).pipeThrough(new CompressionStream('deflate-raw'));
-  return new Uint8Array(await new Response(stream).arrayBuffer());
-};
-
-/** A zip archive: the first file stored, the others deflated (CRCs aren't checked). */
-const zipOf = async (files: Record<string, string>) => {
-  const locals: Uint8Array[] = [];
-  const directory: Uint8Array[] = [];
-  let offset = 0;
-  let index = 0;
-  for (const [name, text] of Object.entries(files)) {
-    const plain = encoder.encode(text);
-    const method = index === 0 ? 0 : 8;
-    const data = method === 0 ? plain : await deflate(plain);
-    const nameBytes = encoder.encode(name);
-    const local = new Uint8Array(30 + nameBytes.length + data.length);
-    const localView = new DataView(local.buffer);
-    localView.setUint32(0, 0x04034b50, true);
-    localView.setUint16(8, method, true);
-    localView.setUint32(18, data.length, true);
-    localView.setUint32(22, plain.length, true);
-    localView.setUint16(26, nameBytes.length, true);
-    local.set(nameBytes, 30);
-    local.set(data, 30 + nameBytes.length);
-    const entry = new Uint8Array(46 + nameBytes.length);
-    const entryView = new DataView(entry.buffer);
-    entryView.setUint32(0, 0x02014b50, true);
-    entryView.setUint16(10, method, true);
-    entryView.setUint32(20, data.length, true);
-    entryView.setUint32(24, plain.length, true);
-    entryView.setUint16(28, nameBytes.length, true);
-    entryView.setUint32(42, offset, true);
-    entry.set(nameBytes, 46);
-    locals.push(local);
-    directory.push(entry);
-    offset += local.length;
-    index += 1;
-  }
-  const directorySize = directory.reduce((total, part) => total + part.length, 0);
-  const end = new Uint8Array(22);
-  const endView = new DataView(end.buffer);
-  endView.setUint32(0, 0x06054b50, true);
-  endView.setUint16(8, directory.length, true);
-  endView.setUint16(10, directory.length, true);
-  endView.setUint32(12, directorySize, true);
-  endView.setUint32(16, offset, true);
-  const parts = [...locals, ...directory, end];
-  const archive = new Uint8Array(parts.reduce((total, part) => total + part.length, 0));
-  let at = 0;
-  for (const part of parts) {
-    archive.set(part, at);
-    at += part.length;
-  }
-  return archive;
-};
 
 const sha256 = async (bytes: Uint8Array) =>
   Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256', bytes.slice())), (byte) =>
@@ -80,6 +20,51 @@ afterEach(() => {
 });
 
 describe('sources in the browser', () => {
+  it('retries interrupted starters but remembers an explicit removal or cancellation', async () => {
+    open = await openCore();
+    const id = 'dev.raygun.radio-browser';
+    const cancelled = 'dev.raygun.fyyd';
+    const index = {
+      extensions: [id, cancelled].map((name) => ({
+        id: name,
+        package: name + '.zip',
+        provides: ['radio.directory'],
+      })),
+    };
+    const archive = await zipOf({
+      'raygun-extension.json': JSON.stringify({ id, name: 'Radio', version: '1.0.0' }),
+      'dist/index.js': 'void 0;',
+    });
+    let attempts = 0;
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (url: string) => {
+        if (url === PARALINE_URL) return new Response(JSON.stringify(index));
+        expect(url).toContain(id);
+        attempts++;
+        return attempts < 3 ? new Response(null, { status: 503 }) : new Response(archive.slice());
+      }),
+    );
+    const start = () =>
+      new ExtensionsService(open!.core.context, () => open!.core.settings.stored());
+    const first = start();
+    await first.installStarters();
+    first.cancel(cancelled);
+    await vi.waitFor(() => expect(first.installStatus().failed).toBe(1));
+    const saved = await open.saved();
+    open.ipc.uninstall();
+    open = await openCore(saved);
+    const next = start();
+    await next.installStarters();
+    await vi.waitFor(() => expect(next.installStatus().failed).toBe(1));
+    expect(attempts).toBe(2);
+    await next.install('paraline', id);
+    expect(next.installed()).toHaveLength(1);
+    next.uninstall(id);
+    await start().installStarters();
+    expect(attempts).toBe(3);
+  });
+
   it('reads packages stored or deflated', async () => {
     const archive = await zipOf({
       'raygun-extension.json': '{"id":"a"}',

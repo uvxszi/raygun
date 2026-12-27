@@ -1,5 +1,6 @@
 import type { ContinueWatching } from '@raygun/bindings';
 import { Link } from '@tanstack/react-router';
+import { Play } from 'lucide-react';
 import { useState } from 'react';
 import type { FC, ReactNode } from 'react';
 import { useTranslation } from 'react-i18next';
@@ -53,6 +54,8 @@ const Card: FC<{
     if (page) await openTitlePage(page as { to: string; search: Record<string, string> });
     resume.mutate(item.key);
   };
+  const resumeLabel = t('watch.resumeTitle', { title: item.title });
+  const playClass = 'absolute top-1/2 left-1/2 size-11 -translate-x-1/2 -translate-y-1/2';
   const body: ReactNode = (
     <>
       <span className="relative overflow-hidden rounded-xl">
@@ -71,11 +74,14 @@ const Card: FC<{
             />
           </span>
         )}
-        <CardPlayButton
-          label={t('watch.resumeTitle', { title: item.title })}
-          onPlay={() => void play()}
-          className="absolute top-1/2 left-1/2 size-11 -translate-x-1/2 -translate-y-1/2"
-        />
+        {!page && (
+          <span
+            aria-hidden
+            className={`${playClass} bg-primary/90 text-background grid place-items-center rounded-full shadow-md shadow-black/40`}
+          >
+            <Play size={16} fill="currentColor" />
+          </span>
+        )}
       </span>
       <span className="line-clamp-1 text-sm font-medium">{item.title}</span>
       {item.subtitle && <span className="text-muted line-clamp-1 text-xs">{item.subtitle}</span>}
@@ -90,17 +96,27 @@ const Card: FC<{
       className="group/pick relative w-56 shrink-0 [-webkit-touch-callout:none]"
     >
       {page ? (
-        <Link
-          to={page.to}
-          search={page.search as never}
-          data-testid="continue-card"
-          className={cardClass}
-        >
-          {body}
-        </Link>
+        <>
+          <Link
+            to={page.to}
+            search={page.search as never}
+            data-testid="continue-card"
+            className={cardClass}
+          >
+            {body}
+          </Link>
+          <span className="pointer-events-none absolute inset-x-0 top-0 aspect-video">
+            <CardPlayButton
+              label={resumeLabel}
+              onPlay={() => void play()}
+              className={`pointer-events-auto ${playClass}`}
+            />
+          </span>
+        </>
       ) : (
         <button
           type="button"
+          aria-label={resumeLabel}
           data-testid="continue-card"
           onClick={() => resume.mutate(item.key)}
           className={cardClass}

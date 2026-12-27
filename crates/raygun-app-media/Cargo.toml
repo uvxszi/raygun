@@ -129,3 +129,6 @@ windows = { version = "0.62", features = [
 tempfile = "3"
 tokio = { version = "1", features = ["macros", "rt-multi-thread", "net", "test-util"] }
 axum.workspace = true
+
+[target.'cfg(windows)'.dev-dependencies]
+tauri = { workspace = true, features = ["test"] }

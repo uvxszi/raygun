@@ -1,9 +1,19 @@
 import type { WebsiteDownload } from '@raygun/bindings';
-import { ExternalLink, FileDown, FolderOpen, RotateCw, Trash2, X } from 'lucide-react';
+import {
+  Download,
+  ExternalLink,
+  FileDown,
+  FolderOpen,
+  Globe,
+  RotateCw,
+  Trash2,
+  X,
+} from 'lucide-react';
 import { useState } from 'react';
 import type { FC } from 'react';
 import { useTranslation } from 'react-i18next';
 
+import { ClearDownloads } from '../downloads/ClearDownloads';
 import { StopDownloadButton } from '../downloads/StopDownload';
 import { formatBytes } from '../lib/formatBytes';
 import { EmptyState } from '../shell/EmptyState';
@@ -43,7 +53,7 @@ const useStatus = (file: WebsiteDownload) => {
 /** One file: its progress and Cancel; then Open, Show in folder and Delete (asked first). */
 export const FileDownloadRow: FC<{ file: WebsiteDownload }> = ({ file }) => {
   const { t } = useTranslation();
-  const { cancel, retry, remove, open, reveal } = useFileDownloadActions();
+  const { cancel, retry, remove, open, reveal, repeat, page } = useFileDownloadActions();
   const [confirming, setConfirming] = useState(false);
   const status = useStatus(file);
   const share =
@@ -51,7 +61,19 @@ export const FileDownloadRow: FC<{ file: WebsiteDownload }> = ({ file }) => {
     (file.totalBytes && file.totalBytes > 0
       ? Math.min(1, (file.doneBytes ?? 0) / file.totalBytes)
       : null);
-  const failure = open.error ?? reveal.error ?? remove.error ?? retry.error;
+  const failure = open.error ?? reveal.error ?? remove.error ?? retry.error ?? repeat.error;
+  const source = file.pageUrl && (
+    <button
+      type="button"
+      disabled={page.isPending}
+      onClick={() => page.mutate(file)}
+      className={action}
+    >
+      <Globe aria-hidden size={14} />
+      {t('downloads.files.source')}
+    </button>
+  );
+  const expired = file.pageUrl && /\b(?:401|403|404|410)\b|expired/i.test(file.error ?? '');
   return (
     <li
       data-testid="file-download"
@@ -101,26 +123,35 @@ export const FileDownloadRow: FC<{ file: WebsiteDownload }> = ({ file }) => {
           />
         </div>
       )}
+      {running(file) && source && <div className="flex">{source}</div>}
       {file.state === 'failed' && file.error && (
         <SourceIssue compact title={t('downloads.files.failed', { site: file.site ?? file.name })}>
           {file.error}
         </SourceIssue>
       )}
+      {(expired || file.pageOnly) && !running(file) && (
+        <p className="text-muted text-xs">
+          {t(expired ? 'downloads.files.expired' : 'downloads.files.fromPage')}
+        </p>
+      )}
       {(file.state === 'failed' || file.state === 'cancelled') && (
         <div className="flex flex-wrap gap-1">
-          <button
-            type="button"
-            disabled={retry.isPending}
-            onClick={() => retry.mutate(file.id)}
-            className={action}
-          >
-            <RotateCw aria-hidden size={14} />
-            {t(
-              file.resumable && file.state === 'failed'
-                ? 'downloads.files.resume'
-                : 'downloads.files.retry',
-            )}
-          </button>
+          {source}
+          {(!file.pageOnly || file.resumable) && (
+            <button
+              type="button"
+              disabled={retry.isPending}
+              onClick={() => retry.mutate(file.id)}
+              className={action}
+            >
+              <RotateCw aria-hidden size={14} />
+              {t(
+                file.resumable && file.state === 'failed'
+                  ? 'downloads.files.resume'
+                  : 'downloads.files.retry',
+              )}
+            </button>
+          )}
         </div>
       )}
       {file.state === 'done' &&
@@ -165,6 +196,18 @@ export const FileDownloadRow: FC<{ file: WebsiteDownload }> = ({ file }) => {
               <FolderOpen aria-hidden size={14} />
               {t('downloads.files.showFolder')}
             </button>
+            {!file.pageOnly && (
+              <button
+                type="button"
+                onClick={() => repeat.mutate(file.id)}
+                disabled={repeat.isPending}
+                className={action}
+              >
+                <Download aria-hidden size={14} />
+                {t('downloads.files.repeat')}
+              </button>
+            )}
+            {source}
             <button type="button" onClick={() => setConfirming(true)} className={action}>
               <Trash2 aria-hidden size={14} />
               {t('downloads.files.delete')}
@@ -192,10 +235,13 @@ export const FileDownloadsList: FC<{ compact?: boolean }> = ({ compact = false }
     );
   }
   return (
-    <ul aria-label={t('downloads.files.tab')} className="flex flex-col gap-2">
-      {list.map((file) => (
-        <FileDownloadRow key={file.id} file={file} />
-      ))}
-    </ul>
+    <>
+      {!compact && <ClearDownloads files={list} />}
+      <ul aria-label={t('downloads.files.tab')} className="flex flex-col gap-2">
+        {list.map((file) => (
+          <FileDownloadRow key={file.id} file={file} />
+        ))}
+      </ul>
+    </>
   );
 };

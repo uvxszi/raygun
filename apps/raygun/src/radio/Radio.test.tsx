@@ -2,6 +2,7 @@ import type { QueueItem, RadioStation } from '@raygun/bindings';
 import { act, screen, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 
+import { clearRadioHistory, useRadioHistory } from './history';
 import { AppShellWrapper } from '../shell/AppShell.test-wrapper';
 import { bindingsMock, EMPTY_QUEUE, emitEvent, IDLE_STATE } from '../test/bindingsMock';
 import { sourceExtension } from '../test/sourceExtension';
@@ -52,6 +53,7 @@ const liveItem = (name: string): QueueItem => ({
 
 describe('Internet radio', () => {
   beforeEach(() => {
+    clearRadioHistory();
     AppShellWrapper.seedCore();
     commands.extensionsList.mockResolvedValue(ok([sourceExtension(['radio.directory'])]));
     commands.radioStations.mockResolvedValue(
@@ -80,6 +82,70 @@ describe('Internet radio', () => {
 
     await user.click(within(list).getByRole('button', { name: 'Play Swing FM' }));
     expect(commands.radioPlay).toHaveBeenCalledWith(STATIONS, 1);
+  });
+
+  it('saves a manual stream and backup without a directory', async () => {
+    const user = userEvent.setup();
+    commands.extensionsList.mockResolvedValue(ok([]));
+    await AppShellWrapper.mount('/radio');
+    await user.click(await screen.findByRole('button', { name: 'Add station' }));
+    const form = await screen.findByRole('dialog', { name: 'Add station' });
+    await user.type(within(form).getByLabelText('Station name (optional)'), 'Local news');
+    await user.type(within(form).getByLabelText('Stream URL'), 'https://radio.test/live');
+    await user.type(
+      within(form).getByLabelText('Backup stream URL (optional)'),
+      'https://radio.test/alt.m3u8',
+    );
+    await user.click(within(form).getByRole('button', { name: 'Save to Favorites' }));
+    expect(commands.favoritesSetMany).toHaveBeenCalledWith(
+      [
+        expect.objectContaining({
+          title: 'Local news',
+          source: expect.objectContaining({
+            kind: 'station',
+            url: 'https://radio.test/live',
+            alternates: [{ url: 'https://radio.test/alt.m3u8', hls: true }],
+          }),
+        }),
+      ],
+      true,
+    );
+  });
+
+  it('offers a direct directory install and a refreshed catalog', async () => {
+    const user = userEvent.setup();
+    commands.extensionsList.mockResolvedValue(ok([]));
+    const entry = {
+      id: 'dev.raygun.radio-browser',
+      repoId: 'paraline',
+      name: 'Radio Browser',
+      state: 'available',
+    };
+    commands.extensionCatalog.mockImplementation(async (refresh: boolean) =>
+      ok([{ entries: refresh ? [entry] : [], repo: { id: 'paraline' } }]),
+    );
+    await AppShellWrapper.mount('/radio');
+    await user.click(await screen.findByRole('button', { name: 'Refresh sources' }));
+    await user.click(await screen.findByRole('button', { name: 'Install Radio Browser' }));
+    expect(commands.extensionInstall).toHaveBeenCalledWith('paraline', entry.id);
+  });
+
+  it('does not keep the station or its titles in incognito', async () => {
+    commands.incognitoStatus.mockResolvedValue({ on: true, sinceMs: 1 });
+    await AppShellWrapper.mount('/radio');
+    await screen.findByTestId('station-list');
+    act(() => {
+      emitEvent('queueEvent', { ...EMPTY_QUEUE, items: [liveItem('Private')], order: [0] });
+      emitEvent('playbackStateEvent', {
+        ...IDLE_STATE,
+        status: 'playing',
+        currentItemId: 'id-Private',
+        live: true,
+        streamTitle: 'Secret song',
+      });
+    });
+    await screen.findByText('Secret song');
+    expect(useRadioHistory.getState()).toEqual({ stations: [], songs: [] });
   });
 
   it('lists stations by country', async () => {

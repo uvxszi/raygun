@@ -14,6 +14,7 @@ import { ServerSheet, ServerSignIn } from '../servers/ServerSheet';
 import { AdultMark } from '../shell/AdultMark';
 import { LinkOrFileField } from '../shell/LinkOrFileField';
 import { Sheet } from '../shell/Sheet';
+import { SourceBadge } from '../extensions/SourceStatus';
 import { SourceIssue } from '../shell/SourceIssue';
 import { SHEET_FIELD, SHEET_INPUT } from '../shell/TextField';
 import { AddonConfigForm, AddonConfigSheet } from '../watch/AddonConfig';
@@ -47,6 +48,7 @@ const ExtensionDetails: FC<{ entry: CatalogEntry }> = ({ entry }) => {
       <dt>{t('sources.add.version')}</dt>
       <dd className="flex items-center gap-1.5">
         {entry.version}
+        <SourceBadge id={entry.id} provides={entry.provides} />
         {entry.adult && <AdultMark />}
       </dd>
       <dt>{t('extensions.providers')}</dt>

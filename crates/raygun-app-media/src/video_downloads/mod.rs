@@ -1262,20 +1262,43 @@ impl Job<'_> {
 
     /// Saves one segment, key or map, unless an earlier run already did.
     async fn save(&self, file: &hls::Fetch) -> Result<(), Failure> {
+        self.save_checked(file, None).await
+    }
+
+    /// A known whole-track length is binding even for a server without byte ranges.
+    pub(crate) async fn save_checked(
+        &self,
+        file: &hls::Fetch,
+        expected: Option<u64>,
+    ) -> Result<(), Failure> {
         if (self.stopped)() {
             return Err(Failure::Stopped);
         }
+        let range = file
+            .range
+            .map(|(start, length)| {
+                length
+                    .checked_sub(1)
+                    .and_then(|offset| start.checked_add(offset))
+                    .map(|end| (start, end, length))
+                    .ok_or_else(bad_range)
+            })
+            .transpose()?;
+        let length = range.map(|(_, _, length)| length).or(expected);
         let path = self.dir.join(&file.name);
-        if let Ok(meta) = tokio::fs::metadata(&path).await {
+        if let Ok(meta) = tokio::fs::metadata(&path).await
+            && meta.is_file()
+            && meta.len() > 0
+            && length.is_none_or(|length| meta.len() == length)
+        {
             self.progress.bytes.fetch_add(meta.len(), Ordering::SeqCst);
             return Ok(());
         }
         let mut request = self.get(&file.url);
-        if let Some((start, length)) = file.range {
-            request = request.header(
-                RANGE,
-                format!("bytes={start}-{}", start + length.saturating_sub(1)),
-            );
+        if let Some((start, end, _)) = range {
+            request = request
+                .header(reqwest::header::ACCEPT_ENCODING, "identity")
+                .header(RANGE, format!("bytes={start}-{end}"));
         }
         let response = request.send().await.map_err(network_failure)?;
         let status = response.status();
@@ -1284,17 +1307,49 @@ impl Job<'_> {
                 "A part of the stream failed ({status})"
             )));
         }
+        if let Some((start, end, length)) = range {
+            let matches = response
+                .headers()
+                .get(CONTENT_RANGE)
+                .and_then(|value| value.to_str().ok())
+                .and_then(|s| s.split_once(' '))
+                .filter(|(unit, _)| unit.eq_ignore_ascii_case("bytes"))
+                .and_then(|(_, spec)| spec.split_once('/'))
+                .is_some_and(|(bounds, total)| {
+                    bounds == format!("{start}-{end}")
+                        && (total == "*" || total.parse::<u64>().is_ok_and(|n| n > end))
+                });
+            if status != reqwest::StatusCode::PARTIAL_CONTENT
+                || !matches
+                || response.content_length().is_some_and(|n| n != length)
+            {
+                return Err(bad_range());
+            }
+        }
+        if expected.is_some_and(|n| response.content_length().is_some_and(|got| got != n)) {
+            return Err(bad_range());
+        }
         let partial = self.dir.join(format!("{}.part", file.name));
         let mut out = tokio::fs::File::create(&partial)
             .await
             .map_err(io_failure)?;
         let mut body = response.bytes_stream();
+        let mut left = length;
         while let Some(chunk) = body.next().await {
+            if (self.stopped)() {
+                return Err(Failure::Stopped);
+            }
             let chunk = chunk.map_err(network_failure)?;
+            if let Some(n) = &mut left {
+                *n = n.checked_sub(chunk.len() as u64).ok_or_else(bad_range)?;
+            }
             out.write_all(&chunk).await.map_err(io_failure)?;
             self.progress
                 .bytes
                 .fetch_add(chunk.len() as u64, Ordering::SeqCst);
+        }
+        if left.is_some_and(|n| n != 0) {
+            return Err(bad_range());
         }
         out.flush().await.map_err(io_failure)?;
         drop(out);
@@ -1385,6 +1440,10 @@ impl Job<'_> {
         }
         request
     }
+}
+
+fn bad_range() -> Failure {
+    Failure::Error("The server did not provide the requested part of the video".into())
 }
 
 fn network_failure(error: reqwest::Error) -> Failure {

@@ -72,9 +72,9 @@ export const chartsOfGroup = (charts: MusicChart[], group: ChartGroup): MusicCha
  * Songs from several charts taken in turn (each chart's first, then each one's second…), a song
  * two sources both list kept once, where it first came.
  */
-export const mixCharts = (lists: OnlineTrack[][]): OnlineTrack[] => {
-  const mixed: OnlineTrack[] = [];
-  const keys: string[] = [];
+export const mixCharts = (lists: OnlineTrack[][], first: OnlineTrack[] = []): OnlineTrack[] => {
+  const mixed = [...first];
+  const keys = first.map((song) => keysOf(song.title, song.artist)[0] ?? '');
   const longest = Math.max(0, ...lists.map((list) => list.length));
   for (let index = 0; index < longest; index += 1) {
     for (const list of lists) {

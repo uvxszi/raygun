@@ -4,6 +4,7 @@ import { useState } from 'react';
 import type { FC } from 'react';
 import { useTranslation } from 'react-i18next';
 
+import { SourceBadge } from './SourceStatus';
 import { AdultMark } from '../shell/AdultMark';
 import { SourceIssue } from '../shell/SourceIssue';
 import { isNotForRaygun } from './catalogFilters';
@@ -25,6 +26,7 @@ export const EntryInfo: FC<{ entry: CatalogEntry; repoName: string }> = ({ entry
         <span className="flex items-center gap-2">
           <span className="text-base font-semibold">{entry.name}</span>
           {entry.adult && <AdultMark />}
+          <SourceBadge id={entry.id} provides={entry.provides} />
         </span>
         <span className="text-muted">
           {[entry.version, entry.author, repoName].filter(Boolean).join(' · ')}

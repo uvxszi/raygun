@@ -41,6 +41,7 @@ const FIRST_CHECK_AFTER: Duration = Duration::from_secs(20);
 const MAX_INSTALLER_BYTES: u64 = 600 << 20;
 /// A failed background check tries again after this long.
 const RETRY_EVERY: Duration = Duration::from_secs(60 * 60);
+const INSTALLER_RETRY: Duration = Duration::from_secs(10 * 60);
 const LAST_CHECK_KEY: &str = "updates.lastCheck";
 /// The latest version a notification was posted for, so each is announced once.
 const ANNOUNCED_KEY: &str = "updates.announced";
@@ -132,13 +133,18 @@ impl UpdateService {
                 raygun_net::network_mode::wait_online().await;
                 let now = crate::catalog::now_ms();
                 let due = last_ok.is_none_or(|at| now - at >= CHECK_EVERY.as_millis() as i64);
+                let mut wait = RETRY_EVERY;
                 if due && service.checks_by_itself().await {
                     match service.check_with(true).await {
-                        Ok(_) => last_ok = Some(now),
+                        Ok(update) if waiting_for_installer(&update) => {
+                            wait = INSTALLER_RETRY;
+                        }
+                        Ok(update) if update.state == UpdateState::Idle => last_ok = Some(now),
+                        Ok(_) => {}
                         Err(error) => tracing::info!(%error, "update check failed"),
                     }
                 }
-                crate::device_state::rest(RETRY_EVERY).await;
+                crate::device_state::rest(wait).await;
             }
         });
     }
@@ -230,17 +236,21 @@ impl UpdateService {
                 let (skipped, later) = self.offer_marks().await;
                 let now = crate::catalog::now_ms();
                 self.change_with_asset(asset.clone(), |update| {
-                    update.available = newer(&latest, &update.current);
+                    update.latest = Some(latest.clone());
+                    update.asset_name = asset.as_ref().map(|asset| asset.name.clone());
+                    let pending = waiting_for_installer(update);
+                    update.available = !pending && newer(&latest, &update.current);
+                    if pending {
+                        update.message = Some(format!("Raygun {latest} is being released. The installer for this device is not ready yet."));
+                    }
                     update.skipped = is_skipped(&latest, skipped.as_deref());
                     // Only an automatic check offers it; one asked for in About shows it there.
                     update.prompt =
                         quiet && offers(update.available, &latest, skipped.as_deref(), later, now);
-                    update.latest = Some(latest);
                     update.notes = release.body.clone();
                     if release.html_url.starts_with(REPO_URL) {
                         update.page_url = release.html_url.clone();
                     }
-                    update.asset_name = asset.as_ref().map(|asset| asset.name.clone());
                     update.asset_size = asset.as_ref().map(|asset| asset.size as f64);
                     update.checked_at = Some(now as f64);
                     update.state = UpdateState::Idle;
@@ -769,14 +779,30 @@ fn offers(
     available && !is_skipped(latest, skipped) && !put_off
 }
 
+/// A portable or manually managed installation always uses the release page.
+fn waiting_for_installer(update: &AppUpdate) -> bool {
+    matches!(
+        update.install_kind,
+        InstallKind::Setup | InstallKind::Msi | InstallKind::AppImage | InstallKind::Android
+    ) && update.asset_name.is_none()
+        && update
+            .latest
+            .as_deref()
+            .is_some_and(|latest| newer(latest, &update.current))
+}
+
 /// The release file this kind of copy updates from, for its processor `arch` (as in
 /// `std::env::consts::ARCH`), by the names the release workflow gives them: Windows
 /// `Raygun_<v>_<x64|x86|arm64>-setup.exe` (ARM64's `_arm64_setup.exe`, which copies of 1.9.4 and
 /// earlier don't take for theirs) and `_<x64|x86>_en-US.msi`, AppImages `_<amd64|aarch64>.AppImage`.
 fn pick_asset(kind: InstallKind, arch: &str, assets: &[Asset]) -> Option<Asset> {
     let lower = |asset: &&Asset| asset.name.to_ascii_lowercase();
-    let find =
-        |test: &dyn Fn(&str) -> bool| assets.iter().find(|asset| test(&lower(asset))).cloned();
+    let find = |test: &dyn Fn(&str) -> bool| {
+        assets
+            .iter()
+            .find(|asset| asset.size > 0 && test(&lower(asset)))
+            .cloned()
+    };
     let windows = match arch {
         "x86" => "x86",
         "aarch64" => "arm64",
@@ -799,7 +825,14 @@ fn pick_asset(kind: InstallKind, arch: &str, assets: &[Asset]) -> Option<Asset> 
             find(&|name| name.ends_with(&format!("_{appimage}.appimage")))
         }
         InstallKind::Android => find(&|name| name.ends_with(".apk") && name.contains("universal"))
-            .or_else(|| find(&|name| name.ends_with(".apk"))),
+            .or_else(|| {
+                let arch = match arch {
+                    "aarch64" => "arm64",
+                    "arm" => "armv7",
+                    other => other,
+                };
+                find(&|name| name.ends_with(&format!("_android_{arch}.apk")))
+            }),
         InstallKind::Portable | InstallKind::Other => None,
     }
 }
@@ -963,6 +996,16 @@ mod tests {
                 size: 1,
             })
             .collect()
+    }
+
+    #[test]
+    fn incomplete_releases_do_not_offer_someone_elses_installer() {
+        let mut assets = release_files();
+        assets.retain(|asset| asset.name.ends_with("_android_x86_64.apk"));
+        assert!(pick_asset(InstallKind::Android, "aarch64", &assets).is_none());
+        assert!(pick_asset(InstallKind::Android, "x86_64", &assets).is_some());
+        assets[0].size = 0;
+        assert!(pick_asset(InstallKind::Android, "x86_64", &assets).is_none());
     }
 
     #[test]

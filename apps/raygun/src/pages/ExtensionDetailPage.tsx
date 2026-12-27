@@ -7,6 +7,7 @@ import { useTranslation } from 'react-i18next';
 import { hostLabel } from '../extensions/hostLabel';
 import { RunsOn } from '../extensions/RunsOn';
 
+import { SourceActivity } from '../extensions/SourceStatus';
 import { SettingsForm } from '../extensions/SettingsForm';
 import { useExtension, useUninstallExtension } from '../extensions/useExtensions';
 import { AdultMark } from '../shell/AdultMark';
@@ -63,6 +64,7 @@ export const ExtensionDetailPage: FC = () => {
         </div>
       </header>
       {info.description && <p className="text-sm leading-relaxed">{info.description}</p>}
+      <SourceActivity info={info} />
       {info.status === 'failed' && (
         <SourceIssue source={info.name}>{info.error ?? t('issue.title')}</SourceIssue>
       )}

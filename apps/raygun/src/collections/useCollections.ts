@@ -12,6 +12,7 @@ import type {
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 
 import { unwrapResult } from '../lib/commandResult';
+import { clearRadioHistory } from '../radio/history';
 import { rememberPlay } from '../music/playContext';
 import type { TableReorder, TableTrack } from '../music/tableView';
 
@@ -150,7 +151,11 @@ export const useReorderFavorites = () =>
   );
 
 export const useClearHistory = () =>
-  useCollectionMutation(() => unwrapResult(commands.historyClear()));
+  useCollectionMutation(async () => {
+    const result = await unwrapResult(commands.historyClear());
+    clearRadioHistory();
+    return result;
+  });
 
 export const playCollection = async (request: CollectionPlayRequest) => {
   await rememberPlay();
@@ -176,7 +181,7 @@ export const fromLibraryTrack = (track: LibraryTrack): TrackInput => ({
   album: track.album,
   durationMs: track.durationMs,
   artworkUrl: track.artworkUrl,
-  source: null,
+  source: track.id.startsWith('browser-file:') ? { kind: 'localFile', path: track.id } : null,
 });
 
 export const fromQueueItem = (item: QueueItem): TrackInput => ({

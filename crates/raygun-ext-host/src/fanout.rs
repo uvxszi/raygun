@@ -40,6 +40,7 @@ pub enum Standing {
 
 #[derive(Debug, Clone, Default)]
 struct Record {
+    stats: raygun_model::SourceCallStats,
     /// Failures in a row (timeouts included).
     failures: u32,
     /// Until when the source isn't asked, after failing again and again.
@@ -58,6 +59,60 @@ pub struct Health {
 impl Health {
     fn records(&self) -> std::sync::MutexGuard<'_, HashMap<String, Record>> {
         self.records.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Count completed calls separately from ranking. A fan-out may also record its deadline
+    /// for scheduling purposes. That must not be counted as a second user-visible failure.
+    pub(crate) fn observe(
+        &self,
+        provider: &str,
+        outcome: Result<(), &CallError>,
+        elapsed: Duration,
+    ) {
+        let kind = match outcome {
+            Ok(()) => None,
+            Err(CallError::Timeout { .. }) => Some(IssueKind::Timeout.as_str()),
+            Err(CallError::Failed(issue)) if issue.kind != IssueKind::OfflineMode => {
+                Some(issue.kind.as_str())
+            }
+            Err(CallError::Exhausted { .. }) => Some(IssueKind::ExtensionFailed.as_str()),
+            Err(CallError::Said { .. }) => Some("source"),
+            _ => return,
+        };
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_millis() as f64;
+        let mut records = self.records();
+        let stats = &mut records.entry(provider.to_owned()).or_default().stats;
+        if stats.provider_id.is_empty() {
+            stats.provider_id = provider.to_owned();
+        }
+        stats.calls = stats.calls.saturating_add(1);
+        stats.response_ms = u32::try_from(elapsed.as_millis()).unwrap_or(u32::MAX);
+        if let Some(kind) = kind {
+            stats.failures = stats.failures.saturating_add(1);
+            stats.last_failure_at = Some(now);
+            stats.failure_kind = Some(kind.to_owned());
+        } else {
+            stats.last_success_at = Some(now);
+        }
+    }
+
+    pub fn diagnostics(&self, extension: &str) -> Vec<raygun_model::SourceCallStats> {
+        let mut items: Vec<_> = self
+            .records()
+            .iter()
+            .filter(|(id, record)| {
+                record.stats.calls > 0
+                    && id
+                        .split_once('/')
+                        .is_some_and(|(owner, _)| owner == extension)
+            })
+            .map(|(_, record)| record.stats.clone())
+            .collect();
+        items.sort_by(|a, b| a.provider_id.cmp(&b.provider_id));
+        items
     }
 
     pub fn standing(&self, provider: &str) -> Standing {
@@ -396,6 +451,36 @@ mod tests {
 
     fn failure(kind: IssueKind) -> CallError {
         CallError::Failed(Issue::new(kind, "P", "x"))
+    }
+
+    #[test]
+    fn activity_tracks_each_provider_without_changing_its_standing() {
+        let health = Health::default();
+        let id = "dev.station/directory";
+        health.observe(id, Ok(()), Duration::from_millis(71));
+        let success = health.diagnostics("dev.station")[0].last_success_at;
+        assert!(success.is_some());
+        health.observe(
+            id,
+            Err(&failure(IssueKind::Timeout)),
+            Duration::from_millis(1200),
+        );
+        health.observe(id, Err(&CallError::Cancelled), Duration::ZERO);
+        health.observe(id, Err(&failure(IssueKind::OfflineMode)), Duration::ZERO);
+        health.observe("dev.station.more/song", Ok(()), Duration::ZERO);
+        let stats = health.diagnostics("dev.station");
+        assert_eq!(stats.len(), 1);
+        let calls = &stats[0];
+        assert_eq!(calls.provider_id, id);
+        assert_eq!(
+            (calls.calls, calls.failures, calls.response_ms),
+            (2, 1, 1200)
+        );
+        assert_eq!(calls.last_success_at, success);
+        assert!(calls.last_failure_at.is_some());
+        assert_eq!(calls.failure_kind.as_deref(), Some("timeout"));
+        assert_eq!(health.standing(id), Standing::Good);
+        assert!(health.diagnostics("dev").is_empty());
     }
 
     /// How a fake source behaves.

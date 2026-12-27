@@ -1,3 +1,13 @@
+import type { MediaSource } from '@raygun/bindings';
+
+/** Kept in sync with collections/identity.rs. Station names are never song identities. */
+export const stationKey = (source?: MediaSource | null): string | null => {
+  if (source?.kind !== 'station') return null;
+  const { providerId, stationId, url } = source;
+  if (!providerId || !stationId) return `station:url:${url}`;
+  return `station:id:${new TextEncoder().encode(providerId).length}:${providerId}:${stationId}`;
+};
+
 /**
  * The resolver's key for a song (M46.36), as `raygun_resolver::track_key` makes it: the normalized
  * artist and the title without brackets or `feat.` credits. Downloads, favorites and remembered
@@ -107,6 +117,7 @@ const holds = (big: Set<string>, small: Set<string>) => [...small].every((word) 
  */
 export const sameSong = (a: string, b: string) => {
   if (a === b) return true;
+  if (a.startsWith('station:') || b.startsWith('station:')) return false;
   const at = a.indexOf('|');
   const bt = b.indexOf('|');
   if (at < 0 || bt < 0) return false;

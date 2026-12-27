@@ -1,14 +1,15 @@
-// Finds the videos on a page for "Download video" in Raygun's websites browser. It runs in every
-// frame right after the page bridge (`page_bridge.js`), whose channel it uses, and only while
-// Settings has video downloads on. It says:
+// Find media for Raygun's website menu in each frame, only while the website
+// media setting is on. Messages share page_bridge.js's channel.
+// - `images`: displayed pictures and GIFs, including selected srcset renditions;
 // - `videos`: the videos the frame has, whenever that changes, for the browser's button, and
 //   whether there's one the site gives no address until it's played (`waiting`);
 // - `videoTouch` (Android): the video under a finger that just came down, also when the site's
 //   own controls lie over it; the browser waits for the hold itself;
-// - `videoMenu` (desktop): a right click on a video (Shift with it keeps the page's own menu).
+// - `videoMenu` and `imageMenu` (desktop): a right-click. Shift keeps the site's menu.
 // A player that feeds its video from script has a `blob:` address only it can read: such a video
 // is described with the stream playlists (HLS, DASH) the frame had loaded before it started.
-// Nothing is downloaded or read here; Raygun checks every address before it asks for it.
+// page_sources.js associates the actual player requests with their element.
+// page_player.js can send a file or a recording after a native user choice.
 (function () {
   var MARK = Symbol.for('raygun.videos');
   var hub = window[Symbol.for('raygun.page')];
@@ -35,7 +36,7 @@
 
   function post(message) {
     message.frame = FRAME;
-    message.page = location.href;
+    message.page = location.href.length <= LONGEST_ADDRESS ? location.href : location.origin;
     if (android || window === window.top) {
       hub.post(message);
       return;
@@ -58,9 +59,11 @@
     if (typeof address !== 'string' || address.length > LONGEST_ADDRESS) return;
     if (!/^https?:/i.test(address)) return;
     var at = noted.indexOf(address);
+    if (at === noted.length - 1 && at >= 0) return;
     if (at >= 0) noted.splice(at, 1);
     noted.push(address);
     if (noted.length > MOST_NOTED) noted.shift();
+    later();
   }
 
   /** An address whose path (not just a query) names a playlist. */
@@ -79,11 +82,14 @@
     /* playlists are heard of below */
   }
 
+  var loadedSources = playerSources(note, later);
+
   // Playlists whose addresses don't say so are told by their type.
   try {
     var open = XMLHttpRequest.prototype.open;
     var loaded = function () {
       try {
+        loadedSources.xhr(this);
         if (PLAYLIST_TYPE.test(this.getResponseHeader('content-type') || '')) {
           note(this.responseURL);
         }
@@ -93,7 +99,7 @@
     };
     XMLHttpRequest.prototype.open = function () {
       try {
-        this.addEventListener('load', loaded, { once: true });
+        this.addEventListener('load', loaded, { once: true, capture: true });
       } catch (error) {
         /* left alone */
       }
@@ -134,15 +140,30 @@
 
   var known = new WeakMap();
   var nextId = 1;
+  var playerInfo = playerFiles(
+    FRAME,
+    post,
+    function (id) {
+      return videosIn(document, [], 0, true).find(function (video) {
+        return entryOf(video).id === id;
+      });
+    },
+    entryOf,
+    later,
+  );
 
-  /** Every video of a document or shadow tree, open shadow trees below it included. */
-  function videosIn(root, found, depth) {
-    var list = root.querySelectorAll('video');
+  var pictures = imageFinder(entryOf, playerInfo, webAddress, preview, post, fit);
+
+  /** Videos and optional images, including open shadow trees. */
+  function videosIn(root, found, depth, includeImages) {
+    var list = root.querySelectorAll(
+      includeImages ? 'video,img,[role="img"],[style*="background" i][style*="url(" i]' : 'video',
+    );
     for (var index = 0; index < list.length; index += 1) found.push(list[index]);
     if (depth > 6) return found;
     var all = root.querySelectorAll('*');
     for (var at = 0; at < all.length && at < 20000; at += 1) {
-      if (all[at].shadowRoot) videosIn(all[at].shadowRoot, found, depth + 1);
+      if (all[at].shadowRoot) videosIn(all[at].shadowRoot, found, depth + 1, includeImages);
     }
     return found;
   }
@@ -153,6 +174,8 @@
     if (entry) return entry;
     entry = { id: nextId++, src: '', streams: null, encrypted: false };
     known.set(video, entry);
+    if (video.tagName !== 'VIDEO') return entry;
+    if (resize) resize.observe(video);
     // In a shadow tree the document doesn't hear them.
     HEARD.forEach(function (type) {
       video.addEventListener(type, heard);
@@ -160,7 +183,20 @@
     return entry;
   }
 
-  var HEARD = ['loadedmetadata', 'encrypted', 'emptied'];
+  var resize = typeof ResizeObserver === 'function' ? new ResizeObserver(later) : null;
+  var HEARD = [
+    'loadstart',
+    'loadedmetadata',
+    'loadeddata',
+    'encrypted',
+    'emptied',
+    'play',
+    'playing',
+    'pause',
+    'volumechange',
+    'ended',
+    'resize',
+  ];
 
   /** What a video's own events say of it. */
   function heard(event) {
@@ -168,7 +204,15 @@
     if (!video || video.tagName !== 'VIDEO') return;
     var entry = entryOf(video);
     if (event.type === 'encrypted') entry.encrypted = true;
-    if (event.type === 'emptied') entry.encrypted = false;
+    if (event.type === 'emptied') {
+      entry.encrypted = false;
+      entry.streams = null;
+      entry.src = '';
+      entry.version = (entry.version || 0) + 1;
+    }
+    if (event.type === 'emptied' || event.type === 'encrypted' || event.type === 'loadstart') {
+      delete entry.preview;
+    }
     if (event.type === 'loadedmetadata' && entry.src !== video.currentSrc) {
       // The playlists loaded up to now: the newest is most likely this video's.
       entry.src = video.currentSrc;
@@ -185,8 +229,9 @@
   function webAddress(address) {
     if (!address) return null;
     try {
-      var url = new URL(address, document.baseURI).href;
-      return /^https?:/i.test(url) && url.length <= LONGEST_ADDRESS ? url : null;
+      var url = new URL(address, document.baseURI);
+      if (url.username || url.password) return null;
+      return /^https?:/i.test(url.href) && url.href.length <= LONGEST_ADDRESS ? url.href : null;
     } catch (error) {
       return null;
     }
@@ -246,28 +291,60 @@
     return '';
   }
 
+  // One fixed-size RGB thumbnail of a frame the page can already read. No extra
+  // requests, no snapshots of encrypted media, and no untrusted image decoder.
+  function preview(video, entry) {
+    if (entry.encrypted || video.mediaKeys || video.srcObject || video.readyState < 2) return '';
+    var width = video.videoWidth || video.naturalWidth;
+    var height = video.videoHeight || video.naturalHeight;
+    if (!width || !height) return '';
+    if (entry.preview !== undefined) return entry.preview;
+    entry.preview = '';
+    try {
+      var canvas = document.createElement('canvas');
+      canvas.width = 48;
+      canvas.height = 27;
+      var context = canvas.getContext('2d');
+      var scale = Math.max(48 / width, 27 / height);
+      var w = width * scale;
+      var h = height * scale;
+      context.drawImage(video, (48 - w) / 2, (27 - h) / 2, w, h);
+      var pixels = context.getImageData(0, 0, 48, 27).data;
+      var rgb = '';
+      for (var i = 0; i < pixels.length; i += 4) {
+        rgb += String.fromCharCode(pixels[i], pixels[i + 1], pixels[i + 2]);
+      }
+      entry.preview = btoa(rgb);
+    } catch (error) {
+      /* Cross-origin videos can be visible without exposing their pixels. */
+    }
+    return entry.preview;
+  }
+
   function describe(video) {
     var entry = entryOf(video);
     var address = video.currentSrc || video.getAttribute('src') || '';
     var blob = /^blob:/i.test(address) ? address : null;
-    var kept = null;
-    if (blob) {
-      try {
-        // A whole file the page made itself, kept by the browser's download hook (Android).
-        kept = window.__raygunFile ? window.__raygunFile(blob).blob : null;
-      } catch (error) {
-        kept = null;
-      }
-    }
+    var info = playerInfo(video);
+    var kept = info.file;
+    var tracks =
+      blob && !kept && !video.mediaKeys && !entry.encrypted ? loadedSources.tracks(blob) : [];
     var streams = [];
-    if (blob && !kept) {
+    if (blob && !kept && !tracks.length) {
       // Playlists loaded for a video before this one come after it.
-      streams = entry.streams && entry.src === address ? entry.streams : noted.slice().reverse();
+      streams =
+        entry.streams && entry.streams.length && entry.src === address
+          ? entry.streams
+          : noted.slice().reverse();
       streams = streams.slice(0, MOST_STREAMS);
     }
     var bounds = video.getBoundingClientRect();
     return {
       id: entry.id,
+      version: info.version,
+      record: info.record,
+      muted: video.muted || video.volume === 0,
+      tracks: tracks,
       title: titleOf(video),
       sources: sourcesOf(video),
       streams: streams,
@@ -275,6 +352,7 @@
       blobType: kept ? kept.type : null,
       blobSize: kept ? kept.size : null,
       poster: webAddress(video.getAttribute('poster')),
+      preview: preview(video, entry),
       width: video.videoWidth || 0,
       height: video.videoHeight || 0,
       seconds: isFinite(video.duration) && video.duration > 0 ? video.duration : null,
@@ -307,30 +385,91 @@
     return shown(video) || (!video.paused && !video.muted);
   }
 
-  var NOTHING = '[[],false]';
+  var NOTHING = JSON.stringify([[], false, location.href]);
   var last = NOTHING;
   var timer = 0;
+
+  var encoder = new TextEncoder();
+  function fit(items) {
+    // Keep the current clip even if it has a large set of signed addresses.
+    // Drop thumbnails first. Measure UTF-8 bytes, including international titles.
+    var length = 2;
+    var sizes = items.map(function (item) {
+      var size = encoder.encode(JSON.stringify(item)).length + 1;
+      length += size;
+      return size;
+    });
+    for (var n = items.length - 1; length > LONGEST_MESSAGE && n >= 0; n--) {
+      length -= items[n].preview.length;
+      sizes[n] -= items[n].preview.length;
+      items[n].preview = '';
+    }
+    while (items.length > 1 && length > LONGEST_MESSAGE) {
+      length -= sizes.pop();
+      items.pop();
+    }
+    if (length <= LONGEST_MESSAGE || !items.length) return;
+    var first = items[0];
+    while (encoder.encode(JSON.stringify(first)).length > LONGEST_MESSAGE) {
+      if (first.streams && first.streams.length > 1) first.streams.pop();
+      else if (first.sources.length > 1) first.sources.pop();
+      else break;
+    }
+  }
 
   function report() {
     timer = 0;
     if (!document.documentElement) return;
-    var list = videosIn(document, [], 0);
+    var all = videosIn(document, [], 0, true);
+    pictures.report(
+      all.filter(function (item) {
+        return item.tagName !== 'VIDEO';
+      }),
+    );
+    var list = all.filter(function (item) {
+      return item.tagName === 'VIDEO';
+    });
     list.forEach(entryOf);
-    var videos = list.filter(worthy).slice(0, MOST_VIDEOS).map(describe);
-    while (videos.length > 1 && JSON.stringify(videos).length > LONGEST_MESSAGE) videos.pop();
+    var videos = list
+      .filter(worthy)
+      .map(function (video) {
+        var rect = video.getBoundingClientRect();
+        return {
+          video: video,
+          playing: !video.paused && !video.ended,
+          area: rect.width * rect.height,
+        };
+      })
+      .sort(function (a, b) {
+        return Number(b.playing) - Number(a.playing) || b.area - a.area;
+      })
+      .slice(0, MOST_VIDEOS)
+      .map(function (item) {
+        return describe(item.video);
+      });
+    fit(videos);
     var waiting = list.some(waits);
     var shape = JSON.stringify([
       videos.map(function (video) {
         return [
           video.id,
+          video.version,
+          video.record,
+          video.muted,
+          video.tracks,
           video.title,
           video.sources,
           video.streams,
           video.blob,
           video.height,
+          video.width,
+          video.playing,
+          video.area,
+          !!video.preview,
         ].concat([video.seconds, video.live, video.protected, video.poster]);
       }),
       waiting,
+      location.href,
     ]);
     if (shape === last) return;
     last = shape;
@@ -341,13 +480,23 @@
     if (!timer) timer = setTimeout(report, 700);
   }
 
-  ['loadstart', 'play'].forEach(function (type) {
-    document.addEventListener(type, later, true);
-  });
+  document.addEventListener(
+    'load',
+    function (event) {
+      if (event.target && event.target.tagName === 'IMG') later();
+    },
+    true,
+  );
+  window.addEventListener('scroll', later, { capture: true, passive: true });
+  window.addEventListener('resize', later);
+  window.addEventListener('popstate', later);
+  window.addEventListener('hashchange', later);
   function watch() {
     later();
     try {
       new MutationObserver(later).observe(document.documentElement, {
+        attributes: true,
+        attributeFilter: ['poster', 'src', 'srcset', 'sizes'],
         childList: true,
         subtree: true,
       });
@@ -358,6 +507,7 @@
   if (document.documentElement) watch();
   else document.addEventListener('DOMContentLoaded', watch, { once: true });
   window.addEventListener('pagehide', function () {
+    pictures.report([]);
     if (last === NOTHING) return;
     last = NOTHING;
     post({ type: 'videos', videos: [], waiting: false });
@@ -410,8 +560,11 @@
         if (!touch) return;
         var found = at(touch.clientX, touch.clientY);
         if (!found) return;
-        if (found.video) post({ type: 'videoTouch', video: describe(found.video) });
-        else post({ type: 'videoTouch', inFrame: webAddress(found.frame.src) });
+        if (found.video) {
+          var video = describe(found.video);
+          fit([video]);
+          post({ type: 'videoTouch', video: video });
+        } else post({ type: 'videoTouch', inFrame: webAddress(found.frame.src) });
       },
       { capture: true, passive: true },
     );
@@ -420,13 +573,37 @@
       'contextmenu',
       function (event) {
         if (event.shiftKey) return;
+        var target = event.composedPath ? event.composedPath()[0] : event.target;
+        if (
+          target &&
+          (target.tagName === 'IMG' ||
+            (target.tagName !== 'VIDEO' &&
+              target.getAttribute &&
+              target.getAttribute('role') === 'img'))
+        ) {
+          var picture = pictures.describe(target);
+          if (!picture) return;
+          event.preventDefault();
+          event.stopImmediatePropagation();
+          post({ type: 'imageMenu', video: picture });
+          return;
+        }
         var found = at(event.clientX, event.clientY);
         if (!found || !found.video) return;
         var video = describe(found.video);
         // Nothing to save: the page's or the webview's own menu stays.
-        if (video.protected || (!video.sources.length && !video.streams.length)) return;
+        if (
+          video.protected ||
+          (!video.sources.length &&
+            !video.streams.length &&
+            !video.blob &&
+            !video.tracks.length &&
+            !video.record)
+        )
+          return;
         event.preventDefault();
         event.stopImmediatePropagation();
+        fit([video]);
         post({ type: 'videoMenu', video: video });
       },
       true,

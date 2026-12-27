@@ -1,3 +1,4 @@
+import { useDownloadDevice } from '../lib/useDownloadDevice';
 import { useQueryClient } from '@tanstack/react-query';
 import { useSearch } from '@tanstack/react-router';
 import {
@@ -34,6 +35,7 @@ import { formatLength } from '../podcasts/formatLength';
 import { describeLength, summarizeLengths } from '../music/collectionLength';
 import { PodcastArt } from '../podcasts/PodcastArt';
 import { ShowNotes } from '../podcasts/ShowNotes';
+import { ListeningPreferences } from '../podcasts/ListeningPreferences';
 import { ShowSpeedButton } from '../podcasts/ShowSpeedButton';
 import {
   useForgetPosition,
@@ -63,6 +65,7 @@ export const AudiobookPage: FC = () => {
   const book = useAudiobook(id);
   const play = usePlayAudiobook();
   const keep = useKeepAudiobook();
+  const device = useDownloadDevice();
   const download = useDownloadAudiobook();
   const removeDownloads = useRemoveDownloads();
   const setAll = useSetAllPlayed();
@@ -307,29 +310,34 @@ export const AudiobookPage: FC = () => {
           {view.inLibrary ? <Check aria-hidden size={16} /> : <Plus aria-hidden size={16} />}
           {t(view.inLibrary ? 'audiobooks.inLibrary' : 'audiobooks.add')}
         </button>
-        <button
-          type="button"
-          disabled={allDownloaded || view.downloading > 0 || download.isPending}
-          onClick={() => download.mutate(view.id)}
-          className="bg-surface flex items-center gap-2 rounded-full px-5 py-2.5 disabled:opacity-60"
-        >
-          {view.downloading > 0 ? (
-            <LoaderCircle aria-hidden size={16} className="animate-spin" />
-          ) : allDownloaded ? (
-            <Check aria-hidden size={16} />
-          ) : (
-            <Download aria-hidden size={16} />
-          )}
-          {view.downloading > 0
-            ? t('audiobooks.downloadingBook', {
-                done: view.downloaded,
-                count: view.chapterCount,
-              })
-            : allDownloaded
-              ? t('audiobooks.downloadedBook')
-              : t('audiobooks.downloadBook')}
-        </button>
+        {device.available && (
+          <button
+            type="button"
+            disabled={allDownloaded || view.downloading > 0 || download.isPending}
+            onClick={() => download.mutate(view.id)}
+            className="bg-surface flex items-center gap-2 rounded-full px-5 py-2.5 disabled:opacity-60"
+          >
+            {view.downloading > 0 ? (
+              <LoaderCircle aria-hidden size={16} className="animate-spin" />
+            ) : allDownloaded ? (
+              <Check aria-hidden size={16} />
+            ) : (
+              <Download aria-hidden size={16} />
+            )}
+            {view.downloading > 0
+              ? t('audiobooks.downloadingBook', {
+                  done: view.downloaded,
+                  count: view.chapterCount,
+                })
+              : allDownloaded
+                ? t('audiobooks.downloadedBook')
+                : device.remote
+                  ? t('destination.saveOn', { name: device.name || t('destination.app') })
+                  : t('audiobooks.downloadBook')}
+          </button>
+        )}
         <ShowSpeedButton id={view.id} speed={view.speed} />
+        <ListeningPreferences id={view.id} />
       </div>
       {error && <SourceIssue>{error.message}</SourceIssue>}
       {view.description && <ShowNotes text={view.description} clamp />}

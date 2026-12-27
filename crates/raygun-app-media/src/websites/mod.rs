@@ -248,7 +248,7 @@ impl WebsiteService {
             .map_err(to_message)?;
         // Another address is another site: its tabs go like the place it was left at.
         if before.is_some_and(|site| site.url != url.as_str()) {
-            tabs::forget(&db, id).await.map_err(to_message)?;
+            tabs::reset_site(&db, id).await.map_err(to_message)?;
         }
         Ok(())
     }
@@ -258,7 +258,7 @@ impl WebsiteService {
         raygun_db::website_bookmarks::remove_site(&self.db(), id)
             .await
             .map_err(to_message)?;
-        tabs::forget(&self.db(), id).await.map_err(to_message)?;
+        tabs::reset_site(&self.db(), id).await.map_err(to_message)?;
         let pin = website_pin(id, "");
         crate::quick_access::remove(&self.app, &pin.to, &pin.search).await;
         Ok(())
@@ -358,6 +358,7 @@ impl WebsiteService {
             "id": id,
             "url": url,
             "home": home,
+            "asked": asked,
             "blockAds": prefs.block_ads && site_blocks_ads,
             "blockPopups": prefs.block_popups,
             "desktop": prefs.desktop,
@@ -377,9 +378,13 @@ impl WebsiteService {
         // The tabs open when the site was left (Android; a site is one window on desktop).
         if cfg!(target_os = "android")
             && !id.starts_with(PAGE_PREFIX)
-            && let Some(open) = tabs::to_open(&self.db(), id, prefs.keep_tabs, url, asked).await
+            && !crate::privacy::incognito(&self.app)
         {
-            request["tabs"] = serde_json::to_value(open).map_err(to_message)?;
+            let on = tabs::enabled(&self.db(), id, prefs.keep_tabs).await;
+            request["keepTabs"] = on.into();
+            if let Some(open) = tabs::to_open(&self.db(), id, on, url, asked).await {
+                request["tabs"] = serde_json::to_value(open).map_err(to_message)?;
+            }
         }
         if cfg!(target_os = "android") {
             // Android's browser reads them in its own process.
@@ -470,6 +475,12 @@ impl WebsiteService {
 
     /// Clears the built-in browser's cookies, storage and cache.
     pub fn clear_data(&self) -> Result<(), String> {
+        if let Some(downloads) = self
+            .app
+            .try_state::<Arc<crate::website_downloads::WebsiteDownloadService>>()
+        {
+            downloads.forget_choices();
+        }
         #[cfg(target_os = "android")]
         {
             self.app
@@ -591,6 +602,7 @@ struct Report {
     block_ads: bool,
     /// The tabs open (Android): kept for the next time the site opens.
     tabs: Option<tabs::OpenTabs>,
+    keep_tabs: Option<bool>,
 }
 
 /// The site's own blocker after a report. With the blocker off in Settings the browser opens
@@ -674,6 +686,18 @@ pub fn install(app: &AppHandle) {
                 .url
                 .filter(|url| url.starts_with("https://") || url.starts_with("http://"));
             let db = app.state::<AppDb>().inner().0.clone();
+            if let Some(on) = report.keep_tabs
+                && !crate::privacy::incognito(&app)
+                && store::get(&db, &report.id).await.ok().flatten().is_some()
+            {
+                let default = crate::settings::load(&db)
+                    .await
+                    .map(|s| s.websites.keep_tabs)
+                    .unwrap_or(true);
+                if let Err(error) = tabs::set_enabled(&db, &report.id, on, default).await {
+                    tracing::warn!(%error, "could not store a site's tab preference");
+                }
+            }
             if let Some(open) = report.tabs
                 && !crate::privacy::incognito(&app)
                 && let Err(error) = tabs::keep(&db, &report.id, open).await

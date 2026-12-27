@@ -2,7 +2,7 @@
 // web core (no bindings mock), with the empty answers built from the real bindings.
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { RouterProvider, createMemoryHistory } from '@tanstack/react-router';
-import { act, cleanup, render, screen, waitFor, within } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 
 import { commandAnswers } from '../../web-build/commandAnswers';
@@ -62,8 +62,25 @@ describe('Raygun on the web', () => {
     expect(await screen.findByText(/can't link with a browser yet/)).toBeVisible();
   }, 30_000);
 
-  it('says what needs the app, until a linked app answers for the page', async () => {
+  it('imports dropped files in this browser and keeps the browser controls while linked', async () => {
     await renderApp('/local-files');
+    const page = await screen.findByTestId('local-files-page', undefined, { timeout: 10_000 });
+    const area = within(page);
+    expect(await area.findByRole('button', { name: 'Add files' })).toBeVisible();
+    expect(await area.findByRole('button', { name: 'Add a folder' })).toBeVisible();
+    fireEvent.drop(page, { dataTransfer: { files: [new File(['sample'], 'Reading test.txt')] } });
+    expect(await area.findByText('Reading test.txt')).toBeVisible();
+    act(() => setRemoteConnected(true));
+    try {
+      expect(area.getByText('Reading test.txt')).toBeVisible();
+      expect(area.queryByRole('note')).not.toBeInTheDocument();
+    } finally {
+      act(() => setRemoteConnected(false));
+    }
+  }, 30_000);
+
+  it('says what needs the app, until a linked app answers for the page', async () => {
+    await renderApp('/settings/data');
     const note = await screen.findByRole('note', undefined, { timeout: 10_000 });
     expect(within(note).getByText(/needs the Raygun app/)).toBeVisible();
     act(() => setRemoteConnected(true));

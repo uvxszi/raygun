@@ -21,8 +21,8 @@ import { useLocalFolderActions, useLocalFolders } from '../localFiles/useLocalFo
 import { useMediaGate } from '../permissions/useMediaGate';
 import { ConfirmButton } from '../shell/ConfirmButton';
 import { EmptyState } from '../shell/EmptyState';
-import { NeedsAppNote } from '../shell/NeedsApp';
-import { useNeedsApp } from '../shell/useNeedsApp';
+import { usePlatform } from '../lib/usePlatform';
+import { BrowserFilesPage } from '../localFiles/BrowserFilesPage';
 import { SourceIssue } from '../shell/SourceIssue';
 import { TopBar, TopBarAction } from '../shell/TopBar';
 import { useIsDesktop } from '../shell/useIsDesktop';
@@ -223,6 +223,13 @@ const AddedNotice: FC<{ added: LocalFilesAdded }> = ({ added }) => {
  * top; Add files takes single files from anywhere.
  */
 export const LocalFilesPage: FC = () => {
+  const platform = usePlatform();
+  // Avoid mounting the native folder actions while the browser backend is still starting.
+  if (!platform) return null;
+  return platform === 'web' ? <BrowserFilesPage /> : <NativeFilesPage />;
+};
+
+const NativeFilesPage: FC = () => {
   const { t } = useTranslation();
   const folders = useLocalFolders();
   const actions = useLocalFolderActions();
@@ -230,7 +237,6 @@ export const LocalFilesPage: FC = () => {
   const mediaGate = useMediaGate();
   // Desktops keep their own folder dialog; phones (and a platform not known yet) browse.
   const desktop = useIsDesktop();
-  const needsApp = useNeedsApp();
   const [browsing, setBrowsing] = useState(false);
   const list = folders.data ?? [];
   const totals = KINDS.map(
@@ -248,16 +254,6 @@ export const LocalFilesPage: FC = () => {
   const addFolder = () => void mediaGate.guard(() => (desktop ? add.mutate() : setBrowsing(true)));
   const pickAgain = (folder: LocalFolder) =>
     folder.access === 'path' && !desktop ? setBrowsing(true) : add.mutate();
-
-  // Raygun on the web can't read this computer's folders yet (docs/WEB.md).
-  if (needsApp) {
-    return (
-      <section data-testid="local-files-page" className="flex flex-col gap-4">
-        <TopBar back fallback="/library" title={t('localFiles.title')} />
-        <NeedsAppNote />
-      </section>
-    );
-  }
 
   return (
     <section data-testid="local-files-page" className="flex flex-col gap-4">

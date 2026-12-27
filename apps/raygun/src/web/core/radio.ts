@@ -176,7 +176,13 @@ export const askOf = (request: RadioRequest): [string, Record<string, unknown>] 
   }
 };
 
-const streamKey = (url: string) => url.replace(/\/+$/, '').toLowerCase();
+const streamKey = (url: string) => {
+  try {
+    return new URL(url).href.replace(/\/+$/, '');
+  } catch {
+    return url;
+  }
+};
 
 /** Pages from several directories as one: in the directories' order, each stream once. */
 export const joinPages = (pages: { stations: RadioStation[]; hasMore: boolean }[]) => {
@@ -225,8 +231,10 @@ export const stationItem = (station: RadioStation): QueueItemInput => ({
   source: {
     kind: 'station',
     url: station.url,
-    stationId: station.id,
-    providerId: station.providerId,
+    stationId: station.id || null,
+    providerId: station.providerId || null,
+    ...(station.hls ? { hls: true } : {}),
+    ...(station.alternates?.length ? { alternates: station.alternates } : {}),
     homepage: station.homepage,
   },
 });

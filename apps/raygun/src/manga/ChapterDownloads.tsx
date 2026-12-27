@@ -3,6 +3,7 @@ import { Pause, Play, RotateCw, X } from 'lucide-react';
 import { useState } from 'react';
 import type { FC } from 'react';
 import { useTranslation } from 'react-i18next';
+import { receipt, useDownloadFilter } from '../downloads/recentDownloads';
 
 import { StopDownloadButton } from '../downloads/StopDownload';
 import {
@@ -106,7 +107,11 @@ export const ChapterDownloads: FC<{ medium: 'manga' | 'novel' }> = ({ medium }) 
   const remove = useRemoveDownloads();
   // Cancelling everything takes a second tap.
   const [clearing, setClearing] = useState(false);
-  const all = downloads.data;
+  const dismissed = useDownloadFilter();
+  const all = downloads.data && {
+    ...downloads.data,
+    items: downloads.data.items.filter((item) => !dismissed.has(receipt.chapter(item))),
+  };
   const queue = all && { ...all, items: all.items.filter((item) => item.medium === medium) };
   const failed = queue?.items.filter((item) => item.download.state === 'failed') ?? [];
 

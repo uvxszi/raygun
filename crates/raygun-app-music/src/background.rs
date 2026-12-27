@@ -279,6 +279,7 @@ mod tests {
             live: false,
             stream_title: None,
             reconnecting: false,
+            reconnect_after_ms: None,
         }
     }
 

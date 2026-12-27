@@ -277,6 +277,67 @@ describe('Home', () => {
     expect(within(podcasts).getByText('Top Show')).toBeInTheDocument();
   });
 
+  it('leaves out the empty favorite shortcut and offers the first available station', async () => {
+    const user = userEvent.setup();
+    commands.extensionsList.mockResolvedValue(ok([sourceExtension(['radio.directory'])]));
+    commands.playlistsList.mockResolvedValue(ok([]));
+    commands.favoritesList.mockResolvedValue(ok([]));
+    commands.quickAccessList.mockResolvedValue(
+      ok({
+        items: [
+          {
+            kind: 'favorites',
+            name: 'Favorites',
+            pinned: false,
+            to: '/library',
+            search: { view: 'favorites' },
+            subtitle: null,
+            artworkUrl: null,
+            artworkUrls: [],
+            library: true,
+            removable: false,
+            addedAt: 0,
+            playedAt: 0,
+          },
+        ],
+        more: 0,
+      }),
+    );
+    commands.radioStations.mockResolvedValue(
+      ok({
+        stations: [
+          {
+            id: 'a',
+            providerId: 'radio/stations',
+            providerName: 'Radio',
+            name: 'First FM',
+            url: 'https://fm.test/one',
+            homepage: null,
+            faviconUrl: null,
+            country: null,
+            countryCode: null,
+            languages: [],
+            tags: [],
+            codec: null,
+            bitrateKbps: null,
+            hls: false,
+            votes: 0,
+            clicks: 0,
+          },
+        ],
+        hasMore: false,
+        failures: [],
+      }),
+    );
+    await AppShellWrapper.mount('/');
+    const start = await screen.findByTestId('start-picks');
+    expect(screen.queryByTestId('quick-access-row')).toBeNull();
+    await user.click(within(start).getByRole('button', { name: 'Play First FM' }));
+    await vi.waitFor(() =>
+      expect(commands.radioPlay).toHaveBeenCalledWith([expect.objectContaining({ id: 'a' })], 0),
+    );
+  });
+
   it('starts new listeners off with plain chips, not a paragraph', async () => {
     commands.extensionsList.mockResolvedValue(
       ok([sourceExtension(['podcast.directory', 'audiobook.directory'])]),

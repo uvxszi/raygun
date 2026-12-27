@@ -12,7 +12,7 @@ import type {
   ExtensionRepo,
   ExtensionSetting_Serialize,
   MediaSource,
-  OnlineTrack,
+  OnlineTrack_Serialize as OnlineTrack,
   ProviderInfo_Serialize,
   ProviderSearchResult_Serialize,
   QueueItem,
@@ -42,6 +42,8 @@ const REPOS = 'ext.repos';
 const STARTERS = 'ext.startersInstalled';
 /** The starters offered so far: ones added to the list later reach browsers that started before. */
 const STARTERS_OFFERED = 'ext.startersOffered';
+const STARTER_CHOICES = 'ext.starterChoices';
+type StarterChoices = { installed: string[]; dismissed: string[] };
 const NOT_HERE = "Only Raygun's own sources run in the browser; this one needs the app.";
 
 type ManifestSetting = {
@@ -239,6 +241,10 @@ export class ExtensionsService {
     );
   }
 
+  diagnostics(id: string) {
+    return this.sandboxes.get(id)?.diagnostics() ?? [];
+  }
+
   private stopOne(id: string) {
     this.sandboxes.get(id)?.dispose();
     this.sandboxes.delete(id);
@@ -314,6 +320,7 @@ export class ExtensionsService {
   }
 
   uninstall(id: string) {
+    this.markStarter(id, 'dismissed');
     this.stopOne(id);
     this.context.store.remove('extensions', id);
     this.context.store.remove('ext_storage', id);
@@ -363,7 +370,11 @@ export class ExtensionsService {
     if (kept && !refresh) return kept;
     let response: Response;
     try {
-      response = await fetch(url, { credentials: 'omit', cache: refresh ? 'no-cache' : 'default' });
+      response = await fetch(url, {
+        credentials: 'omit',
+        cache: refresh ? 'no-cache' : 'default',
+        signal: AbortSignal.timeout(20_000),
+      });
     } catch {
       throw new Error(`${new URL(url).hostname} doesn't let web pages read it`);
     }
@@ -409,6 +420,40 @@ export class ExtensionsService {
     return webRefusal(entry.id, entry.provides, relayAddress() !== null);
   }
 
+  private starterChoices(): StarterChoices {
+    const saved = this.context.meta<StarterChoices>(STARTER_CHOICES);
+    if (saved) return saved;
+    const legacy =
+      this.context.meta<string[]>(STARTERS_OFFERED) ??
+      (this.context.meta<boolean>(STARTERS)
+        ? WEB_STARTER_SOURCES.filter((id) => !LATER_STARTERS.has(id))
+        : []);
+    const have = this.installed().map((extension) => extension.manifest.id);
+    // The old marker cannot tell a deliberate removal from a failed install.
+    // Respect existing removals. New attempts are recorded only after success.
+    const choices = {
+      installed: have.filter((id) => WEB_STARTER_SOURCES.includes(id)),
+      dismissed: legacy.filter((id) => !have.includes(id)),
+    };
+    this.context.setMeta(STARTER_CHOICES, choices);
+    return choices;
+  }
+
+  private markStarter(id: string, state: keyof StarterChoices) {
+    if (!WEB_STARTER_SOURCES.includes(id)) return;
+    const choices = this.starterChoices();
+    this.context.setMeta(STARTER_CHOICES, {
+      installed: [
+        ...choices.installed.filter((item) => item !== id),
+        ...(state === 'installed' ? [id] : []),
+      ],
+      dismissed: [
+        ...choices.dismissed.filter((item) => item !== id),
+        ...(state === 'dismissed' ? [id] : []),
+      ],
+    });
+  }
+
   /**
    * A browser's first start installs the first-party sources that work in browsers from Paraline,
    * as the apps start with Paraline's; starters added to the list later are installed at the next
@@ -416,12 +461,10 @@ export class ExtensionsService {
    */
   async installStarters(): Promise<void> {
     if (typeof document === 'undefined') return;
-    const started = this.context.meta<boolean>(STARTERS) === true;
-    const offered = new Set(
-      this.context.meta<string[]>(STARTERS_OFFERED) ??
-        (started ? WEB_STARTER_SOURCES.filter((id) => !LATER_STARTERS.has(id)) : []),
+    const choices = this.starterChoices();
+    const due = WEB_STARTER_SOURCES.filter(
+      (id) => !choices.dismissed.includes(id) && !choices.installed.includes(id),
     );
-    const due = WEB_STARTER_SOURCES.filter((id) => !offered.has(id));
     if (due.length === 0) return;
     const paraline = this.repos().find((repo) => repo.url === PARALINE_URL);
     if (!paraline) return;
@@ -431,10 +474,6 @@ export class ExtensionsService {
     } catch {
       return; // Offline: the next start tries again.
     }
-    this.context.setMeta(STARTERS, true);
-    // A starter Paraline doesn't list yet stays due, so it comes once Paraline lists it.
-    const listed = new Set((index.extensions ?? []).map((entry) => entry.id));
-    this.context.setMeta(STARTERS_OFFERED, [...offered, ...due.filter((id) => listed.has(id))]);
     const have = new Set(this.installed().map((extension) => extension.manifest.id));
     const wanted = (index.extensions ?? []).filter(
       (entry) => due.includes(entry.id) && !have.has(entry.id) && !this.unsupported(entry),
@@ -529,7 +568,7 @@ export class ExtensionsService {
     const address = new URL(entry.package, repo.url).href;
     let response: Response;
     try {
-      response = await fetch(address, { credentials: 'omit' });
+      response = await fetch(address, { credentials: 'omit', signal: AbortSignal.timeout(60_000) });
     } catch {
       throw new Error(`${new URL(address).hostname} doesn't let web pages download it`);
     }
@@ -559,6 +598,7 @@ export class ExtensionsService {
       installedAt: this.context.now(),
       values: before?.values ?? {},
     } satisfies InstalledExtension);
+    this.markStarter(extensionId, 'installed');
   }
 
   // ---- The install queue ----
@@ -587,7 +627,9 @@ export class ExtensionsService {
     for (const request of requests) {
       if (
         this.queue.some(
-          (item) => item.extensionId === request.extensionId && item.state === 'queued',
+          (item) =>
+            item.extensionId === request.extensionId &&
+            (item.state === 'queued' || item.state === 'installing'),
         )
       ) {
         continue;
@@ -612,6 +654,11 @@ export class ExtensionsService {
 
   /** Takes a waiting install (or every waiting one) out of the queue. */
   cancel(extensionId: string | null): ExtensionInstallStatus {
+    for (const item of this.queue) {
+      if (item.state === 'queued' && (extensionId === null || item.extensionId === extensionId)) {
+        this.markStarter(item.extensionId, 'dismissed');
+      }
+    }
     this.queue = this.queue.filter(
       (item) =>
         item.state !== 'queued' || (extensionId !== null && item.extensionId !== extensionId),

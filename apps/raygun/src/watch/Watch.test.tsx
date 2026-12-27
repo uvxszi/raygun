@@ -57,7 +57,7 @@ describe('Watch tab', () => {
     await AppShellWrapper.mount('/library?media=video');
     const item = await screen.findByRole('listitem', { name: 'A Film' });
 
-    await user.click(within(item).getByRole('button', { name: /^A Film/ }));
+    await user.click(within(item).getByRole('button', { name: 'Resume A Film' }));
     expect(commands.videoResume).toHaveBeenCalledWith(FILM.key);
 
     // Removing is in ⋮, and asks first.

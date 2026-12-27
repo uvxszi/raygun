@@ -1,7 +1,9 @@
 {
   "comment": "Written by tools/web-relay/build_allowlist.mjs from the first-party extensions; do not edit.",
   "hosts": [
+    "*.api.radio-browser.info",
     "*.archive.org",
+    "all.api.radio-browser.info",
     "allendowney.github.io",
     "api.europeana.eu",
     "api.fyyd.de",
@@ -45,6 +47,7 @@
     "www.gutenberg.org",
     "www.loc.gov",
     "www.loyalbooks.com",
+    "www.openbeelden.nl",
     "www.peppercarrot.com",
     "www.sandraandwoo.com",
     "www.wikidata.org",
@@ -55,6 +58,9 @@
     "id.twitch.tv"
   ],
   "sources": {
+    "*.api.radio-browser.info": [
+      "dev.raygun.radio-browser"
+    ],
     "*.archive.org": [
       "dev.raygun.archive-books",
       "dev.raygun.archive-comics",
@@ -62,6 +68,9 @@
       "dev.raygun.gutenberg-audiobooks",
       "dev.raygun.internet-archive",
       "dev.raygun.live-music-archive"
+    ],
+    "all.api.radio-browser.info": [
+      "dev.raygun.radio-browser"
     ],
     "allendowney.github.io": [
       "dev.raygun.green-tea-press"
@@ -199,6 +208,9 @@
     ],
     "www.loyalbooks.com": [
       "dev.raygun.loyalbooks"
+    ],
+    "www.openbeelden.nl": [
+      "dev.raygun.open-beelden"
     ],
     "www.peppercarrot.com": [
       "dev.raygun.peppercarrot"

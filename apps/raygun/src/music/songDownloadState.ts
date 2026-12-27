@@ -1,6 +1,8 @@
 import type { SongDownload, SongDownloadProblem } from '@raygun/bindings';
 import { useTranslation } from 'react-i18next';
 
+import { useLinkedDownloadLabel } from '../lib/useDownloadDevice';
+
 import { formatTime } from '../player/formatTime';
 import { formatBytes } from '../watch/episodeLabel';
 
@@ -80,6 +82,7 @@ export const sectionsOf = (list: readonly SongDownload[]) => {
  * `held` when battery saver holds the queue.
  */
 export const useStateLine = () => {
+  const linkedLabel = useLinkedDownloadLabel();
   const { t, i18n } = useTranslation();
   const size = (bytes: number) => formatBytes(bytes, i18n.language);
   return (item: SongDownload, paused = false, held = false) => {
@@ -150,7 +153,7 @@ export const useStateLine = () => {
       }
       case 'done':
         return [
-          t('songs.state.done'),
+          linkedLabel ?? t('songs.state.done'),
           item.format?.toUpperCase(),
           item.totalBytes ? size(item.totalBytes) : null,
           item.kind === 'capture'

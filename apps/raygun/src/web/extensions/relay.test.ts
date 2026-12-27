@@ -7,6 +7,7 @@ import {
   relayChoice,
   relayFetch,
   relayedUrl,
+  requestTimeout,
   setRelayChoice,
 } from './relay';
 import { Sandbox } from './sandbox';
@@ -22,6 +23,23 @@ afterEach(() => {
 });
 
 describe('the relay setting', () => {
+  it('applies the native request timeout to relayed requests and aborts slow ones', async () => {
+    expect([undefined, 0, 28000, 61000].map(requestTimeout)).toEqual([20000, 1000, 28000, 60000]);
+    vi.useFakeTimers();
+    try {
+      const stalled: typeof fetch = (_url, init) =>
+        new Promise((_resolve, reject) => {
+          init?.signal?.addEventListener('abort', () => reject(new Error('aborted')));
+        });
+      const answer = relayFetch(RELAY, 'https://example.com/', { timeoutMs: 28000 }, stalled);
+      const result = expect(answer).rejects.toThrow('timed out after 28000 ms');
+      await vi.advanceTimersByTimeAsync(28000);
+      await result;
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it('takes https addresses (and loopback ones) without queries', () => {
     expect(relayAddressOf(' https://relay.example.dev/ ')).toBe(RELAY);
     expect(relayAddressOf('http://localhost:8787')).toBe('http://localhost:8787');

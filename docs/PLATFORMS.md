@@ -7,8 +7,10 @@ work where.
 
 ## Release files
 
-A tag `v<version>` builds every job below. The release waits for Windows x64 and Android; the rest
-add their files when they built (a failed one shows in the run and leaves its files out).
+A tag `v<version>` starts the regular platform builds. Publication waits for the Windows,
+Android and Linux x64 and ARM64 builds. The workflow checks the eight installers used by the
+in-app updater on the draft release, then publishes it. The remaining platform jobs can add
+files later. Check the whole run for failures, even after the release becomes available.
 
 | Platform | Files | Built on | Starts in CI |
 |---|---|---|---|
@@ -36,7 +38,7 @@ no other Windows file may sort before the x64 ones with those endings. That's wh
 To test the workflow without releasing: Actions → Release → Run workflow on a branch with no tag
 (`gh workflow run release.yml --ref <branch>`). The files stay as the run's artifacts. `only`
 picks jobs (`windows,windows-more,linux,linux-riscv64,macos,flatpak,arch,android`; `freebsd` runs
-only when named), `quick` builds with thin LTO. `flatpak` and `arch` repackage the `linux` job's
+only when named). `flatpak` and `arch` repackage the `linux` job's
 debs, so they need it in the same run.
 
 ## Updates

@@ -29,6 +29,7 @@ export const useIncognito = () => {
   });
   return {
     on: status.data?.on ?? false,
+    ready: status.isSuccess,
     set: (on: boolean) => change.mutate(on),
     busy: change.isPending,
   };

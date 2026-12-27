@@ -4,7 +4,7 @@ import type { FC } from 'react';
 import { useTranslation } from 'react-i18next';
 
 import { useHasProvider } from '../extensions/useExtensions';
-import { NoSources } from '../search/NoSources';
+import { RadioSetup } from './RadioSetup';
 import { LoadMore } from '../shell/LoadMore';
 import { NeedsSetupNote } from '../shell/NeedsSetupNote';
 import { SourceIssue } from '../shell/SourceIssue';
@@ -26,12 +26,7 @@ export const StationResults: FC<{ list: RadioList; value?: string; label: string
   const stations = stationsOf(results.data?.pages);
   const failures = results.data?.pages.flatMap((page) => page.failures) ?? [];
   if (hasSource === false) {
-    return (
-      <>
-        <NoSources label={t('radio.noSources')} />
-        <NeedsSetupNote kinds={RADIO_KINDS} />
-      </>
-    );
+    return <RadioSetup />;
   }
   return (
     <section aria-label={label} data-testid="station-results" className="flex flex-col gap-2">

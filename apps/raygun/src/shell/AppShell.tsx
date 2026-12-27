@@ -30,6 +30,7 @@ import { useMediaSession } from '../engine/useMediaSession';
 import { usePlaybackSync } from '../player/usePlayback';
 import { useApplySize } from '../settings/useApplySize';
 import { useNetworkSync } from '../network/useNetworkMode';
+import { useStationHistory } from '../radio/useStationHistory';
 import { useIncognitoSync } from '../privacy/useIncognito';
 import { useApplyColors, useApplyFeel, useApplyTheme } from '../settings/useApplyTheme';
 import { useSettings, useSettingsEvents } from '../settings/useSettings';
@@ -165,6 +166,7 @@ export const AppShell: FC = () => {
   const [shortcutsOpen, setShortcutsOpen] = useState(false);
   const openShortcuts = useCallback(() => setShortcutsOpen(true), []);
   usePlaybackSync();
+  useStationHistory();
   useEffect(() => {
     // What played when Raygun closed comes back, paused (M46.16), once the engines listen.
     const timer = setTimeout(() => void commands.playbackRestore(), RESTORE_DELAY_MS);

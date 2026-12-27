@@ -1,4 +1,7 @@
 import type { ChartGroup, MusicChart } from '@raygun/bindings';
+import { useSearch } from '@tanstack/react-router';
+import { HOME_GROUPS } from '../music/mixedCharts';
+import { MixedChart } from './MusicChartPage';
 import { LoaderCircle } from 'lucide-react';
 import type { FC } from 'react';
 import { useTranslation } from 'react-i18next';
@@ -26,6 +29,13 @@ const GROUPS: ChartGroup[] = [
  * top, trending, new, viral, underground, decades, moods, then genres.
  */
 export const MusicChartsPage: FC = () => {
+  const { mix } = useSearch({ from: '/music/charts' });
+  if (mix && Object.hasOwn(HOME_GROUPS, mix))
+    return <MixedChart key={mix} id={mix} group={HOME_GROUPS[mix]!} />;
+  return <AllCharts />;
+};
+
+const AllCharts: FC = () => {
   const { t } = useTranslation();
   const charts = useMusicCharts();
   const all = charts.data?.charts ?? [];

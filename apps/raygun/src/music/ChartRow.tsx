@@ -1,8 +1,6 @@
 import type { MusicChart, OnlineTrack } from '@raygun/bindings';
 import { Link } from '@tanstack/react-router';
-import { Play } from 'lucide-react';
-import { useQueries } from '@tanstack/react-query';
-import { useEffect, useState } from 'react';
+import { Play, SlidersHorizontal } from 'lucide-react';
 import type { FC } from 'react';
 import { useTranslation } from 'react-i18next';
 
@@ -12,7 +10,8 @@ import { Artwork } from '../library/Artwork';
 import { songCover } from '../library/coverTargets';
 import { playResults } from '../search/useOnlineSearch';
 import { useInView } from '../shell/useInView';
-import { chartSongsQuery, mixCharts, useChartRegion, useChartSongs } from './useDiscovery';
+import { useChartSongs } from './useDiscovery';
+import { useMixedCharts } from './mixedCharts';
 import { Carousel } from '../shell/Carousel';
 import { NowPlayingBars } from '../player/NowPlayingBars';
 import { usePlayingMatch } from '../player/usePlayingMatch';
@@ -119,55 +118,50 @@ const SongCards: FC<{
   );
 };
 
-/** How long a mixed row waits for its slower sources once one has answered. */
-const MIX_WAIT_MS = 3_000;
-
-/**
- * Charts of one kind as one of Home's rows (Popular now, Trending, New releases…): every source's
- * songs taken in turn (`mixCharts`), so no one source fills the row. Placeholders show while the
- * chart list or the songs load (`charts` is null until the list comes), so the row keeps its
- * place; the row waits up to `MIX_WAIT_MS` after the first answer for the rest, and leaves out a
- * source that fails. With nothing to show it is quietly left out.
- */
+/** Show the first playable choices at once. Slower sources fill in after them. */
 export const HomeChartRow: FC<{ charts: MusicChart[] | null; title: string; homeId: string }> = ({
   charts,
   title,
   homeId,
 }) => {
   const [ref, seen] = useInView<HTMLDivElement>();
-  const region = useChartRegion();
-  const asked = charts ?? [];
-  const answers = useQueries({
-    queries: asked.map((chart) => chartSongsQuery(chart.provider.id, chart.id, region, seen)),
-  });
-  const firstAnswered = answers.some((answer) => answer.isSuccess);
-  const allSettled = answers.every((answer) => answer.isSuccess || answer.isError);
-  const [waited, setWaited] = useState(false);
-  useEffect(() => {
-    if (!firstAnswered || allSettled) return;
-    const timer = window.setTimeout(() => setWaited(true), MIX_WAIT_MS);
-    return () => window.clearTimeout(timer);
-  }, [firstAnswered, allSettled]);
-  const list = mixCharts(answers.map((answer) => answer.data ?? []));
+  const { t } = useTranslation();
+  const mix = useMixedCharts(homeId, charts ?? [], seen);
+  const { asked, songs: list, complete } = mix;
   const hidden = useHidden();
   const left = list.filter((song) => !hidden.hidesSong(song));
-  const ready = charts !== null && (allSettled || waited) && left.length > 0;
-  if (charts !== null && (charts.length === 0 || (allSettled && left.length === 0))) {
+  const ready = charts !== null && left.length > 0;
+  if (
+    charts !== null &&
+    (charts.length === 0 || (complete && left.length === 0 && asked.length === charts.length))
+  ) {
     return <div ref={ref} />;
   }
-  const answered = asked.filter((_, index) => (answers[index]?.data?.length ?? 0) > 0);
+  const answered = asked.filter((_, index) => (mix.lists[index]?.length ?? 0) > 0);
   const named = answered.length > 0 ? answered : asked;
-  const single = asked.length === 1 ? asked[0] : undefined;
+  const single = charts?.length === 1 ? asked[0] : undefined;
   return (
     <div ref={ref}>
       <HomeSection
         id={homeId}
+        menu={
+          charts && charts.length > 1
+            ? (lines) => [
+                {
+                  label: t('discover.chooseSources'),
+                  icon: SlidersHorizontal,
+                  onSelect: mix.choose,
+                },
+                ...lines,
+              ]
+            : undefined
+        }
         title={title}
         all={
           single
             ? { to: '/music/chart', search: { provider: single.provider.id, id: single.id } }
             : charts
-              ? { to: '/music/charts' }
+              ? { to: '/music/charts', search: { mix: homeId } }
               : undefined
         }
         source={
@@ -177,11 +171,22 @@ export const HomeChartRow: FC<{ charts: MusicChart[] | null; title: string; home
         }
         testId="chart-row"
       >
-        <SkeletonSwap ready={ready} skeleton={<RowSkeleton card={CARD} />}>
-          <HomeCarousel tight>
-            <SongCards songs={list} home limit={ROW_SONGS} ranked={single !== undefined} />
-          </HomeCarousel>
-        </SkeletonSwap>
+        {mix.sheet}
+        {complete && !ready ? (
+          <button
+            type="button"
+            className="text-primary self-start py-2 text-sm"
+            onClick={mix.choose}
+          >
+            {t('discover.tryOtherSources')}
+          </button>
+        ) : (
+          <SkeletonSwap ready={ready} skeleton={<RowSkeleton card={CARD} />}>
+            <HomeCarousel tight>
+              <SongCards songs={list} home limit={ROW_SONGS} ranked={single !== undefined} />
+            </HomeCarousel>
+          </SkeletonSwap>
+        )}
       </HomeSection>
     </div>
   );

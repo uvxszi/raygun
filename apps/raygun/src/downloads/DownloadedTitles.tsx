@@ -5,6 +5,7 @@ import { Trash2 } from 'lucide-react';
 import { useMemo, useRef, useState } from 'react';
 import type { FC } from 'react';
 import { useTranslation } from 'react-i18next';
+import { receipt, useDownloadFilter } from './recentDownloads';
 
 import { unwrapResult } from '../lib/commandResult';
 import { LibraryItems } from '../manga/LibraryItems';
@@ -38,7 +39,11 @@ export const DownloadedTitles: FC<{ medium: Medium; limit?: number }> = ({ mediu
   const [notice, setNotice] = useState<string | null>(null);
   const video = medium === 'video';
 
-  const entries = useMemo(() => titles.data ?? [], [titles.data]);
+  const dismissed = useDownloadFilter();
+  const entries = useMemo(
+    () => (titles.data ?? []).filter((item) => !dismissed.has(receipt.title(item))),
+    [titles.data, dismissed],
+  );
   const shown = limit === undefined ? entries : entries.slice(0, limit);
   const selectedEntries = entries.filter((entry) => selected.has(entry.titleId));
   const selecting = selected.size > 0;

@@ -152,6 +152,40 @@ describe('the playback core (ported from raygun-playback)', () => {
     expect(core.state().live).toBe(false);
   });
 
+  it('recovers from a buffering stall once, rotates streams and cancels stale timers', () => {
+    const core = coreWith();
+    const item: QueueItemInput = {
+      ...songs(1)[0]!,
+      source: {
+        kind: 'station',
+        url: 'https://a.test/primary',
+        alternates: [{ url: 'https://b.test/backup', hls: true }],
+      },
+    };
+    core.replace([item, item], 0, false);
+    const loadId = core.currentLoadId;
+    core.report({ loadId, event: { type: 'playing' } });
+    core.report({ loadId, event: { type: 'buffering' } });
+    expect(core.watchdog(100)).toEqual([]);
+    expect(core.watchdog(12500)).toContainEqual({ type: 'reconnect', loadId, afterMs: 1000 });
+    expect(core.watchdog(180000)).toEqual([]);
+    expect(core.report({ loadId, event: { type: 'error', message: 'late' } })).toEqual([]);
+    const backup = core.reconnect(loadId).find((effect) => effect.type === 'load');
+    expect(backup).toMatchObject({ item: { source: { url: 'https://b.test/backup', hls: true } } });
+    expect(core.currentItem()?.source).toMatchObject({ url: 'https://a.test/primary' });
+    const second = core.currentLoadId;
+    core.report({ loadId: second, event: { type: 'error', message: 'late' } });
+    core.next();
+    expect(core.reconnect(second)).toEqual([]);
+    for (let attempt = 0; attempt < LIVE_RETRY_MS.length; attempt++) {
+      core.report({ loadId: core.currentLoadId, event: { type: 'error', message: 'offline' } });
+      core.reconnect(core.currentLoadId);
+    }
+    core.report({ loadId: core.currentLoadId, event: { type: 'error', message: 'offline' } });
+    expect(core.state()).toMatchObject({ status: 'error', reconnecting: false, live: true });
+    expect(loaded(core.play())).toHaveLength(1);
+  });
+
   it('connects a paused station again on Play', () => {
     const core = coreWith();
     core.replace(

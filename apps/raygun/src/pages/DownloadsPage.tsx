@@ -5,6 +5,15 @@ import { ChevronRight, Download, HardDrive } from 'lucide-react';
 import type { FC, ReactNode } from 'react';
 import { useTranslation } from 'react-i18next';
 
+import { useDownloadDevice } from '../lib/useDownloadDevice';
+import { DownloadDestination } from '../downloads/DownloadDestination';
+import { ClearDownloads } from '../downloads/ClearDownloads';
+import {
+  CombinedDownloads,
+  finished,
+  receipt,
+  useDismissedReceipts,
+} from '../downloads/recentDownloads';
 import { ExportsList } from '../export/ExportsList';
 import { useExportJobs } from '../export/useExports';
 import { unwrapResult } from '../lib/commandResult';
@@ -33,6 +42,7 @@ const ALL_TAB_TITLES = 5;
 /** How much room downloads take on this device, with the way to Storage. */
 const StorageLine: FC = () => {
   const { t } = useTranslation();
+  const device = useDownloadDevice();
   // Shares Settings → Data → Storage's answer.
   const usage = useQuery({
     queryKey: ['storage'],
@@ -48,7 +58,12 @@ const StorageLine: FC = () => {
       className="bg-surface hover:bg-surface/70 flex items-center gap-3 rounded-xl px-4 py-3 text-sm"
     >
       <HardDrive aria-hidden size={18} className="text-primary shrink-0" />
-      <span className="flex-1">{t('downloads.storage', { size: formatBytes(bytes) })}</span>
+      <span className="flex-1">
+        {t(device.remote ? 'destination.storage' : 'downloads.storage', {
+          name: device.name || t('destination.app'),
+          size: formatBytes(bytes),
+        })}
+      </span>
       <ChevronRight aria-hidden size={16} className="text-muted" />
     </Link>
   );
@@ -116,28 +131,64 @@ const AllDownloads: FC = () => {
   const comics = useDownloadedTitles('manga');
   const books = useDownloadedTitles('novel');
   const videos = useVideoDownloads();
+  const videoTitles = useDownloadedTitles('video');
+  const hidden = useDismissedReceipts();
   const exports = useExportJobs();
   const youtube = useYtDlpJobs();
   const files = useFileDownloads();
-  const answered = [songs, chapters, comics, books, videos, exports, youtube, files].every(
-    (query) => query.data !== undefined || query.isError,
+  const answered = [
+    songs,
+    chapters,
+    comics,
+    books,
+    videoTitles,
+    videos,
+    exports,
+    youtube,
+    files,
+  ].every((query) => query.data !== undefined || query.isError);
+  const recentSongs = (songs.data ?? []).filter(
+    (item) => !item.unlisted && !hidden.has(receipt.song(item)),
   );
-  const queued = (medium: string) =>
-    (chapters.data?.items ?? []).some((item) => item.medium === medium);
+  const recentChapters = (chapters.data?.items ?? []).filter(
+    (item) => !hidden.has(receipt.chapter(item)),
+  );
+  const recentVideos = (videos.data?.items ?? []).filter(
+    (item) => !hidden.has(receipt.video(item)),
+  );
+  const recentTitles = (query: typeof comics) =>
+    (query.data ?? []).filter((item) => !hidden.has(receipt.title(item)));
+  const recentJobs = [...(exports.data ?? []), ...(youtube.data ?? [])].filter(
+    (item) => !hidden.has(receipt.job(item)),
+  );
+  const receipts = [
+    ...recentSongs.filter((item) => finished(item.state)).map(receipt.song),
+    ...recentChapters.filter((item) => finished(item.download.state)).map(receipt.chapter),
+    ...recentVideos.filter((item) => finished(item.state)).map(receipt.video),
+    ...[comics, books, videoTitles].flatMap((query) => recentTitles(query).map(receipt.title)),
+    ...recentJobs.filter((item) => finished(item.state)).map(receipt.job),
+  ];
+  const queued = (medium: string) => recentChapters.some((item) => item.medium === medium);
   const shown = {
-    music: (songs.data?.length ?? 0) > 0,
-    comics: queued('manga') || (comics.data?.length ?? 0) > 0,
-    books: queued('novel') || (books.data?.length ?? 0) > 0,
-    videos: (videos.data?.items.length ?? 0) > 0,
+    music: recentSongs.length > 0,
+    comics: queued('manga') || recentTitles(comics).length > 0,
+    books: queued('novel') || recentTitles(books).length > 0,
+    videos: recentVideos.length > 0 || recentTitles(videoTitles).length > 0,
     files: (files.data ?? []).some((file) => file.state !== 'cancelled'),
-    exports: (exports.data?.length ?? 0) + (youtube.data?.length ?? 0) > 0,
+    exports: recentJobs.length > 0,
   };
   const nothing = Object.values(shown).every((has) => !has);
   if (!answered) return <Loading label={t('downloads.loading')} />;
   return (
     <div data-testid="downloads-all" className="flex flex-col gap-6">
       <StorageLine />
-      {nothing && <EmptyState icon={Download} title={t('downloads.noneTitle')} />}
+      <ClearDownloads files={files.data ?? []} receipts={receipts} />
+      {nothing && (
+        <EmptyState
+          icon={Download}
+          title={t(hidden.size ? 'downloads.noRecent' : 'downloads.noneTitle')}
+        />
+      )}
       {shown.music && (
         <Section tab="music" title={t('songs.tab')}>
           {/* Finished songs are a line here; the Music tab lists them. */}
@@ -187,6 +238,7 @@ export const DownloadsPage: FC = () => {
   return (
     <section data-testid="downloads-page" className="flex flex-col gap-4">
       <PageHeader back fallback="/more" title={t('manga.downloads')} />
+      <DownloadDestination />
       <Tabs
         label={t('manga.downloads')}
         active={tab}
@@ -230,7 +282,11 @@ export const DownloadsPage: FC = () => {
           },
         ]}
       />
-      {tab === 'all' && <AllDownloads />}
+      {tab === 'all' && (
+        <CombinedDownloads.Provider value={true}>
+          <AllDownloads />
+        </CombinedDownloads.Provider>
+      )}
       {tab === 'music' && <SongDownloadsList />}
       {tab === 'comics' && <TitleDownloads medium="manga" />}
       {tab === 'books' && <TitleDownloads medium="novel" />}

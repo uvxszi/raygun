@@ -26,6 +26,8 @@ import type { MenuItem } from '../shell/contextMenuStore';
 const copy = (text: string) => void navigator.clipboard?.writeText(text).catch(() => undefined);
 
 type EpisodeActions = {
+  canDownload?: boolean;
+  downloadLabel?: string;
   /** A book's chapter: finished rather than played, earlier chapters rather than older ones. */
   chapter?: boolean;
   play: () => void;
@@ -106,24 +108,31 @@ export const episodeMenu = (
         onSelect: actions.openPodcast,
       },
     ],
-    keep: [
-      state === 'done'
-        ? {
-            label: t('podcasts.removeDownload'),
-            icon: Trash2,
-            confirm: t('podcasts.removeDownloadQuestion', { name: episode.title }),
-            onSelect: actions.removeDownload,
-          }
-        : (state === 'downloading' || state === 'queued') && actions.cancelDownload
-          ? {
-              label: t('podcasts.cancelDownload'),
-              icon: CircleX,
-              // Stopping asks first, as every download's ring does.
-              confirm: t('downloads.stop.ask', { name: episode.title }),
-              onSelect: actions.cancelDownload,
-            }
-          : { label: t('podcasts.download'), icon: Download, onSelect: actions.download },
-    ],
+    keep:
+      actions.canDownload === false
+        ? []
+        : [
+            state === 'done'
+              ? {
+                  label: t('podcasts.removeDownload'),
+                  icon: Trash2,
+                  confirm: t('podcasts.removeDownloadQuestion', { name: episode.title }),
+                  onSelect: actions.removeDownload,
+                }
+              : (state === 'downloading' || state === 'queued') && actions.cancelDownload
+                ? {
+                    label: t('podcasts.cancelDownload'),
+                    icon: CircleX,
+                    // Stopping asks first, as every download's ring does.
+                    confirm: t('downloads.stop.ask', { name: episode.title }),
+                    onSelect: actions.cancelDownload,
+                  }
+                : {
+                    label: actions.downloadLabel ?? t('podcasts.download'),
+                    icon: Download,
+                    onSelect: actions.download,
+                  },
+          ],
     edit: [
       actions.toggleNotes &&
         episode.description && {

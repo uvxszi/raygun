@@ -1,3 +1,4 @@
+import { useDownloadDevice } from '../lib/useDownloadDevice';
 import { commands } from '@raygun/bindings';
 import type { ListeningItem } from '@raygun/bindings';
 import { useQueryClient } from '@tanstack/react-query';
@@ -110,6 +111,7 @@ const Card: FC<{
  */
 export const ContinueListening: FC<{ menu?: () => MenuItem[] }> = ({ menu }) => {
   const { t } = useTranslation();
+  const device = useDownloadDevice();
   usePodcastEvents();
   const client = useQueryClient();
   const navigate = useNavigate();
@@ -162,7 +164,9 @@ export const ContinueListening: FC<{ menu?: () => MenuItem[] }> = ({ menu }) => 
         },
       },
       download: {
-        label: t('library.select.download'),
+        label: device.remote
+          ? t('destination.saveOn', { name: device.name || t('destination.app') })
+          : t('library.select.download'),
         icon: Download,
         run: async () => {
           const queued = await done(
@@ -212,7 +216,7 @@ export const ContinueListening: FC<{ menu?: () => MenuItem[] }> = ({ menu }) => 
           },
         ],
         save: [pickMenuItem(own.markPlayed)],
-        keep: [pickMenuItem(own.download), pickMenuItem(own.pin)],
+        keep: [device.available && pickMenuItem(own.download), pickMenuItem(own.pin)],
         remove: [pickMenuItem(own.removeFromLibrary), pickMenuItem(own.remove)],
       }),
       t,
@@ -248,7 +252,7 @@ export const ContinueListening: FC<{ menu?: () => MenuItem[] }> = ({ menu }) => 
           actions={[
             shared.remove,
             shared.markPlayed,
-            shared.download,
+            ...(device.available ? [shared.download] : []),
             shared.pin,
             shared.removeFromLibrary,
           ]}

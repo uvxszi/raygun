@@ -48,6 +48,7 @@ import type { SourcesView } from '../sources/sourcesMemory';
 import { AddonItem, AddonSuggestions } from '../watch/AddonRows';
 import { useSetAddonEnabled, useSetAddonOrder, useStremioAddons } from '../watch/useStremio';
 import { PageHeader } from './PageHeader';
+import { SourceBadge } from '../extensions/SourceStatus';
 import { originLabel } from '../extensions/originLabel';
 
 /** Connections to servers are extensions too; they're listed as servers. */
@@ -88,6 +89,7 @@ const ExtensionRow: FC<{
           <span className="flex flex-wrap items-baseline gap-x-2">
             <span className="font-medium">{extension.name}</span>
             <span className="text-muted text-xs">{extension.version}</span>
+            <SourceBadge id={extension.id} provides={extension.provides} />
             <span className="bg-surface text-muted rounded px-1.5 text-[10px] font-semibold tracking-wide uppercase">
               {originLabel(extension, t)}
             </span>

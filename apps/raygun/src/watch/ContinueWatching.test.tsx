@@ -312,6 +312,19 @@ describe('Continue watching', () => {
     );
   });
 
+  it('gives a video without a page a single keyboard-accessible resume action', async () => {
+    const user = userEvent.setup();
+    const standalone = { ...LINK, link: false };
+    const row = await mountRow([standalone]);
+    const resume = within(card(row, standalone.title)).getByRole('button', {
+      name: 'Resume film.mp4',
+    });
+    expect(within(resume).queryByRole('button')).toBeNull();
+    resume.focus();
+    await user.keyboard('{Enter}');
+    await waitFor(() => expect(commands.videoResume).toHaveBeenCalledWith(standalone.key));
+  });
+
   it("opens a title's page or a link's from the card itself", async () => {
     const user = userEvent.setup();
     const row = await mountRow([MOVIE, LINK]);
@@ -321,6 +334,7 @@ describe('Continue watching', () => {
       '/watch/title?type=movie&id=tt9',
     );
     const linkCard = within(card(row, 'film.mp4')).getByTestId('continue-card');
+    expect(within(linkCard).queryByRole('button')).toBeNull();
     expect(linkCard.getAttribute('href')).toMatch(/^\/watch\/link\?key=/);
     expect(new URLSearchParams(linkCard.getAttribute('href')!.split('?')[1]).get('key')).toBe(
       LINK.key,

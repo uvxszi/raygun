@@ -1908,6 +1908,80 @@ pub struct SpokenItem {
     pub author: Option<String>,
 }
 
+/// Spoken audio preferences for this show on this device. The fallback rate is shared by
+/// podcasts and books and never changes the music player's remembered rate.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct SpokenOptions {
+    pub rewind_seconds: u32,
+    pub intro_seconds: u32,
+    pub outro_seconds: u32,
+    pub auto_download: bool,
+    pub keep_downloads: u32,
+    pub default_speed: Option<f64>,
+}
+
+impl Default for SpokenOptions {
+    fn default() -> Self {
+        Self {
+            rewind_seconds: 0,
+            intro_seconds: 0,
+            outro_seconds: 0,
+            auto_download: false,
+            keep_downloads: 5,
+            default_speed: None,
+        }
+    }
+}
+
+/// A linked browser resolves native IDs without ever changing the app's player.
+#[derive(Debug, Clone, Serialize, Deserialize, Type)]
+#[serde(
+    tag = "kind",
+    rename_all = "camelCase",
+    rename_all_fields = "camelCase"
+)]
+pub enum SpokenRequest {
+    Episode {
+        episode_id: String,
+    },
+    /// A bookmark in a book continues through the remaining chapters.
+    Bookmark {
+        episode_id: String,
+    },
+    Audiobook {
+        id: String,
+        chapter_id: Option<String>,
+    },
+    Picks {
+        picks: PodcastPicks,
+    },
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct SpokenEntry {
+    pub item: QueueItemInput,
+    pub spoken: SpokenItem,
+    pub resume_ms: f64,
+    pub speed: Option<f64>,
+    pub options: SpokenOptions,
+}
+
+/// Session-only source timing. Contains no request text, addresses or response bodies.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct SourceCallStats {
+    pub provider_id: String,
+    pub calls: u32,
+    pub failures: u32,
+    pub response_ms: u32,
+    pub last_success_at: Option<f64>,
+    pub last_failure_at: Option<f64>,
+    pub failure_kind: Option<String>,
+    pub via_relay: bool,
+}
+
 /// What a video's subtitles are translated from: the lines of a subtitle track as the player
 /// shows them, or the video's AI subtitles, followed while they're being made.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Type)]
@@ -3858,13 +3932,18 @@ pub enum MediaSource {
         url: String,
         /// The directory's id for the station, and the provider that listed it: it hears when
         /// the station plays (`played`).
-        #[serde(default)]
+        #[serde(default, skip_serializing_if = "Option::is_none")]
         station_id: Option<String>,
-        #[serde(default)]
+        #[serde(default, skip_serializing_if = "Option::is_none")]
         provider_id: Option<String>,
         /// The station's own website.
-        #[serde(default)]
+        #[serde(default, skip_serializing_if = "Option::is_none")]
         homepage: Option<String>,
+        /// Some directories know the stream is HLS even without a .m3u8 suffix.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        hls: bool,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        alternates: Vec<RadioStream>,
     },
 }
 
@@ -4034,6 +4113,9 @@ pub struct PlaybackState {
     /// The live station dropped and is being connected again.
     #[serde(default)]
     pub reconnecting: bool,
+    /// Scheduled wait before the next live connection attempt.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reconnect_after_ms: Option<f64>,
 }
 
 /// The sleep timer (M46.8).
@@ -6687,6 +6769,11 @@ pub struct WebsiteDownload {
     pub mime: Option<String>,
     /// The site it came from (its host).
     pub site: Option<String>,
+    /// Original web page. A temporary blob can be downloaded again there.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub page_url: Option<String>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub page_only: bool,
     pub state: WebsiteDownloadState,
     pub done_bytes: f64,
     pub total_bytes: Option<f64>,
@@ -7341,9 +7428,10 @@ pub const LAYOUT_AUDIO_VIEWS: [(&str, bool); 9] = [
     ("artists", true),
     ("tracks", true),
 ];
-pub const LAYOUT_HOME_SECTIONS: [(&str, bool); 23] = [
+pub const LAYOUT_HOME_SECTIONS: [(&str, bool); 24] = [
     // "Get started" (M46.37): shown while nothing is under way; closing it hides it.
     ("getStarted", true),
+    ("continueAll", true),
     ("continueWatching", true),
     ("continueReading", true),
     ("continueListening", true),
@@ -9122,6 +9210,9 @@ pub struct EpisodeDownload {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Type)]
 #[serde(rename_all = "camelCase")]
 pub struct PodcastEpisode {
+    /// Kept for its progress after disappearing from the feed.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub unlisted: bool,
     pub id: String,
     pub podcast_id: String,
     pub podcast_title: String,
@@ -9306,6 +9397,14 @@ pub struct PodcastSearchResult {
 
 // ---- Internet radio (`radio.directory`) ----
 
+/// Another endpoint for the same live programme.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct RadioStream {
+    pub url: String,
+    pub hls: bool,
+}
+
 /// A radio station a directory lists. It plays as a live queue item (`MediaSource::Station`).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Type)]
 #[serde(rename_all = "camelCase")]
@@ -9331,6 +9430,8 @@ pub struct RadioStation {
     pub bitrate_kbps: Option<u32>,
     /// The stream is an HLS playlist.
     pub hls: bool,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub alternates: Vec<RadioStream>,
     pub votes: Option<u32>,
     pub clicks: Option<u32>,
 }
@@ -9340,9 +9441,11 @@ impl RadioStation {
     pub fn source(&self) -> MediaSource {
         MediaSource::Station {
             url: self.url.clone(),
-            station_id: Some(self.id.clone()),
-            provider_id: Some(self.provider_id.clone()),
+            station_id: (!self.id.is_empty()).then(|| self.id.clone()),
+            provider_id: (!self.provider_id.is_empty()).then(|| self.provider_id.clone()),
             homepage: self.homepage.clone(),
+            hls: self.hls,
+            alternates: self.alternates.clone(),
         }
     }
 

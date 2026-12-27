@@ -32,6 +32,16 @@ type WebWindow = Window & {
 /** What a failed command rejects with: Rust's errors are strings. */
 const asError = (error: unknown) => {
   if (typeof error === 'string') return error;
+  // Sandbox failures arrive as ordinary Errors with their provider's explanation. A runtime
+  // exception thrown here by the browser core is an app failure, even on a source screen.
+  if (
+    (error instanceof TypeError ||
+      error instanceof ReferenceError ||
+      error instanceof RangeError ||
+      error instanceof SyntaxError) &&
+    !/fetch|network|load failed/i.test(error.message)
+  )
+    return '[raygun:internal]' + error.name + ' ' + error.message;
   if (error instanceof Error) return error.message;
   return String(error);
 };

@@ -74,6 +74,25 @@ describe("Home's Continue rows: one item's menu and holding", () => {
     AppShellWrapper.seedCore();
   });
 
+  it('combines formats by activity, filters and resumes the right episode', async () => {
+    const user = userEvent.setup();
+    commands.continueReading.mockResolvedValue(ok(reading));
+    commands.podcastContinueListening.mockResolvedValue(ok([{ ...episode, listenedAt: 9 }]));
+    commands.historyRecent.mockResolvedValue(ok([{ track: saved('Sinnerman'), playedAt: 8 }]));
+    await AppShellWrapper.mount('/');
+    const row = await screen.findByTestId('continue-all');
+    await within(row).findByRole('button', { name: 'Comics' });
+    expect(
+      within(row)
+        .getAllByRole('button', { name: /^Resume / })
+        .map((btn) => btn.getAttribute('aria-label')),
+    ).toEqual(['Resume Episode Seven', 'Resume Sinnerman', 'Resume Frieren', 'Resume Dracula']);
+    await user.click(within(row).getByRole('button', { name: 'Podcasts' }));
+    expect(within(row).queryByText('Sinnerman')).not.toBeInTheDocument();
+    await user.click(within(row).getByRole('button', { name: 'Resume Episode Seven' }));
+    await waitFor(() => expect(commands.podcastPlay).toHaveBeenCalledWith('e7'));
+  });
+
   it('takes one episode or one book out of Continue listening from its menu', async () => {
     const user = userEvent.setup();
     commands.podcastContinueListening.mockResolvedValue(ok([book, episode]));
@@ -151,10 +170,11 @@ describe("Home's Continue rows: one item's menu and holding", () => {
     await user.keyboard('{Escape}');
 
     await user.click(within(recent).getByRole('button', { name: 'More for Feeling Good' }));
-    await user.click(await screen.findByRole('button', { name: 'Remove from Recently played' }));
-    await waitFor(() =>
-      expect(commands.historyRemove).toHaveBeenCalledWith(['nina simone|feeling good']),
-    );
+    await user.click(await screen.findByRole('button', { name: 'Hide until played again' }));
+    expect(commands.historyRemove).not.toHaveBeenCalled();
+    await waitFor(() => expect(within(recent).queryByText('Feeling Good')).toBeNull());
+    await user.click(await screen.findByRole('button', { name: 'Undo' }));
+    expect(await within(recent).findByText('Feeling Good')).toBeInTheDocument();
   });
 });
 
@@ -248,11 +268,12 @@ describe("Home's Continue rows: picking and the bar", () => {
     const recent = await screen.findByTestId('recently-played');
     await user.click(await within(recent).findByRole('checkbox', { name: 'Pick Feeling Good' }));
     await user.click(
-      await within(recent).findByRole('button', { name: 'Remove from Recently played' }),
+      await within(recent).findByRole('button', { name: 'Hide until played again' }),
     );
-    await waitFor(() =>
-      expect(commands.historyRemove).toHaveBeenCalledWith(['nina simone|feeling good']),
-    );
+    expect(commands.historyRemove).not.toHaveBeenCalled();
+    await waitFor(() => expect(within(recent).queryByText('Feeling Good')).toBeNull());
+    await user.click(await screen.findByRole('button', { name: 'Undo' }));
+    expect(await within(recent).findByText('Feeling Good')).toBeInTheDocument();
     expect(commands.collectionPlay).not.toHaveBeenCalled();
   });
 });

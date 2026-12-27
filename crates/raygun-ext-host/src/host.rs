@@ -1308,10 +1308,14 @@ impl ExtensionHost {
     ) -> Result<serde_json::Value, CallError> {
         match tokio::time::timeout(limit, self.call(provider, method, args)).await {
             Ok(answer) => answer,
-            Err(_) => Err(CallError::Timeout {
-                name: self.provider_name(provider),
-                after: limit,
-            }),
+            Err(_) => {
+                let error = CallError::Timeout {
+                    name: self.provider_name(provider),
+                    after: limit,
+                };
+                self.shared.health.observe(provider, Err(&error), limit);
+                Err(error)
+            }
         }
     }
 
@@ -1340,6 +1344,7 @@ impl ExtensionHost {
                 reason: need_reason(&need),
             });
         }
+        let started = std::time::Instant::now();
         let (reply, answer) = oneshot::channel();
         self.shared.lanes[lane]
             .send(Request::Call {
@@ -1350,6 +1355,9 @@ impl ExtensionHost {
             })
             .map_err(|_| CallError::HostStopped)?;
         let answer = answer.await.unwrap_or(Err(CallError::HostStopped));
+        self.shared
+            .health
+            .observe(provider, answer.as_ref().map(|_| ()), started.elapsed());
         // The source said so itself (`raygun.needsSetup`, a server refusing its sign-in).
         if let Err(CallError::NeedsSetup { reason, .. }) = &answer {
             self.note_refused(extension_id, reason);

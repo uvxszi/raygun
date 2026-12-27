@@ -201,10 +201,23 @@ pub async fn sync_episodes(
     episodes: &[EpisodeFields],
     now_ms: i64,
 ) -> Result<usize, DbError> {
+    Ok(sync_episodes_added(db, podcast_id, episodes, now_ms)
+        .await?
+        .len())
+}
+
+/// Also returns the IDs inserted by this transaction, so auto-download never mistakes a
+/// metadata update or a previous refresh for a new episode.
+pub async fn sync_episodes_added(
+    db: &Db,
+    podcast_id: &str,
+    episodes: &[EpisodeFields],
+    now_ms: i64,
+) -> Result<Vec<String>, DbError> {
     let stamp = db.tick();
     let device = db.device_id().to_string();
     let mut transaction = db.pool().begin().await?;
-    let mut added = 0;
+    let mut added = Vec::new();
     for episode in episodes {
         let existing: Option<String> = sqlx::query(
             "SELECT id FROM podcast_episode WHERE podcast_id = ?1 AND guid = ?2 AND deleted = 0",
@@ -214,8 +227,11 @@ pub async fn sync_episodes(
         .fetch_optional(&mut *transaction)
         .await?
         .map(|row| row.get("id"));
-        added += usize::from(existing.is_none());
-        let id = existing.unwrap_or_else(|| Uuid::now_v7().to_string());
+        let id = existing.unwrap_or_else(|| {
+            let id = Uuid::now_v7().to_string();
+            added.push(id.clone());
+            id
+        });
         // `state_found_at` is set on insert only.
         sqlx::query(
             "INSERT INTO podcast_episode (id, podcast_id, guid, remote_title, remote_description,

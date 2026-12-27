@@ -39,11 +39,13 @@ import {
 import { memo, useCallback, useMemo, useState } from 'react';
 import type { CSSProperties, FC, ReactNode } from 'react';
 import { useTranslation } from 'react-i18next';
+import { receipt, useDownloadFilter } from '../downloads/recentDownloads';
 
 import { TrackMoreButton } from '../collections/TrackMoreButton';
 import { playCollection } from '../collections/useCollections';
 import { StopDownloadButton } from '../downloads/StopDownload';
 import { Artwork } from '../library/Artwork';
+import { useLinkedDownloadLabel } from '../lib/useDownloadDevice';
 import { useSettings } from '../settings/useSettings';
 import { SelectButton } from '../shell/BulkSwitch';
 import { ConfirmButton } from '../shell/ConfirmButton';
@@ -631,13 +633,18 @@ const ForgetBar: FC<{
  */
 export const SongDownloadsList: FC<{ compact?: boolean }> = ({ compact = false }) => {
   const { t, i18n } = useTranslation();
+  const linkedLabel = useLinkedDownloadLabel();
   const downloads = useSongDownloads();
   const paused = useSongDownloadsPaused().data ?? false;
   const { setPaused, retryFailed, removeMany, check, redownload, forget } =
     useSongDownloadActions();
   const [saving, setSaving] = useState<string[] | null>(null);
   const [allDone, setAllDone] = useState(false);
-  const items = useMemo(() => downloads.data ?? [], [downloads.data]);
+  const dismissed = useDownloadFilter();
+  const items = useMemo(
+    () => (downloads.data ?? []).filter((item) => !dismissed.has(receipt.song(item))),
+    [downloads.data, dismissed],
+  );
   const { running, queued, failed, attention, done } = useMemo(() => sectionsOf(items), [items]);
   // Every row shown can be picked; saved songs are counted apart (their files can go too).
   const savedIds = useMemo(
@@ -813,12 +820,12 @@ export const SongDownloadsList: FC<{ compact?: boolean }> = ({ compact = false }
           search={{ tab: 'music' }}
           className="text-muted hover:text-foreground self-start px-2 text-sm"
         >
-          {t('songs.onDevice', { songs: doneLine })}
+          {linkedLabel ? `${linkedLabel} · ${doneLine}` : t('songs.onDevice', { songs: doneLine })}
         </Link>
       )}
       {(done.length > 0 || attention.length > 0) && !compact && (
         <Group
-          label={t('songs.sections.done')}
+          label={linkedLabel ?? t('songs.sections.done')}
           count={done.length}
           aside={
             <span className="text-muted ml-auto flex items-center gap-1 text-xs">

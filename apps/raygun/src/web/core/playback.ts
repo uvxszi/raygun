@@ -17,10 +17,18 @@ import { uuidV7Of } from './context';
 import type { CoreContext } from './context';
 import { PlaybackCore, isLive } from './playbackCore';
 import type { Effect } from './playbackCore';
+import type { Origin, SpokenLinks } from './spokenLinks';
 
 /** What a song plays from, once found. */
 export type Found =
-  | { kind: 'url'; url: string; onDevice?: boolean; label?: string | null; hls?: boolean }
+  | {
+      kind: 'url';
+      url: string;
+      release?: () => void;
+      onDevice?: boolean;
+      label?: string | null;
+      hls?: boolean;
+    }
   | { kind: 'youTube'; videoId: string }
   | { kind: 'error'; message: string };
 
@@ -32,6 +40,7 @@ const LAST_PLAYED = 'playback.lastPlayed';
 const SAVE_EVERY_MS = 5_000;
 
 type LastPlayed = {
+  origins?: Array<Origin | null>;
   items: QueueItemInput[];
   order: number[];
   current: number;
@@ -119,6 +128,7 @@ export const queueInputOf = (track: TrackInput): QueueItemInput => {
 };
 
 export type PlaybackDeps = {
+  spokenLinks?: SpokenLinks;
   find: Finder;
   settings: () => Settings;
   /** A song counted as played (history). */
@@ -148,6 +158,7 @@ const namesHls = (url: string) => {
 export class PlaybackService {
   readonly core: PlaybackCore;
   private readonly plays = new PlayCounter();
+  private releaseUrl?: () => void;
   private armed: PlayContext | null = null;
   private sleepTimer: ReturnType<typeof setTimeout> | null = null;
   private watchTimer: ReturnType<typeof setInterval> | null = null;
@@ -171,6 +182,8 @@ export class PlaybackService {
   }
 
   stop() {
+    this.releaseUrl?.();
+    this.releaseUrl = undefined;
     if (this.watchTimer !== null) clearInterval(this.watchTimer);
     this.watchTimer = null;
     if (this.sleepTimer !== null) clearTimeout(this.sleepTimer);
@@ -298,6 +311,10 @@ export class PlaybackService {
     if (!this.deps.settings().resumeOnStart || this.core.currentItem()) return;
     const saved = this.context.meta<LastPlayed>(LAST_PLAYED);
     if (!saved || saved.items.length === 0) return;
+    saved.origins?.forEach((origin, index) => {
+      const item = saved.items[index];
+      if (origin && item) this.deps.spokenLinks?.attach(item.source, origin);
+    });
     this.apply(
       this.core.restore(
         saved.items,
@@ -322,6 +339,10 @@ export class PlaybackService {
           void this.load(effect);
           break;
         case 'engine':
+          if (effect.command.type === 'stop') {
+            this.releaseUrl?.();
+            this.releaseUrl = undefined;
+          }
           this.context.emit('engineCommandEvent', effect.command);
           break;
         case 'stateChanged':
@@ -355,7 +376,12 @@ export class PlaybackService {
       found = { kind: 'error', message: error instanceof Error ? error.message : String(error) };
     }
     // A newer load took over while this one was found.
-    if (loadId !== this.core.currentLoadId) return;
+    if (loadId !== this.core.currentLoadId) {
+      if (found.kind === 'url') found.release?.();
+      return;
+    }
+    this.releaseUrl?.();
+    this.releaseUrl = found.kind === 'url' ? found.release : undefined;
     const autoplay = this.core.playsWhenFound();
     const volume = this.core.state().volume;
     switch (found.kind) {
@@ -416,7 +442,9 @@ export class PlaybackService {
       if (queueChanged) this.context.setMeta(LAST_PLAYED, undefined);
       return;
     }
+    const origins = queue.items.map((item) => this.deps.spokenLinks?.origin(item.source) ?? null);
     const saved: LastPlayed = {
+      ...(origins.some(Boolean) ? { origins } : {}),
       items: queue.items.map(inputOf),
       order: queue.order,
       current: queue.order[place.cursor] ?? 0,

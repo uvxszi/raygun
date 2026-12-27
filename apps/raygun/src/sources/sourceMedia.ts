@@ -57,6 +57,7 @@ export const mediaOfKind = (kind: string): SourceMedia => {
   if (
     kind.startsWith('music.') ||
     kind.startsWith('podcast.') ||
+    kind.startsWith('radio.') ||
     kind.startsWith('audiobook.') ||
     kind === 'lyrics'
   ) {

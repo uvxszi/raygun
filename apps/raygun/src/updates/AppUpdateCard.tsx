@@ -61,7 +61,7 @@ export const AppUpdateCard: FC = () => {
   const status =
     info.available && info.latest
       ? t('updater.available', { latest: info.latest, current: info.current })
-      : info.latest
+      : info.latest && !info.message
         ? t('updater.newest', { current: info.current })
         : t('updater.notChecked', { current: info.current });
 

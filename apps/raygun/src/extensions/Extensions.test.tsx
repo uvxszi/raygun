@@ -137,6 +137,33 @@ describe('Extensions', () => {
     expect(screen.getByLabelText('Sort stations by')).toHaveValue('popularity');
   });
 
+  it('shows session activity and refreshes it without calling the source', async () => {
+    commands.extensionsList.mockResolvedValue(ok([extension()]));
+    commands.extensionDiagnostics.mockResolvedValueOnce(
+      ok([
+        {
+          providerId: 'dev.example.radio/stations',
+          calls: 4,
+          failures: 1,
+          responseMs: 350,
+          lastSuccessAt: 1000,
+          lastFailureAt: 2000,
+          failureKind: 'timeout',
+          viaRelay: false,
+        },
+      ]),
+    );
+    await AppShellWrapper.mount('/extensions/detail?id=dev.example.radio');
+    const area = within(await screen.findByRole('region', { name: 'Source activity' }));
+    expect(await area.findByText('350 ms')).toBeInTheDocument();
+    expect(area.getByText('1 of 4')).toBeInTheDocument();
+    expect(area.getByText(new Date(1000).toLocaleString())).toBeInTheDocument();
+    expect(area.getByText(/Radio Stations.*time/i)).toBeInTheDocument();
+    await userEvent.click(area.getByRole('button', { name: 'Refresh activity' }));
+    expect(await area.findByText(/No requests recorded/)).toBeInTheDocument();
+    expect(commands.extensionDiagnostics).toHaveBeenLastCalledWith('dev.example.radio');
+  });
+
   it('saves each kind of setting', async () => {
     commands.extensionsList.mockResolvedValue(ok([extension()]));
     // Rust answers with the reloaded list.

@@ -413,6 +413,11 @@ export const bindingsMock = {
     trackFoundSource: vi.fn(),
     trackImportStatus: vi.fn(),
     spokenItem: vi.fn(),
+    spokenResolve: vi.fn(),
+    spokenSavePosition: vi.fn(),
+    spokenOptions: vi.fn(),
+    spokenSetOptions: vi.fn(),
+    spokenPlayFrom: vi.fn(),
     captions: vi.fn(),
     captionsVideoTranscribe: vi.fn(),
     captionsVideoMake: vi.fn(),
@@ -573,6 +578,7 @@ export const bindingsMock = {
     libraryPlay: vi.fn(),
     playbackReplace: vi.fn(),
     extensionsList: vi.fn(),
+    extensionDiagnostics: vi.fn(),
     extensionsNeedingSetup: vi.fn(),
     extensionsReload: vi.fn(),
     extensionClearData: vi.fn(),
@@ -877,6 +883,9 @@ export const bindingsMock = {
     websiteDownloads: vi.fn(),
     websiteDownloadCancel: vi.fn(),
     websiteDownloadRetry: vi.fn(),
+    websiteDownloadRedownload: vi.fn(),
+    websiteDownloadClear: vi.fn(),
+    websiteDownloadPage: vi.fn(),
     websiteDownloadRemove: vi.fn(),
     websiteDownloadOpen: vi.fn(),
     websiteDownloadReveal: vi.fn(),
@@ -1280,6 +1289,21 @@ export const seedBindings = () => {
   commands.trackFoundSource.mockResolvedValue(ok(null));
   commands.trackImportStatus.mockResolvedValue(ok({ imported: false, unavailable: false }));
   commands.spokenItem.mockResolvedValue(ok(null));
+  commands.extensionDiagnostics.mockResolvedValue(ok([]));
+  commands.spokenResolve.mockResolvedValue(ok([]));
+  commands.spokenSavePosition.mockResolvedValue(ok(null));
+  commands.spokenOptions.mockResolvedValue(
+    ok({
+      rewindSeconds: 0,
+      introSeconds: 0,
+      outroSeconds: 0,
+      autoDownload: false,
+      keepDownloads: 5,
+      defaultSpeed: null,
+    }),
+  );
+  commands.spokenSetOptions.mockResolvedValue(ok(null));
+  commands.spokenPlayFrom.mockResolvedValue(ok(null));
   commands.captionsTranscribe.mockResolvedValue(ok(null));
   commands.captionsStop.mockResolvedValue(null);
   commands.captionsClear.mockResolvedValue(ok(null));
@@ -1840,6 +1864,9 @@ export const seedBindings = () => {
   commands.websiteBookmarks.mockResolvedValue(ok([]));
   commands.websiteDownloads.mockResolvedValue([]);
   commands.websiteDownloadCancel.mockResolvedValue(null);
+  commands.websiteDownloadRedownload.mockResolvedValue(ok('repeat'));
+  commands.websiteDownloadClear.mockResolvedValue(1);
+  commands.websiteDownloadPage.mockResolvedValue(ok(null));
   for (const command of [
     commands.websiteEdit,
     commands.websiteRemove,

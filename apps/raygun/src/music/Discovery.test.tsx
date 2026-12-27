@@ -142,6 +142,50 @@ describe('Music discovery', () => {
     );
   });
 
+  it('plays a fast answer immediately and appends late tracks in the same order on Show all', async () => {
+    const user = userEvent.setup();
+    commands.musicCharts.mockResolvedValue(
+      ok({ charts: [CHARTS[0]!, chart('dev.archive', 'Archive', 'slow')], errors: [] }),
+    );
+    let answer!: () => void;
+    commands.musicChart.mockImplementation(async (_provider, id) =>
+      id === 'slow'
+        ? await new Promise((resolve) => {
+            answer = () => resolve(ok([song('Slow', 'Late')]));
+          })
+        : ok([song('Fast', 'Early'), song('Second', 'Early')]),
+    );
+    await AppShellWrapper.mount('/');
+    const row = await screen.findByRole('region', { name: 'Popular now' });
+    expect(await within(row).findByRole('button', { name: 'Play Second' })).toBeVisible();
+    answer();
+    await within(row).findByRole('button', { name: 'Play Slow' });
+    expect(
+      within(row)
+        .getAllByTestId('chart-song')
+        .map((card) => card.getAttribute('aria-label')),
+    ).toEqual(['Play Fast', 'Play Second', 'Play Slow']);
+    await user.click(within(row).getByRole('link', { name: 'Show all of Popular now' }));
+    const page = await screen.findByTestId('music-chart-page');
+    expect(
+      within(page)
+        .getAllByRole('listitem')
+        .map((li) => li.textContent),
+    ).toEqual([
+      expect.stringContaining('Fast'),
+      expect.stringContaining('Second'),
+      expect.stringContaining('Slow'),
+    ]);
+    await user.click(within(page).getByRole('button', { name: 'Archive' }));
+    expect(within(page).getAllByRole('listitem')).toHaveLength(1);
+    await user.click(within(page).getByRole('button', { name: 'Choose sources' }));
+    await user.click(await screen.findByRole('checkbox', { name: /Archive/ }));
+    await user.click(screen.getByRole('button', { name: 'Done' }));
+    await vi.waitFor(() => expect(within(page).getAllByRole('listitem')).toHaveLength(2));
+    expect(within(page).queryByText('Slow')).toBeNull();
+    localStorage.removeItem('raygun.chart.sources.popularMusic');
+  });
+
   it('points Browse all to the extensions without a chart source', async () => {
     commands.musicCharts.mockResolvedValue(ok({ charts: [], errors: [] }));
     await AppShellWrapper.mount('/browse');

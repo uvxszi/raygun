@@ -832,6 +832,15 @@ impl<R: Runtime> NativeAudio<R> {
         self.run::<serde_json::Value>("restartApp", ()).map(|_| ())
     }
 
+    /// Only a confirmed absence counts. An inaccessible provider is inconclusive.
+    #[cfg(target_os = "android")]
+    pub fn saved_missing(&self, uri: &str) -> bool {
+        self.run::<serde_json::Value>("savedMissing", serde_json::json!({ "uri": uri }))
+            .ok()
+            .and_then(|answer| answer.get("missing")?.as_bool())
+            .unwrap_or(false)
+    }
+
     /// Deletes a saved file. Blocking.
     #[cfg(target_os = "android")]
     pub fn delete_file(&self, uri: &str) -> Result<(), String> {

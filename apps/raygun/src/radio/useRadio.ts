@@ -4,6 +4,7 @@ import { useInfiniteQuery, useQuery } from '@tanstack/react-query';
 
 import { unwrapResult } from '../lib/commandResult';
 import { rememberPlay } from '../music/playContext';
+import { streamKey, withBackups } from './stations';
 
 const RADIO = ['radio'] as const;
 
@@ -29,14 +30,16 @@ export const useStations = (list: RadioList, value = '', enabled = true) => {
 /** Every station the pages so far hold, each once (by its stream). */
 export const stationsOf = (pages: { stations: RadioStation[] }[] | undefined): RadioStation[] => {
   const seen = new Set<string>();
-  return (pages ?? [])
-    .flatMap((page) => page.stations)
-    .filter((station) => {
-      const key = station.url.toLowerCase();
-      if (seen.has(key)) return false;
-      seen.add(key);
-      return true;
-    });
+  return withBackups(
+    (pages ?? [])
+      .flatMap((page) => page.stations)
+      .filter((station) => {
+        const key = streamKey(station.url);
+        if (seen.has(key)) return false;
+        seen.add(key);
+        return true;
+      }),
+  );
 };
 
 /** The countries, languages or tags stations are listed by. */
@@ -64,8 +67,10 @@ export const stationTrack = (station: RadioStation): TrackInput => ({
   source: {
     kind: 'station',
     url: station.url,
-    stationId: station.id,
-    providerId: station.providerId,
+    stationId: station.id || null,
+    providerId: station.providerId || null,
+    ...(station.hls ? { hls: true } : {}),
+    ...(station.alternates?.length ? { alternates: station.alternates } : {}),
     homepage: station.homepage ?? null,
   },
 });

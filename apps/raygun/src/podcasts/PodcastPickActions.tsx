@@ -1,3 +1,4 @@
+import { useDownloadDevice } from '../lib/useDownloadDevice';
 import { commands } from '@raygun/bindings';
 import type { PodcastPicks } from '@raygun/bindings';
 import {
@@ -39,6 +40,7 @@ export const PodcastPickActions: FC<{
   onDone: () => void;
 }> = ({ picks, books = false, onDone }) => {
   const { t } = useTranslation();
+  const device = useDownloadDevice();
   const rail = useRail();
   const action = usePodcastPicksAction();
   const bar = useDragScroll<HTMLDivElement>();
@@ -118,16 +120,26 @@ export const PodcastPickActions: FC<{
       {button(t(books ? 'audiobooks.markUnfinished' : 'podcasts.markUnplayed'), CircleDashed, () =>
         mark(false),
       )}
-      {button(t('library.select.download'), Download, download)}
-      <ConfirmButton
-        label={t('podcasts.removeDownloads')}
-        confirm={t('podcasts.removeDownloadConfirm')}
-        icon={Trash2}
-        iconSize={20}
-        disabled={action.isPending}
-        onConfirm={removeDownloads}
-        idleClassName="hover:bg-background size-9"
-      />
+      {device.available && (
+        <>
+          {button(
+            device.remote
+              ? t('destination.saveOn', { name: device.name || t('destination.app') })
+              : t('library.select.download'),
+            Download,
+            download,
+          )}
+          <ConfirmButton
+            label={t('podcasts.removeDownloads')}
+            confirm={t('podcasts.removeDownloadConfirm')}
+            icon={Trash2}
+            iconSize={20}
+            disabled={action.isPending}
+            onConfirm={removeDownloads}
+            idleClassName="hover:bg-background size-9"
+          />
+        </>
+      )}
       {shows.length > 0 && (
         <>
           {button(

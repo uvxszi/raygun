@@ -18,6 +18,9 @@ import { useOfflineItem } from '../network/useNetworkMode';
 import { useIncognitoItem } from '../privacy/useIncognito';
 import { HomeCarousel, HomeSection } from '../home/HomeSection';
 import { useHomeRowActions } from '../home/homeRows';
+import { ContinueAll } from '../home/ContinueAll';
+import { SEPARATE_CONTINUE, useContinueAll } from '../home/useContinueAll';
+import { StartPicks } from '../home/StartPicks';
 import { QuickAccessSection } from '../home/QuickAccessSection';
 import { ContinueReadingRow } from '../home/ContinueReadingRow';
 import { RecentlyPlayedRow } from '../home/RecentlyPlayedRow';
@@ -97,6 +100,7 @@ const GetStarted: FC = () => {
         <X aria-hidden size={18} />
       </button>
       <h2 className="pr-10 text-lg font-semibold">{t('home.startTitle')}</h2>
+      <StartPicks />
       <div className="flex flex-wrap gap-2">
         <Link
           to="/browse"
@@ -230,11 +234,16 @@ export const HomePage: FC = () => {
   const incognitoItem = useIncognitoItem();
   const offlineItem = useOfflineItem();
   const layout = useLayout();
+  const visible = new Set(
+    layout.homeSections.filter((item) => item.visible).map((item) => item.id),
+  );
+  const resume = useContinueAll(visible);
   const watching = useContinueWatching();
   const history = useHistory(HOME_HISTORY_LIMIT);
   const manga = useMangaLibrary('manga');
   const novels = useMangaLibrary('novel');
   const nothingYet =
+    !resume.hasSpoken &&
     watching.data?.length === 0 &&
     history.data?.length === 0 &&
     !manga.data?.some((entry) => entry.lastReadAt !== null) &&
@@ -283,6 +292,9 @@ export const HomePage: FC = () => {
       {layout.homeSections
         .filter((item) => item.visible)
         .map((item) => {
+          if (item.id === 'continueAll')
+            return resume.combined ? <ContinueAll key={item.id} items={resume.choices} /> : null;
+          if (resume.combined && SEPARATE_CONTINUE.includes(item.id)) return null;
           if (item.id === 'getStarted') return nothingYet ? <GetStarted key={item.id} /> : null;
           const Section = HOME_SECTIONS[item.id];
           return Section ? <Section key={item.id} id={item.id} /> : null;

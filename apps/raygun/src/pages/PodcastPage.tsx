@@ -28,6 +28,7 @@ import { EpisodeList } from '../podcasts/EpisodeList';
 import { EpisodeOrderButton } from '../podcasts/EpisodeOrderButton';
 import { PodcastArt } from '../podcasts/PodcastArt';
 import { ShowNotes } from '../podcasts/ShowNotes';
+import { ListeningPreferences } from '../podcasts/ListeningPreferences';
 import { ShowSpeedButton } from '../podcasts/ShowSpeedButton';
 import {
   useOpenPodcastPage,
@@ -232,6 +233,7 @@ export const PodcastPage: FC = () => {
               {t(view.subscribed ? 'podcasts.subscribed' : 'podcasts.subscribe')}
             </button>
             <ShowSpeedButton id={view.id} speed={view.speed} />
+            <ListeningPreferences id={view.id} followed={view.subscribed} />
             <button
               type="button"
               aria-label={t('podcasts.refresh')}

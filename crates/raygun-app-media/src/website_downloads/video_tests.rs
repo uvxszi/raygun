@@ -48,6 +48,10 @@ async fn serve(State(asked): State<Asked>, uri: Uri, headers: HeaderMap) -> Resp
     let text = |text: &str| (StatusCode::OK, text.to_owned()).into_response();
     match path.as_str() {
         "/master.m3u8" => text(MASTER),
+        "/same.m3u8" if uri.query() == Some("quality=master") => text(
+            "#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=900000,RESOLUTION=640x360\n/same.m3u8?quality=360\n#EXT-X-STREAM-INF:BANDWIDTH=1500000,RESOLUTION=1280x720\n/same.m3u8?quality=720\n",
+        ),
+        "/same.m3u8" => text("#EXTM3U\n#EXTINF:30,\na.ts\n#EXT-X-ENDLIST\n"),
         "/dash.mpd" => text(DASH),
         "/whole.mpd" => text(WHOLE),
         "/live.m3u8" => text("#EXTM3U\n#EXTINF:4,\na.ts\n"),
@@ -107,6 +111,7 @@ async fn saved(pick: &Pick, format: Format, page: &str) -> (TempDir, remux::Prob
     let client = raygun_net::http_client().unwrap();
     let (_keep, mut cancel) = watch::channel(false);
     let video = VideoPick {
+        quality: String::new(),
         pick: pick.clone(),
         format,
         cookies: BTreeMap::new(),
@@ -184,6 +189,61 @@ async fn a_master_playlist_offers_each_size_once() {
         .unwrap();
     assert_eq!(headers[header::USER_AGENT], "Page/1");
     assert_eq!(headers[header::REFERER], format!("{at}/watch?v=1").as_str());
+}
+
+#[tokio::test]
+async fn remembered_video_settings_are_applied_only_when_available() {
+    let (at, _) = site().await;
+    let mut answer = asked(&streams(&at, &["/master.m3u8"])).await;
+    answer.customize(
+        Some((
+            "1080p".into(),
+            Format::Mp3,
+            super::super::Destination::Downloads,
+        )),
+        192,
+    );
+    assert_eq!(answer.chosen, 0);
+    assert_eq!(answer.last_format, Some(Format::Mp3));
+    assert!(
+        answer.qualities[0]
+            .formats
+            .iter()
+            .any(|f| f.label.starts_with("MP3 · about "))
+    );
+    let mut next = asked(&streams(&at, &["/master.m3u8"])).await;
+    next.customize(
+        Some((
+            "2160p".into(),
+            Format::Original,
+            super::super::Destination::Downloads,
+        )),
+        192,
+    );
+    assert_eq!(next.chosen, 1);
+    assert!(next.last_format.is_none());
+}
+
+#[tokio::test]
+async fn master_and_variants_can_differ_only_by_query() {
+    let (at, _) = site().await;
+    let answer = asked(&streams(
+        &at,
+        &[
+            "/same.m3u8?quality=360",
+            "/same.m3u8?quality=master",
+            "/same.m3u8?quality=720#video",
+        ],
+    ))
+    .await;
+    assert_eq!(
+        answer
+            .qualities
+            .iter()
+            .map(|quality| quality.label.as_str())
+            .collect::<Vec<_>>(),
+        ["720p", "360p"]
+    );
 }
 
 #[tokio::test]
@@ -271,8 +331,39 @@ async fn what_cant_be_saved_says_why() {
 }
 
 #[test]
+fn file_types_survive_codec_parameters_and_signed_addresses() {
+    assert_eq!(
+        file_extension("blob:https://example.org/1", "Video/WebM; codecs=vp9"),
+        "webm"
+    );
+    assert_eq!(
+        file_extension("https://example.org/movie.mov?sig=123#x", ""),
+        "mov"
+    );
+    assert_eq!(
+        file_extension("https://example.org/file?name=movie.mov", ""),
+        "mp4"
+    );
+}
+
+#[tokio::test]
+async fn a_feed_never_offers_an_unrelated_ad_as_the_current_clip() {
+    let (at, _) = site().await;
+    let mut ask = streams(&at, &["/ad.m3u8"]);
+    ask.seconds = Some(6.0);
+    let answer = asked(&ask).await;
+    assert!(answer.qualities.is_empty());
+    assert!(!answer.record_blocked);
+    ask.streams = streams(&at, &["/drm.m3u8", "/live.m3u8", "/ad.m3u8"]).streams;
+    let answer = asked(&ask).await;
+    assert!(answer.record_blocked);
+    assert_eq!(answer.error.as_deref(), Some(PROTECTED));
+}
+
+#[test]
 fn cookies_and_the_page_stay_with_their_sites() {
     let video = VideoPick {
+        quality: String::new(),
         pick: Pick::File {
             url: "https://cdn.example/a.mp4".into(),
             extension: "mp4".into(),
@@ -305,4 +396,46 @@ fn picks_travel_through_the_browser_unchanged() {
         serde_json::from_value(serde_json::json!({ "pick": json, "format": "mp3" })).unwrap();
     assert_eq!(back.pick, pick);
     assert_eq!(back.extension(), "mp3");
+}
+
+#[tokio::test]
+async fn a_players_verified_tracks_are_saved_together_or_as_sound() {
+    let (at, _) = site().await;
+    let bytes = std::fs::metadata(fixtures().join("plain.mp4"))
+        .unwrap()
+        .len();
+    let track = |key| Address {
+        url: format!("{at}/plain.mp4?track={key}"),
+        bytes: Some(bytes),
+        mime: "video/mp4".to_owned(),
+        ..Address::default()
+    };
+    let mut ask = VideoAsk {
+        tracks: vec![track("v")],
+        width: 640,
+        height: 360,
+        ..streams(&at, &[])
+    };
+    assert!(matches!(
+        asked(&ask).await.qualities[0].pick,
+        Pick::File { .. }
+    ));
+    ask.tracks.push(track("a"));
+    let answer = asked(&ask).await;
+    let quality = &answer.qualities[0];
+    assert_eq!(quality.bytes, Some((bytes * 2) as f64));
+    assert!(matches!(quality.pick, Pick::Tracks { .. }));
+    let (_dir, probe) = saved(&quality.pick, Format::Mp4, &at).await;
+    assert!(probe.video.is_some() && probe.audio.is_some());
+    let (_dir, probe) = saved(&quality.pick, Format::M4a, &at).await;
+    assert!(probe.video.is_none() && probe.audio.is_some());
+    // If a sound track turns out to be a segment or login page, don't offer
+    // a silent video. The browser can offer playback recording instead.
+    ask.tracks[1].bytes = Some(bytes + 1);
+    assert!(asked(&ask).await.qualities.is_empty());
+    ask.tracks[1] = address(format!("{at}/page.html"));
+    assert!(asked(&ask).await.qualities.is_empty());
+    ask.protected = true;
+    assert!(asked(&ask).await.record_blocked);
+    assert!(asked(&streams(&at, &["/drm.m3u8"])).await.record_blocked);
 }

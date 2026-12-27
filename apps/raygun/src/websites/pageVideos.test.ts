@@ -1,4 +1,7 @@
 import bridge from '../../../../crates/raygun-app-media/src/websites/page_bridge.js?raw';
+import images from '../../../../crates/raygun-app-media/src/websites/page_images.js?raw';
+import player from '../../../../crates/raygun-app-media/src/websites/page_player.js?raw';
+import sources from '../../../../crates/raygun-app-media/src/websites/page_sources.js?raw';
 import finder from '../../../../crates/raygun-app-media/src/websites/page_videos.js?raw';
 
 type Message = {
@@ -6,6 +9,7 @@ type Message = {
   frame: string;
   page: string;
   videos?: Record<string, unknown>[];
+  images?: Record<string, unknown>[];
   waiting?: boolean;
   video?: Record<string, unknown>;
   inFrame?: string | null;
@@ -36,6 +40,8 @@ describe('videos on a page', () => {
 
   beforeAll(() => {
     vi.useFakeTimers();
+    // jsdom has no canvas renderer. Cross-origin previews also return no pixels.
+    vi.spyOn(HTMLCanvasElement.prototype, 'getContext').mockReturnValue(null);
     Object.assign(window, {
       raygunBridge: {
         postMessage: (message: string) => posted.push(JSON.parse(message) as Message),
@@ -43,7 +49,7 @@ describe('videos on a page', () => {
       },
     });
     Object.assign(document, { elementsFromPoint: () => under, getAnimations: () => [] });
-    new Function(`${bridge}\n${finder}`)();
+    new Function(`${bridge}\n${images}\n${sources}\n${player}\n${finder}`)();
   });
   beforeEach(() => {
     document.body.innerHTML = '';
@@ -51,7 +57,34 @@ describe('videos on a page', () => {
     under = [];
   });
   afterAll(() => {
+    vi.restoreAllMocks();
     vi.useRealTimers();
+  });
+
+  it('keeps the current clip first and reports pause, end and resize', async () => {
+    for (let i = 0; i < 21; i++) addVideo(`<video src="/${i}.mp4"></video>`);
+    const video = addVideo('<video src="/active.mp4" title="Last"></video>', [400, 240]);
+    await vi.advanceTimersByTimeAsync(800);
+    let paused = false;
+    Object.defineProperty(video, 'paused', { get: () => paused });
+    video.dispatchEvent(new Event('play'));
+    await vi.advanceTimersByTimeAsync(800);
+    expect(last('videos')?.videos?.[0]).toMatchObject({ title: 'Last', playing: true });
+    video.getBoundingClientRect = box(1000, 500);
+    window.dispatchEvent(new Event('resize'));
+    await vi.advanceTimersByTimeAsync(800);
+    expect(last('videos')?.videos?.[0]).toMatchObject({ area: 500000, playing: true });
+    paused = true;
+    video.dispatchEvent(new Event('pause'));
+    await vi.advanceTimersByTimeAsync(800);
+    expect(last('videos')?.videos?.[0]).toMatchObject({ playing: false });
+    paused = false;
+    video.dispatchEvent(new Event('play'));
+    await vi.advanceTimersByTimeAsync(800);
+    Object.defineProperty(video, 'ended', { value: true });
+    video.dispatchEvent(new Event('ended'));
+    await vi.advanceTimersByTimeAsync(800);
+    expect(last('videos')?.videos?.[0]).toMatchObject({ playing: false });
   });
 
   it('lists a video with each file its element names', async () => {
@@ -128,6 +161,93 @@ describe('videos on a page', () => {
     under = [frame];
     touch();
     expect(last('videoTouch')?.inFrame).toBe('https://player.example.org/embed/1');
+  });
+
+  it('uses the displayed image rendition, keeping GIFs separate from videos', async () => {
+    const add = (url: string, alt: string) => {
+      const img = document.createElement('img');
+      img.src = '/placeholder.jpg';
+      img.alt = alt;
+      Object.defineProperties(img, {
+        currentSrc: { value: url },
+        naturalWidth: { value: 256 },
+        naturalHeight: { value: 128 },
+      });
+      img.getBoundingClientRect = box(128, 64);
+      document.body.append(img);
+    };
+    add('https://gallery.example.org/item.gif?original=1', 'Moving');
+    add('https://gallery.example.org/item.gif?original=1', 'Duplicate');
+    add('data:image/png;base64,AAA', 'Inline');
+    add('file:///private/photo.jpg', 'Ignored');
+    add('https://user:password@gallery.example.org/file.png', 'Ignored');
+    addVideo('<video src="/film.mp4"></video>');
+    await vi.advanceTimersByTimeAsync(800);
+    const items = last('images')?.images;
+    expect(items).toHaveLength(2);
+    expect(items?.[0]).toMatchObject({
+      image: true,
+      inline: false,
+      imageType: 'image/gif',
+      title: 'Moving',
+      sources: [{ url: 'https://gallery.example.org/item.gif?original=1' }],
+    });
+    expect(items?.[1]).toMatchObject({
+      image: true,
+      inline: true,
+      imageType: 'image/png',
+      sources: [],
+    });
+    expect(JSON.stringify(items)).not.toContain('base64,AAA');
+    expect(last('videos')?.videos).toHaveLength(1);
+    document.querySelectorAll('img').forEach((image) => image.remove());
+    await vi.advanceTimersByTimeAsync(800);
+    expect(last('images')?.images).toHaveLength(0);
+  });
+
+  it('lists single CSS gallery pictures without inventing an image for a gradient or sprite icon', async () => {
+    const gallery = (src: string, width = 180) => {
+      const el = document.createElement('div');
+      el.setAttribute('role', 'img');
+      el.setAttribute('aria-label', 'Animated gallery');
+      el.style.backgroundImage = src;
+      el.getBoundingClientRect = box(width, width);
+      document.body.append(el);
+      return el;
+    };
+    gallery('url("https://images.example.org/a.gif")');
+    gallery('url("https://images.example.org/icon.gif")', 22);
+    gallery('linear-gradient(white, black)');
+    gallery('url("https://images.example.org/one.png"), url("https://images.example.org/two.gif")');
+    const data = gallery('url("data:image/gif;base64,AAAA")');
+    await vi.advanceTimersByTimeAsync(800);
+    const items = last('images')?.images;
+    expect(items).toHaveLength(2);
+    expect(items?.[0]).toMatchObject({
+      title: 'Animated gallery',
+      imageType: 'image/gif',
+      sources: [{ url: 'https://images.example.org/a.gif' }],
+    });
+    expect(items?.[1]).toMatchObject({ inline: true, imageType: 'image/gif', sources: [] });
+    expect(JSON.stringify(items)).not.toContain('AAAA');
+    data.style.backgroundImage = 'url("https://images.example.org/new.png")';
+    window.dispatchEvent(new Event('scroll'));
+    await vi.advanceTimersByTimeAsync(800);
+    expect(last('images')?.images?.[1]?.version).not.toEqual(items?.[1]?.version);
+  });
+
+  it('refreshes a feed clip when it reuses an element on another page', async () => {
+    const video = addVideo('<video src="blob:https://player.example/123"></video>');
+    await vi.advanceTimersByTimeAsync(800);
+    const first = last('videos')?.videos?.[0];
+    window.history.replaceState({}, '', '/shorts/two');
+    video.dispatchEvent(new Event('playing'));
+    await vi.advanceTimersByTimeAsync(800);
+    const next = last('videos')?.videos?.[0];
+    expect(first?.id).toEqual(next?.id);
+    expect(first?.version).not.toEqual(next?.version);
+    expect(last('videos')?.page).toContain('/shorts/two');
+    window.history.replaceState({}, '', '/');
   });
 
   it('says a video is protected, also when it said so before it was first looked at', async () => {

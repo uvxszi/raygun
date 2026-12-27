@@ -3,6 +3,8 @@ import type { EngineCommand, PlaybackState, TrackInput } from '@raygun/bindings'
 
 import { ExtensionsService } from '../extensions/service';
 import { NOT_ON_THE_WEB } from './fallback';
+import { setRemoteState } from '../remoteState';
+import { goesToApp } from '../remote/routing';
 import { setRemoteHandler } from './index';
 import { openCore } from '../test/webCore';
 import type { TestCore } from '../test/webCore';
@@ -66,6 +68,45 @@ describe('the web core behind the bindings', () => {
     await start();
     const settings = ok(await commands.settingsUpdate({ key: 'showNsfw', value: true }));
     expect(settings.searchFilter.noAdult).toBe(true);
+  });
+
+  it('keeps stations playable and distinct across favorites, playlists and reloads', async () => {
+    const first = await start();
+    const station = (id: string) =>
+      track(`Jazz FM (${id})`, '', {
+        artist: null,
+        durationMs: null,
+        source: {
+          kind: 'station',
+          providerId: 'p',
+          stationId: id,
+          url: `https://radio.example/${id}`,
+          hls: true,
+        },
+      });
+    const london = station('London');
+    const miami = station('Miami');
+    ok(await commands.favoriteSet(london, true));
+    ok(await commands.favoriteSet(miami, true));
+    const list = ok(await commands.playlistCreate('Stations'));
+    expect(ok(await commands.playlistAdd(list.id, [london, miami], false)).added).toBe(2);
+    await start(await first.saved());
+    expect(ok(await commands.favoritesList())).toHaveLength(2);
+    ok(await commands.favoriteSet(london, false));
+    const [left] = ok(await commands.favoritesList());
+    expect(left).toMatchObject({ trackKey: 'station:id:1:p:Miami', source: miami.source });
+    expect(ok(await commands.collectionsSaves(london))).toEqual({
+      favorite: false,
+      playlistIds: [list.id],
+    });
+    expect(ok(await commands.collectionsSaves({ ...miami, title: 'Another name' }))).toEqual({
+      favorite: true,
+      playlistIds: [list.id],
+    });
+    expect(ok(await commands.playlistGet(list.id)).items.map((item) => item.track.source)).toEqual([
+      london.source,
+      miami.source,
+    ]);
   });
 
   it('keeps favorites and playlists', async () => {
@@ -140,6 +181,126 @@ describe('the web core behind the bindings', () => {
       expect(asked).toEqual(['podcast_set_subscribed', 'library_status', 'playlists_list']);
     } finally {
       setRemoteHandler(null);
+    }
+  });
+
+  it('resolves linked chapters and episodes on their app, plays here and serialises progress', async () => {
+    const { core } = await start();
+    const calls: Array<[string, Record<string, unknown>]> = [];
+    const entry = {
+      item: {
+        ...track('A chapter', 'Reader'),
+        explicit: false,
+        mediaKind: 'audio',
+        source: { kind: 'url', url: 'https://audio.test/a.mp3', headers: {} },
+      },
+      spoken: {
+        kind: 'audiobook',
+        episodeId: 'chapter',
+        podcastId: 'book',
+        show: 'Example',
+        author: 'Reader',
+      },
+      resumeMs: 42000,
+      speed: 1.5,
+      options: {
+        rewindSeconds: 10,
+        introSeconds: 0,
+        outroSeconds: 0,
+        defaultSpeed: null,
+        autoDownload: false,
+        keepDownloads: 5,
+      },
+    };
+    let release!: () => void;
+    setRemoteState({ connected: true, deviceId: 'original' });
+    setRemoteHandler((command, args) => {
+      if (!goesToApp(command)) return null;
+      calls.push([command, args]);
+      if (command === 'spoken_resolve') {
+        const answer = [structuredClone(entry)];
+        if ((args.request as { kind: string }).kind === 'bookmark') {
+          const next = structuredClone(entry);
+          next.item.title = 'Following chapter';
+          next.spoken.episodeId = 'next';
+          answer.push(next);
+        }
+        return Promise.resolve(answer);
+      }
+      if (command === 'spoken_save_position' && !release)
+        return new Promise<void>((done) => {
+          release = done;
+        });
+      return Promise.resolve(null);
+    });
+    try {
+      for (const command of [
+        'radio_play',
+        'podcast_play',
+        'podcast_queue',
+        'podcast_queue_picks',
+        'audiobook_play',
+        'spoken_play_from',
+      ])
+        expect(goesToApp(command)).toBe(false);
+      ok(await commands.audiobookPlay('book', 'chapter'));
+      expect(calls[0]).toEqual([
+        'spoken_resolve',
+        { request: { kind: 'audiobook', id: 'book', chapterId: 'chapter' } },
+      ]);
+      const item = core.playback.core.currentItem()!;
+      expect(item.title).toBe('A chapter');
+      expect(ok(await commands.spokenItem(structuredClone(item.source)))).toEqual(entry.spoken);
+      expect(core.playback.core.state()).toMatchObject({ positionMs: 42000, rate: 1.5 });
+      const loadId = core.playback.core.currentLoadId;
+      core.playback.report({ loadId, event: { type: 'playing' } });
+      core.playback.report({
+        loadId,
+        event: { type: 'progress', positionMs: 60000, durationMs: 100000 },
+      });
+      core.playback.report({
+        loadId,
+        event: { type: 'progress', positionMs: 99000, durationMs: 100000 },
+      });
+      expect(calls.slice(1)).toEqual([
+        [
+          'spoken_save_position',
+          { podcastId: 'book', episodeId: 'chapter', positionMs: 60000, finished: false },
+        ],
+      ]);
+      release();
+      await vi.waitFor(() =>
+        expect(calls[2]).toEqual([
+          'spoken_save_position',
+          expect.objectContaining({ finished: true }),
+        ]),
+      );
+      ok(await commands.podcastQueue('ep', true));
+      expect(core.playback.core.queue().items).toHaveLength(2);
+      expect(calls[3]).toEqual([
+        'spoken_resolve',
+        { request: { kind: 'episode', episodeId: 'ep' } },
+      ]);
+      ok(await commands.spokenPlayFrom('chapter', 12_000));
+      expect(calls[4]).toEqual([
+        'spoken_resolve',
+        { request: { kind: 'bookmark', episodeId: 'chapter' } },
+      ]);
+      expect(core.playback.core.state().positionMs).toBe(12_000);
+      expect(core.playback.core.queue().items.map((item) => item.title)).toEqual([
+        'A chapter',
+        'Following chapter',
+      ]);
+      ok(await commands.podcastPlay('chapter'));
+      setRemoteState({ connected: true, deviceId: 'other' });
+      core.playback.report({
+        loadId: core.playback.core.currentLoadId,
+        event: { type: 'progress', positionMs: 67000, durationMs: 100000 },
+      });
+      expect(calls.filter(([name]) => name === 'spoken_save_position')).toHaveLength(2);
+    } finally {
+      setRemoteHandler(null);
+      setRemoteState({ connected: false, deviceId: null });
     }
   });
 

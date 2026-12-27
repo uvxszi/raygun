@@ -419,6 +419,16 @@ pub async fn extensions_list(
     Ok(extensions.list().await)
 }
 
+/// Recent source timings for this session. Never includes query text or response bodies.
+#[tauri::command]
+#[specta::specta]
+pub async fn extension_diagnostics(
+    extensions: tauri::State<'_, Arc<ExtensionService>>,
+    id: String,
+) -> Result<Vec<raygun_model::SourceCallStats>, String> {
+    Ok(extensions.diagnostics(&id))
+}
+
 /// The sources that need a key or sign-in before they're asked anything, with the kinds they'd
 /// answer and what's missing (`SourcesSetupEvent` brings changes).
 #[tauri::command]
@@ -4326,6 +4336,60 @@ pub async fn podcast_top(
 ) -> Result<Vec<raygun_model::PodcastSearchResult>, String> {
     let skip = crate::search_filter::current(&app).await.no_adult;
     raygun_ext_host::without_adult_sources(skip, podcasts.top()).await
+}
+
+/// Portable queue entries only. Playing them is the caller's responsibility.
+#[tauri::command]
+#[specta::specta]
+pub async fn spoken_resolve(
+    podcasts: Podcasts<'_>,
+    request: raygun_model::SpokenRequest,
+) -> Result<Vec<raygun_model::SpokenEntry>, String> {
+    podcasts.resolve(request).await
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn spoken_save_position(
+    podcasts: Podcasts<'_>,
+    podcast_id: String,
+    episode_id: String,
+    position_ms: f64,
+    finished: bool,
+) -> Result<(), String> {
+    podcasts
+        .save_position(&podcast_id, &episode_id, position_ms, finished)
+        .await
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn spoken_options(
+    podcasts: Podcasts<'_>,
+    id: String,
+) -> Result<raygun_model::SpokenOptions, String> {
+    podcasts.options(&id).await
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn spoken_set_options(
+    podcasts: Podcasts<'_>,
+    id: String,
+    options: raygun_model::SpokenOptions,
+) -> Result<(), String> {
+    podcasts.set_options(&id, options).await
+}
+
+/// Jumps to a personal bookmark, without applying the rewind used when resuming.
+#[tauri::command]
+#[specta::specta]
+pub async fn spoken_play_from(
+    podcasts: Podcasts<'_>,
+    episode_id: String,
+    position_ms: f64,
+) -> Result<(), String> {
+    podcasts.play_from(&episode_id, position_ms).await
 }
 
 /// Plays an episode, resuming where listening stopped.

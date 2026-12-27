@@ -382,6 +382,10 @@ impl ExtensionService {
         &self.app.state::<AppDb>().inner().0
     }
 
+    pub fn diagnostics(&self, id: &str) -> Vec<raygun_model::SourceCallStats> {
+        self.host.health().diagnostics(id)
+    }
+
     pub async fn list(&self) -> Vec<ExtensionInfo> {
         let infos = {
             let _ready = self.loading.read().await;

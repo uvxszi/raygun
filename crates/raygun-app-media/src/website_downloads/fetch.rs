@@ -33,6 +33,41 @@ pub struct Origin {
 /// The folder the browser leaves files it read itself in (`<cache>/web-files/` on Android).
 pub const LOCAL_FILES: &str = "web-files";
 
+#[cfg(not(target_os = "android"))]
+pub(crate) const INCOMING: &str = "recording";
+
+/// A crash can leave a partial capture in the app's private player folder.
+/// Completed transfers lose the suffix before being given to the queue.
+#[cfg(not(target_os = "android"))]
+pub(super) fn sweep_recordings(folder: &Path) {
+    let Ok(entries) = std::fs::read_dir(folder) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let path = entry.path();
+        if path.extension().and_then(|ext| ext.to_str()) != Some(INCOMING)
+            || !path
+                .file_stem()
+                .and_then(|stem| stem.to_str())
+                .is_some_and(|name| {
+                    uuid::Uuid::parse_str(name).is_ok_and(|id| id.to_string() == name)
+                })
+        {
+            continue;
+        }
+        if entry.file_type().is_ok_and(|kind| kind.is_file())
+            && let Some(age) = entry
+                .metadata()
+                .and_then(|meta| meta.modified())
+                .ok()
+                .and_then(|time| time.elapsed().ok())
+            && age >= std::time::Duration::from_secs(86400)
+        {
+            let _ = std::fs::remove_file(path);
+        }
+    }
+}
+
 /// Whether `path` is a file the browser left for Raygun: directly in a [`LOCAL_FILES`] folder,
 /// nothing climbing out of it.
 pub fn local_file_allowed(path: &str) -> bool {
@@ -113,9 +148,11 @@ fn status_failure(status: StatusCode) -> Failure {
             Failure::Transient(format!("The site didn't answer (HTTP {code})"))
         }
         401 | 403 => Failure::Permanent(format!(
-            "The site refused the download (HTTP {code}). Open the page again and start it there"
+            "The site refused the download (HTTP {code}). The link may have expired. Go to the page and try again"
         )),
-        404 | 410 => Failure::Permanent(format!("The file isn't there any more (HTTP {code})")),
+        404 | 410 => Failure::Permanent(format!(
+            "The file is missing or its link expired (HTTP {code}). Go to the page to check for a new link"
+        )),
         _ => Failure::Permanent(format!("The site answered HTTP {code}")),
     }
 }

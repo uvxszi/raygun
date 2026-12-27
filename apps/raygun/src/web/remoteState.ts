@@ -36,7 +36,7 @@ let state: RemoteState = OFF;
 let controls: RemoteControls | null = null;
 const listeners = new Set<() => void>();
 
-const subscribe = (listener: () => void) => {
+export const subscribeRemote = (listener: () => void) => {
   listeners.add(listener);
   return () => {
     listeners.delete(listener);
@@ -56,10 +56,10 @@ export const setRemoteControls = (next: RemoteControls | null) => {
 
 export const remoteControls = (): RemoteControls | null => controls;
 
-export const useRemoteState = (): RemoteState => useSyncExternalStore(subscribe, remoteState);
+export const useRemoteState = (): RemoteState => useSyncExternalStore(subscribeRemote, remoteState);
 
 export const useRemoteConnected = (): boolean =>
-  useSyncExternalStore(subscribe, () => state.connected);
+  useSyncExternalStore(subscribeRemote, () => state.connected);
 
 /** Whether a linked app answers for the page now. */
 export const remoteConnected = (): boolean => state.connected;

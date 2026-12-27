@@ -109,7 +109,7 @@ impl CollectionsService {
     pub async fn copies(&self, track: &TrackInput) -> Result<Vec<SavedRef>, String> {
         let index = self.index().await?;
         Ok(index
-            .copies(&keys_of(&track.title, track.artist.as_deref()))
+            .copies(&identity::input_keys(track))
             .into_iter()
             .cloned()
             .collect())
@@ -119,7 +119,7 @@ impl CollectionsService {
     /// was saved with (M46.48).
     pub async fn saves(&self, track: TrackInput) -> Result<TrackSaves, String> {
         let index = self.index().await?;
-        Ok(index.saves(&keys_of(&track.title, track.artist.as_deref())))
+        Ok(index.saves(&identity::input_keys(&track)))
     }
 
     /// Every saved song with the keys it answers to and where it is (M46.48): one list that every
@@ -133,7 +133,7 @@ impl CollectionsService {
     pub async fn set_saves(&self, track: TrackInput, saves: TrackSaves) -> Result<(), String> {
         crate::server_sync::lists_changed(&self.app);
         let index = self.index().await?;
-        let keys = keys_of(&track.title, track.artist.as_deref());
+        let keys = identity::input_keys(&track);
         let plan = index.plan(&keys, &saves);
         self.note_explicit(std::slice::from_ref(&track)).await;
         let mut saved = fields(track);
@@ -205,14 +205,16 @@ impl CollectionsService {
             return Ok(());
         }
         // The song in the queue: its stream from its next load, its names at once.
-        let song_keys = keys_of(&song.title, song.artist.as_deref());
+        let song_keys = identity::input_keys(&song);
         let artwork = details.artwork.as_deref().map(|url| {
             self.app
                 .state::<raygun_net::ImageLinks>()
                 .kept_cover(url, &Default::default())
         });
         self.app.state::<PlaybackService>().update_items(|item| {
-            if !identity::any_same(&keys_of(&item.title, item.artist.as_deref()), &song_keys) {
+            if item.source.is_live()
+                || !identity::any_same(&keys_of(&item.title, item.artist.as_deref()), &song_keys)
+            {
                 return false;
             }
             if let Some(source) = &picked {
@@ -426,7 +428,7 @@ impl CollectionsService {
 
     pub async fn is_favorite(&self, track: TrackInput) -> Result<bool, String> {
         let index = self.index().await?;
-        Ok(index.holds(None, &keys_of(&track.title, track.artist.as_deref())))
+        Ok(index.holds(None, &identity::input_keys(&track)))
     }
 
     /// Favorites a song once, or takes every copy of it out of Favorites (M46.48).
@@ -465,7 +467,7 @@ impl CollectionsService {
         let index = self.index().await?;
         let favorites_of = |track: &TrackInput| -> Vec<String> {
             index
-                .copies(&keys_of(&track.title, track.artist.as_deref()))
+                .copies(&identity::input_keys(track))
                 .into_iter()
                 .filter(|row| row.is_favorite())
                 .map(|row| row.id.clone())
@@ -602,12 +604,20 @@ impl CollectionsService {
                 .map_err(to_message)?
             {
                 let track = &item.track;
-                let keys = identity::row_keys(
-                    &track.track_key,
-                    &track.title,
-                    track.artist.as_deref(),
-                    details.shown_names(&track.track_key, &track.title, track.artist.as_deref()),
-                );
+                let keys = if let Some(key) = identity::stored_station(track.source.as_deref()) {
+                    vec![key]
+                } else {
+                    identity::row_keys(
+                        &track.track_key,
+                        &track.title,
+                        track.artist.as_deref(),
+                        details.shown_names(
+                            &track.track_key,
+                            &track.title,
+                            track.artist.as_deref(),
+                        ),
+                    )
+                };
                 if !skip_duplicates || seen.insert(keys) {
                     fields.push(item.track);
                 }
@@ -666,7 +676,7 @@ impl CollectionsService {
         let mut added = Vec::with_capacity(tracks.len());
         let mut adding: Vec<TrackFields> = Vec::new();
         for track in tracks {
-            let keys = keys_of(&track.title, track.artist.as_deref());
+            let keys = identity::input_keys(&track);
             let held = !duplicates && index.holds(Some(id), &keys);
             added.push(!held);
             if !held {
@@ -932,7 +942,9 @@ impl CollectionsService {
         let explicit = track.explicit;
         let saved = fields(track);
         let mut keys = vec![saved.track_key.clone()];
-        keys.extend(original);
+        if !saved.track_key.starts_with("station:") {
+            keys.extend(original);
+        }
         let mut local = self.local_matches(&keys).await?;
         let found = keys.iter().find_map(|key| local.remove(key));
         let mut tracks = self.saved(vec![saved]).await?;
@@ -1257,6 +1269,9 @@ fn library_item(item: QueueItemInput, track: &SavedTrack) -> QueueItemInput {
 }
 
 fn shown_key(track: &SavedTrack) -> String {
+    if let Some(key) = identity::station_key(track.source.as_ref()) {
+        return key;
+    }
     raygun_resolver::track_key(&TrackQuery {
         title: track.title.clone(),
         artist: track.artist.clone(),
@@ -1385,7 +1400,8 @@ const PICKED: &str = "picked";
 
 /// What gets stored for a track: its key, and only sources and artwork that work elsewhere.
 pub fn fields(track: TrackInput) -> TrackFields {
-    let track_key = shown_key_of(&track.title, track.artist.as_deref());
+    let track_key = identity::station_key(track.source.as_ref())
+        .unwrap_or_else(|| shown_key_of(&track.title, track.artist.as_deref()));
     let source = track
         .source
         .and_then(|source| stored_source(source, &track.title, track.artist.as_deref()))

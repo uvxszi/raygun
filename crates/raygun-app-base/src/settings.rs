@@ -846,9 +846,11 @@ mod tests {
             layout.more_entries.len(),
             raygun_model::LAYOUT_MORE_ENTRIES.len()
         );
-        // "Nothing to pick up yet" leads Home (M46.37), then the rows as before.
+        // The combined row precedes its separate format rows, which keep their order.
         assert_eq!(layout.home_sections[0].id, "getStarted");
-        assert_eq!(layout.home_sections[1].id, "continueWatching");
+        assert_eq!(layout.home_sections[1].id, "continueAll");
+        assert!(layout.home_sections[1].visible);
+        assert_eq!(layout.home_sections[2].id, "continueWatching");
     }
 
     #[tokio::test]

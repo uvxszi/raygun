@@ -37,7 +37,7 @@ export const useHomeRowActions = () => {
   return (id: string, title: string): MenuItem[] => [
     { kind: 'heading', label: title },
     {
-      label: t('home.hideRow'),
+      label: t(id === 'continueAll' ? 'home.mix.separate' : 'home.hideRow'),
       icon: EyeOff,
       onSelect: () => {
         setShown(id, false);

@@ -1,5 +1,5 @@
-import { commands } from '@raygun/bindings';
-import type { TrackInput } from '@raygun/bindings';
+import { commands, events } from '@raygun/bindings';
+import type { EngineCommand, TrackInput } from '@raygun/bindings';
 
 import type { WebCore } from '../core';
 import { openCore } from '../test/webCore';
@@ -134,6 +134,62 @@ describe('device sync between two web cores', () => {
       core.collections.favorites().filter((favorite) => favorite.title === 'Same song');
     expect(live(browser)).toHaveLength(1);
     expect(live(phone)).toHaveLength(1);
+  });
+
+  it('syncs namesake stations, including backups, and plays the one left as a live stream', async () => {
+    const { phone, browser } = await twoDevices();
+    phone.sync.acceptCode('abcd2345');
+    await browser.sync.link(inviteFor(phone, 'abcd2345'));
+    const station = (id: string): TrackInput => ({
+      ...track('Jazz FM'),
+      artist: null,
+      durationMs: null,
+      source: {
+        kind: 'station',
+        providerId: 'radio',
+        stationId: id,
+        hls: true,
+        url: `https://radio.example/${id}`,
+        alternates: [{ url: `https://backup.example/${id}`, hls: false }],
+      },
+    });
+    const london = station('london');
+    const miami = station('miami');
+    phone.collections.setFavorite(london, true);
+    phone.collections.setFavorite(miami, true);
+    const list = phone.collections.createPlaylist('Radio');
+    phone.collections.addToPlaylist(list.id, [london, miami], false);
+    await browser.sync.syncWith(phone.context.deviceId);
+    expect(browser.collections.favorites()).toHaveLength(2);
+    browser.collections.setFavorite(london, false);
+    await browser.sync.syncWith(phone.context.deviceId);
+    for (const core of [browser, phone]) {
+      expect(core.collections.favorites().map((item) => item.source)).toEqual([miami.source]);
+      expect(core.collections.playlist(list.id).items.map((item) => item.track.source)).toEqual([
+        london.source,
+        miami.source,
+      ]);
+    }
+    const loads: EngineCommand[] = [];
+    const stop = await events.engineCommandEvent.listen(({ payload }) => {
+      if (payload.type === 'load') loads.push(payload);
+    });
+    try {
+      await commands.collectionPlay({
+        collection: { kind: 'favorites' },
+        startIndex: 0,
+        shuffle: false,
+      });
+      await vi.waitFor(() =>
+        expect(loads[0]).toMatchObject({
+          url: 'https://radio.example/miami',
+          live: true,
+          hls: true,
+        }),
+      );
+    } finally {
+      stop();
+    }
   });
 
   it('carries settings but not the ones each device keeps', async () => {

@@ -16,6 +16,7 @@ import { rowsEqual } from '../shell/windowedRows';
 import type { RowProps } from '../shell/windowedRows';
 import { NO_FILTER, catalogFacets, filterCatalog, isNotForRaygun } from './catalogFilters';
 import type { CatalogFilter, CatalogShow, ExtensionKind } from './catalogFilters';
+import { SourceBadge } from './SourceStatus';
 import { AdultMark } from '../shell/AdultMark';
 import { EntryInfo } from './EntryInfo';
 import { MihonApkAction } from './MihonApkAction';
@@ -273,6 +274,7 @@ const CatalogRow = memo<{
                 ? t('extensions.newerConversion', { version: entry.version })
                 : `${entry.installedVersion} → ${entry.version}`}
           </span>
+          <SourceBadge id={entry.id} provides={entry.provides} />
           {entry.lang && (
             <span className="text-muted text-xs">
               {languageName(entry.lang, t('extensions.multiLanguage'))}

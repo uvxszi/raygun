@@ -1,16 +1,20 @@
 import { commands } from '@raygun/bindings';
-import type { SavedSong, TrackSaves } from '@raygun/bindings';
+import type { SavedSong, TrackSaves, MediaSource } from '@raygun/bindings';
 import { useQuery } from '@tanstack/react-query';
 import { useCallback } from 'react';
 
 import { unwrapResult } from '../lib/commandResult';
-import { keysOf, sameSong, titleOf } from '../music/trackKey';
+import { keysOf, sameSong, stationKey, titleOf } from '../music/trackKey';
 import { COLLECTIONS } from './useCollections';
 
 /** Where a song is saved, and whether anywhere. */
 export type SongSaves = TrackSaves & { saved: boolean };
 
-export type SongNames = { title: string; artist: string | null | undefined };
+export type SongNames = {
+  title: string;
+  artist: string | null | undefined;
+  source?: MediaSource | null;
+};
 
 type Index = { byTitle: Map<string, SavedSong[]>; byKey: Map<string, SavedSong> };
 
@@ -42,9 +46,11 @@ const indexOf = (songs: SavedSong[]): Index => {
 export const savesIn = (songs: SavedSong[], song: SongNames, knownKey?: string): SongSaves => {
   const index = indexOf(songs);
   const found = new Set<SavedSong>();
-  const known = knownKey ? index.byKey.get(knownKey) : undefined;
+  const station = stationKey(song.source) ?? (knownKey?.startsWith('station:') ? knownKey : null);
+  const identity = station ?? knownKey;
+  const known = identity ? index.byKey.get(identity) : undefined;
   if (known) found.add(known);
-  for (const key of keysOf(song.title, song.artist)) {
+  for (const key of station ? [station] : keysOf(song.title, song.artist)) {
     for (const saved of index.byTitle.get(titleOf(key)) ?? []) {
       if (saved.songKeys.some((other) => sameSong(other, key))) found.add(saved);
     }
@@ -76,9 +82,10 @@ export const useSavedSongs = () => useQuery(options);
 export const useSongSaves = (song: SongNames | null, knownKey?: string): SongSaves | undefined => {
   const title = song?.title ?? '';
   const artist = song?.artist ?? null;
+  const key = stationKey(song?.source) ?? knownKey;
   const select = useCallback(
-    (songs: SavedSong[]) => savesIn(songs, { title, artist }, knownKey),
-    [title, artist, knownKey],
+    (songs: SavedSong[]) => savesIn(songs, { title, artist }, key),
+    [title, artist, key],
   );
   return useQuery({ ...options, select, enabled: song !== null }).data;
 };

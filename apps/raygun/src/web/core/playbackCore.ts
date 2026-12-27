@@ -133,6 +133,7 @@ export class PlaybackCore {
   private reconnecting = false;
   /** Tries to connect the live station again since it last played steadily. */
   private liveRetries = 0;
+  private reconnectAfterMs: number | null = null;
   /** The live station dropped while paused: the next Play connects it again. */
   private liveDropped = false;
 
@@ -186,6 +187,18 @@ export class PlaybackCore {
       return [];
     }
     if (this.status === 'playing') return this.watchPlaying(nowMs);
+    if (this.live() && (this.status === 'loading' || this.status === 'buffering')) {
+      if (this.reconnectAfterMs !== null) return [];
+      const watch = this.watch;
+      if (watch.sinceMs === null || Math.abs(this.positionMs - watch.positionMs) > MOVED_MS) {
+        watch.positionMs = this.positionMs;
+        watch.sinceMs = nowMs;
+      }
+      if (nowMs - watch.sinceMs >= (watch.started ? 10_000 : 20_000)) {
+        return this.liveDroppedNow('The station stopped sending sound');
+      }
+      return [];
+    }
     if ((this.status === 'loading' || this.status === 'buffering') && !this.watch.started) {
       return this.watchStart(nowMs);
     }
@@ -284,6 +297,9 @@ export class PlaybackCore {
       live: this.live(),
       streamTitle: this.live() ? this.streamTitle : null,
       reconnecting: this.reconnecting && this.cursor !== null,
+      ...(this.reconnecting && this.reconnectAfterMs !== null
+        ? { reconnectAfterMs: this.reconnectAfterMs }
+        : {}),
     };
   }
 
@@ -306,12 +322,20 @@ export class PlaybackCore {
     if (cursor === null) return [];
     if (this.held) {
       this.reconnecting = false;
+      this.reconnectAfterMs = null;
       this.liveDropped = true;
       return [STATE_CHANGED];
     }
     const retries = this.liveRetries;
     const effects = this.loadAt(cursor, 0, true);
     this.liveRetries = retries;
+    for (const effect of effects) {
+      if (effect.type !== 'load' || effect.item.source.kind !== 'station') continue;
+      const source = effect.item.source;
+      const backups = source.alternates ?? [];
+      const other = backups[(retries % (backups.length + 1)) - 1];
+      if (other) effect.item.source = { ...source, url: other.url, hls: other.hls ?? false };
+    }
     this.reconnecting = true;
     return [...effects, STATE_CHANGED];
   }
@@ -320,6 +344,7 @@ export class PlaybackCore {
   fail(loadId: number, message: string): Effect[] {
     if (loadId !== this.loadId || this.cursor === null) return [];
     this.reconnecting = false;
+    this.reconnectAfterMs = null;
     this.liveRetries = 0;
     return this.onError(message);
   }
@@ -332,15 +357,25 @@ export class PlaybackCore {
     if (this.held) {
       this.liveDropped = true;
       this.reconnecting = false;
+      this.reconnectAfterMs = null;
       return this.setStatus('paused');
     }
+    if (this.reconnectAfterMs !== null) return [];
     if (this.liveRetries >= LIVE_RETRY_MS.length) {
       this.liveRetries = 0;
       this.reconnecting = false;
+      this.reconnectAfterMs = null;
+      if (this.items.every(isLive)) {
+        this.error = message;
+        this.status = 'error';
+        this.looking = false;
+        return [engine({ type: 'stop' }), STATE_CHANGED];
+      }
       return this.onError(message);
     }
     const afterMs = LIVE_RETRY_MS[this.liveRetries] ?? 30_000;
     this.liveRetries += 1;
+    this.reconnectAfterMs = afterMs;
     this.reconnecting = true;
     this.watch = freshWatch();
     this.status = 'buffering';
@@ -565,6 +600,7 @@ export class PlaybackCore {
     if (this.reconnecting) {
       // The wait to connect a live station again ends here; Play connects it.
       this.reconnecting = false;
+      this.reconnectAfterMs = null;
       this.liveDropped = true;
     }
     const effects: Effect[] = [engine({ type: 'pause' })];
@@ -709,6 +745,7 @@ export class PlaybackCore {
         this.skipped = null;
         this.looking = false;
         this.reconnecting = false;
+        this.reconnectAfterMs = null;
         this.liveDropped = false;
         this.watch.started = true;
         this.watch.nudging = false;
@@ -758,6 +795,12 @@ export class PlaybackCore {
     );
   }
 
+  finishSpoken(id: string): Effect[] {
+    if (this.status !== 'playing' || this.currentItem()?.id !== id) return [];
+    const effects = this.onEnded();
+    return this.state().status === 'ended' ? [engine({ type: 'stop' }), ...effects] : effects;
+  }
+
   private onEnded(): Effect[] {
     const cursor = this.cursor as number;
     if (this.stopAfterCurrent) {
@@ -799,6 +842,7 @@ export class PlaybackCore {
     this.skipped = null;
     this.streamTitle = null;
     this.reconnecting = false;
+    this.reconnectAfterMs = null;
     this.liveRetries = 0;
     this.liveDropped = false;
     return [engine({ type: 'stop' }), STATE_CHANGED];
@@ -822,6 +866,7 @@ export class PlaybackCore {
     this.endMs = null;
     this.streamTitle = null;
     this.reconnecting = false;
+    this.reconnectAfterMs = null;
     this.liveRetries = 0;
     this.liveDropped = false;
     if (this.consecutiveErrors === 0) {

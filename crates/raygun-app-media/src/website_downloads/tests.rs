@@ -431,6 +431,37 @@ fn finished_files_never_replace_one_already_there() {
 }
 
 #[test]
+fn simultaneous_saves_keep_every_copy_and_original_bytes() {
+    let temp = TempDir::new().unwrap();
+    let dir = temp.path();
+    std::fs::write(dir.join("report.pdf"), b"original").unwrap();
+    let barrier = std::sync::Barrier::new(8);
+    let paths = std::thread::scope(|scope| {
+        let barrier = &barrier;
+        let jobs: Vec<_> = (0..8u8)
+            .map(|byte| {
+                let partial = dir.join(format!("{byte}.part"));
+                std::fs::write(&partial, [byte]).unwrap();
+                scope.spawn(move || {
+                    barrier.wait();
+                    let path = move_into(&partial, dir, "report.pdf").unwrap();
+                    assert!(!partial.exists());
+                    (byte, path)
+                })
+            })
+            .collect();
+        jobs.into_iter()
+            .map(|job| job.join().unwrap())
+            .collect::<Vec<_>>()
+    });
+    assert_eq!(std::fs::read(dir.join("report.pdf")).unwrap(), b"original");
+    for (byte, path) in paths {
+        assert_eq!(std::fs::read(path).unwrap(), [byte]);
+    }
+    assert_eq!(dir.read_dir().unwrap().count(), 9);
+}
+
+#[test]
 fn requests_from_the_browser_are_read() {
     let request: FileRequest = serde_json::from_value(serde_json::json!({
         "url": "https://example.org/a.zip",
@@ -462,7 +493,7 @@ fn requests_from_the_browser_are_read() {
 }
 
 /// A kept download in `state`, started by the browser when it has a `ticket`.
-fn stored(id: &str, state: WebsiteDownloadState, ticket: Option<&str>) -> Stored {
+pub(super) fn stored(id: &str, state: WebsiteDownloadState, ticket: Option<&str>) -> Stored {
     Stored {
         item: WebsiteDownload {
             id: id.to_owned(),
@@ -470,6 +501,8 @@ fn stored(id: &str, state: WebsiteDownloadState, ticket: Option<&str>) -> Stored
             name: format!("{id}.zip"),
             mime: Some("application/zip".into()),
             site: Some("example.org".into()),
+            page_url: None,
+            page_only: false,
             state,
             done_bytes: 250.0,
             total_bytes: Some(1000.0),
@@ -485,8 +518,10 @@ fn stored(id: &str, state: WebsiteDownloadState, ticket: Option<&str>) -> Stored
         destination: Destination::Downloads,
         validator: Validator::default(),
         saved: None,
+        finished_at: None,
         ticket: ticket.map(str::to_owned),
         video: None,
+        image: false,
     }
 }
 
@@ -600,6 +635,8 @@ fn the_browser_reads_its_downloads_in_its_own_words() {
             "folder": "Download/Raygun",
             "error": null,
             "saved": null,
+            "pageUrl": null,
+            "pageOnly": false,
             "mime": "application/zip",
             "waiting": null,
         })
@@ -728,4 +765,54 @@ fn a_waiting_download_says_why() {
         views[0].waiting.as_deref(),
         Some("Starts when one of the 3 downloads running ends")
     );
+}
+
+#[test]
+fn a_gif_keeps_every_frame_and_gets_its_real_extension() {
+    use image::{Frame, Rgba, RgbaImage, codecs::gif::GifEncoder};
+    let mut animation = vec![];
+    {
+        let mut encoder = GifEncoder::new(&mut animation);
+        for color in [[255, 0, 0, 255], [0, 0, 255, 255]] {
+            encoder
+                .encode_frame(Frame::new(RgbaImage::from_pixel(3, 3, Rgba(color))))
+                .unwrap();
+        }
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("picture");
+    std::fs::write(&path, &animation).unwrap();
+    for hint in ["motion", "motion.webp", "motion.gif"] {
+        let (name, mime) = names::verified_image(&path, hint).unwrap();
+        assert_eq!(name, "motion.gif");
+        assert_eq!(mime, "image/gif");
+        assert_eq!(std::fs::read(&path).unwrap(), animation);
+    }
+    std::fs::write(&path, b"<!doctype html><title>Unavailable</title>").unwrap();
+    assert!(names::verified_image(&path, "motion.gif").is_err());
+}
+
+#[cfg(not(target_os = "android"))]
+#[test]
+fn only_old_unfinished_player_files_are_swept() {
+    let dir = tempfile::tempdir().unwrap();
+    let make = |name: String, old: bool| {
+        let path = dir.path().join(name);
+        let file = std::fs::File::create_new(&path).unwrap();
+        if old {
+            file.set_modified(
+                std::time::SystemTime::now() - std::time::Duration::from_secs(172800),
+            )
+            .unwrap();
+        }
+        path
+    };
+    let unfinished = || format!("{}.recording", uuid::Uuid::new_v4());
+    let abandoned = make(unfinished(), true);
+    let writing = make(unfinished(), false);
+    let waiting = make(uuid::Uuid::new_v4().to_string(), true);
+    let other = make("family.recording".into(), true);
+    fetch::sweep_recordings(dir.path());
+    assert!(!abandoned.exists());
+    assert!(writing.is_file() && waiting.is_file() && other.is_file());
 }

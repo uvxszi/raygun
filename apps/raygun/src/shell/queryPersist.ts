@@ -1,6 +1,8 @@
 import { dehydrate, hydrate } from '@tanstack/react-query';
 import type { DehydratedState, Query, QueryClient } from '@tanstack/react-query';
 
+import { remoteConnected } from '../web/remoteState';
+import { isDeviceQuery } from './deviceQueries';
 import { canCompress, gunzipText, gzipText, packQueries, unpackQueries } from './cachePack';
 
 const DB_NAME = 'raygun-cache';
@@ -17,9 +19,18 @@ const RESTORE_WAIT_MS = 1_500;
 
 /** Answers that only mean something now (what's playing, progress, devices), never saved. */
 const VOLATILE = new Set([
+  'sourceDiagnostics',
+  // File handles, object URLs and reader closures belong to the open page only.
+  'webFile',
+  'webBook',
+  'browserFiles',
+  'websiteDownloads',
+  'chartOrder',
   'playbackState',
   'queue',
   'spokenItem',
+  'spokenBookmarks',
+  'spokenOptions',
   'audioOutputs',
   'connect',
   'remote',
@@ -105,6 +116,7 @@ const saveable = (query: Query) => {
   if (query.state.status !== 'success' || query.state.data === undefined) return false;
   if (cameInIncognito(query.state.dataUpdatedAt)) return false;
   const key = query.queryKey;
+  if (remoteConnected() && isDeviceQuery(key)) return false;
   if (typeof key[0] === 'string' && VOLATILE.has(key[0])) return false;
   // Download and recording progress goes stale at once.
   return !key.some((part) => part === 'downloads' || part === 'downloading');
@@ -212,6 +224,10 @@ export const restoreQueryCache = async (client: QueryClient) => {
   try {
     const state = await Promise.race([saved(), timeout]);
     if (!state) return;
+    // Never restore this browser's local download or spoken lists over a linked app.
+    if (remoteConnected()) {
+      state.queries = state.queries.filter((query) => !isDeviceQuery(query.queryKey));
+    }
     hydrate(client, state);
     // Old answers show until new ones come; none counts as fresh, whatever its staleTime.
     void client.invalidateQueries({ refetchType: 'none' });

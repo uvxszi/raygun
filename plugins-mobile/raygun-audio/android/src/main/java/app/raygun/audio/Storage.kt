@@ -34,7 +34,9 @@ internal fun uniqueName(name: String, taken: (String) -> Boolean): String {
         val candidate = if (hasExtension) "$stem ($number).$extension" else "$stem ($number)"
         if (!taken(candidate)) return candidate
     }
-    return "$stem (${System.currentTimeMillis()})" + if (hasExtension) ".$extension" else ""
+    val last = "$stem (${java.util.UUID.randomUUID()})" + if (hasExtension) ".$extension" else ""
+    if (taken(last)) error("Couldn't find a free filename")
+    return last
 }
 
 /**
@@ -123,7 +125,9 @@ internal class Storage(private val context: Context) {
             )?.use { it.moveToFirst() } ?: false
         }
         val name = if (unique) uniqueName(wanted, named) else wanted
-        val existing = resolver.query(
+        // A name can be taken after our lookup. In unique mode always insert a new item
+        // and use the actual display name selected by MediaStore.
+        val existing = if (unique) null else resolver.query(
             collection,
             arrayOf(MediaStore.MediaColumns._ID),
             "${MediaStore.MediaColumns.RELATIVE_PATH}=? AND ${MediaStore.MediaColumns.DISPLAY_NAME}=?",
@@ -164,12 +168,17 @@ internal class Storage(private val context: Context) {
         )
         val dir = File(top, (listOf("Raygun") + path).joinToString(File.separator))
         if (!dir.isDirectory && !dir.mkdirs()) error("Couldn't make ${dir.path}")
-        val name = if (unique) uniqueName(wanted) { File(dir, it).exists() } else wanted
+        // createNewFile reserves each candidate atomically, even when another app writes here.
+        val name = if (unique) uniqueName(wanted) { !File(dir, it).createNewFile() } else wanted
         val file = File(dir, name)
-        val descriptor = ParcelFileDescriptor.open(
-            file,
-            ParcelFileDescriptor.MODE_WRITE_ONLY or ParcelFileDescriptor.MODE_CREATE or ParcelFileDescriptor.MODE_TRUNCATE,
-        )
+        val mode = if (unique) ParcelFileDescriptor.MODE_WRITE_ONLY
+            else ParcelFileDescriptor.MODE_WRITE_ONLY or ParcelFileDescriptor.MODE_CREATE or ParcelFileDescriptor.MODE_TRUNCATE
+        val descriptor = try {
+            ParcelFileDescriptor.open(file, mode)
+        } catch (error: Exception) {
+            if (unique) file.delete()
+            throw error
+        }
         return Output(Uri.fromFile(file), descriptor.detachFd(), name)
     }
 
@@ -311,6 +320,26 @@ internal class Storage(private val context: Context) {
             }
         }
         return found
+    }
+
+    /** Missing files age out of history. Lost grants, unavailable volumes and provider
+     * errors are unknown and must leave the row intact. */
+    fun missing(uri: Uri): Boolean {
+        if (uri.scheme == "file") {
+            val file = File(uri.path ?: return false)
+            val parent = file.parentFile ?: return false
+            return parent.canRead() && parent.isDirectory && !file.exists()
+        }
+        if (uri.scheme != "content") return false
+        if (DocumentsContract.isTreeUri(uri)) {
+            val tree = DocumentsContract.buildTreeDocumentUri(
+                uri.authority ?: return false, DocumentsContract.getTreeDocumentId(uri),
+            )
+            if (!folderState(tree).first || folderName(tree) == null) return false
+        } else if (uri.authority != MediaStore.AUTHORITY ||
+            Environment.getExternalStorageState() != Environment.MEDIA_MOUNTED) return false
+        return resolver.query(uri, arrayOf(android.provider.OpenableColumns.DISPLAY_NAME), null, null, null)
+            ?.use { !it.moveToFirst() && !it.extras.getBoolean(DocumentsContract.EXTRA_LOADING, false) } ?: false
     }
 
     /** Deletes a saved file: a MediaStore entry, a picked folder's document or a plain file. */

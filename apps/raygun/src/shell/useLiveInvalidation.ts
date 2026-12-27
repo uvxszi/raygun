@@ -5,6 +5,7 @@ import { useEffect } from 'react';
 
 import { MIHON_RUNTIME } from '../extensions/useExtensions';
 import { SOURCES_SETUP_KEY } from '../sources/useSourcesSetup';
+import { followDownloadDevice } from './deviceQueries';
 import { QUICK_ACCESS_KEY } from './railPrefs';
 
 /** What shows watching progress: Continue watching, history, title pages and the video library. */
@@ -59,6 +60,7 @@ const refreshArtist = (client: QueryClient, name: string) => {
 export const useLiveInvalidation = () => {
   const client = useQueryClient();
   useEffect(() => {
+    const stopFollowing = followDownloadDevice(client);
     const listening = [
       // The player saved progress, finished something or closed.
       events.watchChangedEvent.listen(() => refresh(client, WATCH_PROGRESS_KEYS)),
@@ -93,6 +95,7 @@ export const useLiveInvalidation = () => {
       }),
     ];
     return () => {
+      stopFollowing();
       for (const unlisten of listening) void unlisten.then((stop) => stop());
     };
   }, [client]);

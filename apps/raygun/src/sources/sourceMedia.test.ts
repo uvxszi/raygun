@@ -5,6 +5,7 @@ describe('what sources are for', () => {
     expect(mediaOf(['music.metadata', 'music.tags'])).toEqual(['audio', 'data']);
     expect(mediaOf(['music.charts'])).toEqual(['audio', 'data']);
     expect(mediaOf(['music.stream'])).toEqual(['audio']);
+    expect(mediaOf(['radio.directory'])).toEqual(['audio']);
     expect(mediaOf(['stremio.subtitles'])).toEqual(['video', 'data']);
     expect(mediaOf(['manga.source'])).toEqual(['manga']);
     expect(mediaOf([])).toEqual(['other']);

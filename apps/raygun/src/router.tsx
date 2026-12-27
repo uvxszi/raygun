@@ -250,6 +250,8 @@ const routeTree = rootRoute.addChildren([
     getParentRoute: () => rootRoute,
     path: '/music/charts',
     component: MusicChartsPage,
+    validateSearch: (search: Record<string, unknown>) =>
+      ({ mix: text(search.mix) || undefined }) as { mix?: string },
   }),
   createRoute({
     getParentRoute: () => rootRoute,

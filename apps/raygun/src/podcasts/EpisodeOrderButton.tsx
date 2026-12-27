@@ -1,3 +1,4 @@
+import { useDownloadDevice } from '../lib/useDownloadDevice';
 import type { EpisodeFilter, EpisodeOrder, EpisodeSort } from '@raygun/bindings';
 import { ArrowDown, ArrowUp, ArrowUpDown, Check } from 'lucide-react';
 import { useState } from 'react';
@@ -33,6 +34,7 @@ export const EpisodeOrderButton: FC<{
   onChange: (order: EpisodeOrder | null) => void;
 }> = ({ order, custom, book, onChange }) => {
   const { t } = useTranslation();
+  const device = useDownloadDevice();
   const [anchor, setAnchor] = useState<HTMLElement | null>(null);
   // Book feeds have no real dates (Loyal Books makes them up), so books don't sort by them.
   const sorts: EpisodeSort[] = book
@@ -106,37 +108,39 @@ export const EpisodeOrderButton: FC<{
             <p className="text-muted mt-2 px-3 text-xs font-semibold uppercase">
               {t('episodeOrder.show')}
             </p>
-            {FILTERS.map((filter) => {
-              const on = order.filters.includes(filter);
-              return (
-                <button
-                  key={filter}
-                  type="button"
-                  role="checkbox"
-                  aria-checked={on}
-                  onClick={() =>
-                    onChange({
-                      ...order,
-                      filters: on
-                        ? order.filters.filter((other) => other !== filter)
-                        : [...order.filters, filter],
-                    })
-                  }
-                  className={`${ROW} ${on ? 'text-primary' : ''}`}
-                >
-                  <span
-                    className={`grid size-4 place-items-center rounded border ${on ? 'border-primary bg-primary text-background' : 'border-muted'}`}
+            {FILTERS.filter((filter) => device.available || filter !== 'downloaded').map(
+              (filter) => {
+                const on = order.filters.includes(filter);
+                return (
+                  <button
+                    key={filter}
+                    type="button"
+                    role="checkbox"
+                    aria-checked={on}
+                    onClick={() =>
+                      onChange({
+                        ...order,
+                        filters: on
+                          ? order.filters.filter((other) => other !== filter)
+                          : [...order.filters, filter],
+                      })
+                    }
+                    className={`${ROW} ${on ? 'text-primary' : ''}`}
                   >
-                    {on && <Check aria-hidden size={12} />}
-                  </span>
-                  {t(
-                    filter === 'unplayed' && book
-                      ? 'episodeOrder.filter.unfinished'
-                      : `episodeOrder.filter.${filter}`,
-                  )}
-                </button>
-              );
-            })}
+                    <span
+                      className={`grid size-4 place-items-center rounded border ${on ? 'border-primary bg-primary text-background' : 'border-muted'}`}
+                    >
+                      {on && <Check aria-hidden size={12} />}
+                    </span>
+                    {t(
+                      filter === 'unplayed' && book
+                        ? 'episodeOrder.filter.unfinished'
+                        : `episodeOrder.filter.${filter}`,
+                    )}
+                  </button>
+                );
+              },
+            )}
             {custom && (
               <button
                 type="button"

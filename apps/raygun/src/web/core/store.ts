@@ -27,6 +27,7 @@ export type Change = { table: TableName; key: string; value: unknown | undefined
 
 /** Where the tables live between visits. */
 export type Backend = {
+  volatile?: boolean;
   load: () => Promise<Partial<Record<TableName, Array<[string, unknown]>>>>;
   write: (changes: Change[]) => Promise<void>;
 };
@@ -86,6 +87,26 @@ export class Store {
     for (const key of [...this.table(table).keys()]) this.remove(table, key);
   }
 
+  get volatile() {
+    return !!this.backend.volatile;
+  }
+
+  /** File imports can exceed the browser's storage quota. Publish them to the in-memory
+   * library only after the entire transaction succeeds, and report failures to the picker. */
+  async writeFiles(changes: Array<[string, unknown]>) {
+    if (!changes.length) return;
+    const commit = this.flushing.then(async () => {
+      await this.backend.write(changes.map(([key, value]) => ({ table: 'files', key, value })));
+      const files = this.table('files');
+      for (const [key, value] of changes) {
+        if (value === undefined) files.delete(key);
+        else files.set(key, value);
+      }
+    });
+    this.flushing = commit.catch(() => undefined);
+    await commit;
+  }
+
   /** Resolves once everything changed so far is written. */
   flush(): Promise<void> {
     this.scheduled = false;
@@ -114,6 +135,7 @@ export const memoryBackend = (
   const written: Change[] = [];
   return {
     written,
+    volatile: true,
     load: async () => initial,
     write: async (changes) => {
       written.push(...changes);
@@ -177,10 +199,17 @@ export const indexedDbBackend = async (): Promise<Backend> => {
       new Promise<void>((resolve, reject) => {
         const tables = [...new Set(changes.map((change) => change.table))];
         const transaction = db.transaction(tables, 'readwrite');
-        for (const change of changes) {
-          const store = transaction.objectStore(change.table);
-          if (change.value === undefined) store.delete(change.key);
-          else store.put(change.value, change.key);
+        try {
+          for (const change of changes) {
+            const store = transaction.objectStore(change.table);
+            if (change.value === undefined) store.delete(change.key);
+            else store.put(change.value, change.key);
+          }
+        } catch (error) {
+          // e.g. an implementation that cannot clone folder handles must not publish a partial scan.
+          transaction.abort();
+          reject(error);
+          return;
         }
         transaction.oncomplete = () => resolve();
         transaction.onerror = () => reject(transaction.error);

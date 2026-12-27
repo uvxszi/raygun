@@ -30,6 +30,9 @@ use tokio_util::sync::CancellationToken;
 
 use crate::events::YtDlpEvent;
 
+mod page;
+pub use page::video_page;
+
 const RELEASES: &str = "https://github.com/yt-dlp/yt-dlp/releases/latest/download";
 const FFMPEG_RELEASES: &str = "https://github.com/yt-dlp/FFmpeg-Builds/releases/download/latest";
 /// yt-dlp's own file for this system and processor; elsewhere (riscv64, the BSDs) the zipapp,

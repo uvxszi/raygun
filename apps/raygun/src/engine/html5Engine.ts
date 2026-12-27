@@ -465,12 +465,18 @@ export class Html5Engine {
 
   private play(deck: Deck) {
     const loadId = deck.loadId;
-    deck.media
+    const element = deck.media;
+    element
       .play()
       .then(() => {
         // Playing already, it says nothing more; the player shows loading after a Play until it
         // hears that it plays.
-        if (loadId !== null && loadId === deck.loadId && !deck.media.paused) {
+        if (
+          loadId !== null &&
+          loadId === deck.loadId &&
+          element === deck.media &&
+          !element.paused
+        ) {
           this.rampIn(deck);
           this.emitFrom(deck, { type: 'playing' });
         }
@@ -480,7 +486,7 @@ export class Html5Engine {
         if (error instanceof DOMException && error.name === 'AbortError') {
           return;
         }
-        if (loadId === null || loadId !== deck.loadId) return;
+        if (loadId === null || loadId !== deck.loadId || element !== deck.media) return;
         // The webview wants a tap before it plays: the song is fine, and waits paused, so the
         // player shows Play instead of a Pause that does nothing (and doesn't skip the song).
         if (error instanceof DOMException && error.name === 'NotAllowedError') {
@@ -508,12 +514,14 @@ export class Html5Engine {
   private use(deck: Deck, pair: Pair | null) {
     if (!pair || deck.media === pair.media) return;
     const left = deck.media;
+    deck.media = pair.media;
+    deck.media.defaultPlaybackRate = left.defaultPlaybackRate;
+    deck.media.playbackRate = left.playbackRate;
     left.pause();
     if (left.src) {
       left.removeAttribute('src');
       left.load();
     }
-    deck.media = pair.media;
     deck.audio = pair.audio;
     deck.audio.setGain(deck.gainDb);
     deck.audio.setFade(deck.rampIn ? 0 : 1);
