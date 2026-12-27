@@ -61,8 +61,15 @@ describe('media through a linked app', () => {
     expect(answer.headers['content-length']).toBe(String(FILE.length - 100));
     expect(asked).toEqual([`bytes=100-${100 + PIECE - 1}`]);
     const body = await drain(answer.chunks);
-    expect(body).toEqual(FILE.slice(100));
-    expect(asked).toHaveLength(3);
+    // Compare every byte and report the first mismatch without making Vitest
+    // walk a million numeric properties for a deep equality assertion.
+    expect(body).toHaveLength(FILE.length - 100);
+    expect(body.findIndex((byte, i) => byte !== FILE[100 + i])).toBe(-1);
+    expect(asked).toEqual([
+      `bytes=100-${100 + PIECE - 1}`,
+      `bytes=${100 + PIECE}-${100 + 2 * PIECE - 1}`,
+      `bytes=${100 + 2 * PIECE}-${FILE.length - 1}`,
+    ]);
   });
 
   it('answers a closed range exactly', async () => {
