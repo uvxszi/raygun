@@ -85,14 +85,14 @@ const DialogSheet: FC<Omit<SheetProps, 'anchor' | 'popoverWidth'>> = ({
       >
         {/* The title stays put while a long sheet scrolls under it. */}
         <div className="flex shrink-0 items-center justify-between gap-3 px-5 pb-2">
-          <h2 id={titleId} className="text-lg font-semibold">
+          <h2 id={titleId} className="line-clamp-2 min-w-0 text-lg font-semibold wrap-anywhere">
             {title}
           </h2>
           <button
             type="button"
             aria-label={t('watch.close')}
             onClick={onDismiss ?? onClose}
-            className="hover:bg-background -mr-2 grid size-10 place-items-center rounded-full"
+            className="hover:bg-background -mr-2 grid size-10 shrink-0 place-items-center rounded-full"
           >
             <X aria-hidden size={20} />
           </button>

@@ -19,6 +19,7 @@ import { useIncognitoItem } from '../privacy/useIncognito';
 import { HomeCarousel, HomeSection } from '../home/HomeSection';
 import { useHomeRowActions } from '../home/homeRows';
 import { ContinueAll } from '../home/ContinueAll';
+import { useContinueVisibility, videoActivity } from '../home/recentVisibility';
 import { SEPARATE_CONTINUE, useContinueAll } from '../home/useContinueAll';
 import { StartPicks } from '../home/StartPicks';
 import { QuickAccessSection } from '../home/QuickAccessSection';
@@ -41,6 +42,7 @@ import {
 import { MascotButton } from '../shell/MascotButton';
 import { SmartChipsButton } from '../shell/SmartChipsButton';
 import { OverflowMenu } from '../shell/OverflowMenu';
+import { showToast } from '../shell/toastStore';
 import { useIsDesktop } from '../shell/useIsDesktop';
 import { QuickAccessButton } from '../shell/QuickAccessButton';
 import { TopBar, TopBarAction } from '../shell/TopBar';
@@ -183,10 +185,20 @@ const MadeForYouRow: FC<SectionProps> = ({ id }) => {
 const ContinueWatching: FC<SectionProps> = ({ id }) => {
   const { t } = useTranslation();
   const rowMenu = useHomeRowActions();
+  const visibility = useContinueVisibility();
   // Empty, the wrapper isn't laid out: Home's gap would leave a blank band at the top.
   return (
     <div data-home-section={id} className="empty:hidden">
-      <ContinueWatchingRow menu={() => rowMenu(id, t('watch.continue'))} />
+      <ContinueWatchingRow
+        menu={() => rowMenu(id, t('watch.continue'))}
+        home={{
+          visible: (item) => visibility.visible(videoActivity(item)),
+          hide: (items) => {
+            visibility.hide(items.map(videoActivity));
+            showToast(t('home.continue.removed', { count: items.length }));
+          },
+        }}
+      />
     </div>
   );
 };

@@ -7,6 +7,7 @@ import { unwrapResult } from '../lib/commandResult';
 import type { Medium } from '../manga/medium';
 import { downloadSongs } from '../music/useSongDownloads';
 import { QUICK_ACCESS_KEY } from '../shell/railPrefs';
+import { refreshWebsiteData } from '../websites/useWebsites';
 import type { AllItem } from './allItems';
 
 /**
@@ -138,11 +139,12 @@ export const removeAll = async (items: AllItem[], deleteDownloads: boolean) => {
 /** Everything that lists what changed: the library's kinds and quick access. */
 export const refreshAll = (client: QueryClient, items: AllItem[]) => {
   const media = new Set(items.flatMap((item) => (item.kind === 'title' ? [item.medium] : [])));
+  const sites = items.flatMap((item) => (item.kind === 'website' ? [item.site.id] : []));
   return Promise.all([
     client.invalidateQueries({ queryKey: [COLLECTIONS] }),
     client.invalidateQueries({ queryKey: ['podcasts'] }),
     client.invalidateQueries({ queryKey: ['audiobooks'] }),
-    client.invalidateQueries({ queryKey: ['websites'] }),
+    sites.length > 0 && refreshWebsiteData(client, sites, { bookmarks: true, preferences: true }),
     client.invalidateQueries({ queryKey: QUICK_ACCESS_KEY }),
     ...[...media].map((medium) => client.invalidateQueries({ queryKey: [medium, 'library'] })),
   ]);

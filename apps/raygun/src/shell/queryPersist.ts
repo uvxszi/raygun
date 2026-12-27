@@ -24,6 +24,8 @@ const VOLATILE = new Set([
   'webFile',
   'webBook',
   'browserFiles',
+  // Last pages and bookmarks are erased per site. Keep no second copy in the startup cache.
+  'websites',
   'websiteDownloads',
   'chartOrder',
   'playbackState',
@@ -112,12 +114,14 @@ export const cameInIncognito = (updatedAt: number) =>
     (span) => updatedAt >= span.from && (span.to === null || updatedAt <= span.to),
   );
 
-const saveable = (query: Query) => {
+const isVolatile = (key: Query['queryKey']) => typeof key[0] === 'string' && VOLATILE.has(key[0]);
+
+export const saveable = (query: Query) => {
   if (query.state.status !== 'success' || query.state.data === undefined) return false;
   if (cameInIncognito(query.state.dataUpdatedAt)) return false;
   const key = query.queryKey;
   if (remoteConnected() && isDeviceQuery(key)) return false;
-  if (typeof key[0] === 'string' && VOLATILE.has(key[0])) return false;
+  if (isVolatile(key)) return false;
   // Download and recording progress goes stale at once.
   return !key.some((part) => part === 'downloads' || part === 'downloading');
 };
@@ -225,9 +229,10 @@ export const restoreQueryCache = async (client: QueryClient) => {
     const state = await Promise.race([saved(), timeout]);
     if (!state) return;
     // Never restore this browser's local download or spoken lists over a linked app.
-    if (remoteConnected()) {
-      state.queries = state.queries.filter((query) => !isDeviceQuery(query.queryKey));
-    }
+    const linked = remoteConnected();
+    state.queries = state.queries.filter(
+      ({ queryKey }) => !isVolatile(queryKey) && !(linked && isDeviceQuery(queryKey)),
+    );
     hydrate(client, state);
     // Old answers show until new ones come; none counts as fresh, whatever its staleTime.
     void client.invalidateQueries({ refetchType: 'none' });

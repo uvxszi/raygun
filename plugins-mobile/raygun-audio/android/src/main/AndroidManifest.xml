@@ -77,13 +77,11 @@
             android:name="app.raygun.audio.HiddenViewService"
             android:process=":views"
             android:exported="false" />
-        <activity
-            android:name="app.raygun.audio.WebsiteDataActivity"
+        <!-- Wait for asynchronous WebView data removal without displaying a browser window. -->
+        <service
+            android:name="app.raygun.audio.WebsiteDataService"
             android:process=":web"
-            android:exported="false"
-            android:excludeFromRecents="true"
-            android:noHistory="true"
-            android:theme="@android:style/Theme.NoDisplay" />
+            android:exported="false" />
         <!-- Starts the browser's process and loads the WebView ahead, while Raygun lists the
              sites, so a site opens sooner. -->
         <service

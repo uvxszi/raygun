@@ -8,6 +8,7 @@
 
 pub mod blocklist;
 pub mod bookmarks;
+mod data;
 #[cfg(not(target_os = "android"))]
 mod desktop;
 pub mod scripts;
@@ -53,6 +54,9 @@ pub struct WebsiteService {
     client: reqwest::Client,
     /// One download at a time; the last one's error.
     updating: Mutex<Option<String>>,
+    /// Serialize opens, browser state reports and clearing. A late report from the closed
+    /// browser must never put the cleared page, tabs or bookmarks back.
+    lifecycle: Mutex<()>,
 }
 
 /// An address as typed: `example.com/x` becomes `https://example.com/x`. Only web addresses.
@@ -101,6 +105,7 @@ impl WebsiteService {
             dir,
             client: raygun_net::http_client()?,
             updating: Mutex::new(None),
+            lifecycle: Mutex::new(()),
         })
     }
 
@@ -208,6 +213,7 @@ impl WebsiteService {
     /// Adds a site; one added before at the same address is given back instead of a second copy.
     /// The blocklist is fetched now if it's missing, so it's there when the site first opens.
     pub async fn add(self: &Arc<Self>, name: Option<String>, url: &str) -> Result<Website, String> {
+        let _guard = self.lifecycle.lock().await;
         let url = normalize(url)?;
         let name = name
             .map(|name| name.trim().to_owned())
@@ -226,6 +232,7 @@ impl WebsiteService {
         let id = store::add(&db, &name, url.as_str())
             .await
             .map_err(to_message)?;
+        data::new_profile(&db, &id).await?;
         let site = store::get(&db, &id)
             .await
             .map_err(to_message)?
@@ -236,6 +243,7 @@ impl WebsiteService {
     }
 
     pub async fn edit(&self, id: &str, name: &str, url: &str) -> Result<(), String> {
+        let _guard = self.lifecycle.lock().await;
         let url = normalize(url)?;
         let name = match name.trim() {
             "" => default_name(&url),
@@ -253,19 +261,9 @@ impl WebsiteService {
         Ok(())
     }
 
-    pub async fn remove(&self, id: &str) -> Result<(), String> {
-        store::remove(&self.db(), id).await.map_err(to_message)?;
-        raygun_db::website_bookmarks::remove_site(&self.db(), id)
-            .await
-            .map_err(to_message)?;
-        tabs::reset_site(&self.db(), id).await.map_err(to_message)?;
-        let pin = website_pin(id, "");
-        crate::quick_access::remove(&self.app, &pin.to, &pin.search).await;
-        Ok(())
-    }
-
     /// Turns a site's own ad blocker on or off, as its menu in the browser does.
     pub async fn set_block_ads(&self, id: &str, on: bool) -> Result<(), String> {
+        let _guard = self.lifecycle.lock().await;
         let db = self.db();
         let site = store::get(&db, id)
             .await
@@ -278,6 +276,7 @@ impl WebsiteService {
 
     /// Forgets where a site was left and its open tabs: it opens at its address again.
     pub async fn reset(&self, id: &str) -> Result<(), String> {
+        let _guard = self.lifecycle.lock().await;
         let db = self.db();
         let site = store::get(&db, id)
             .await
@@ -291,6 +290,7 @@ impl WebsiteService {
 
     /// Opens a site in the built-in browser, where it was left.
     pub async fn open(self: &Arc<Self>, id: &str) -> Result<(), String> {
+        let _guard = self.lifecycle.lock().await;
         // Sites are the network's: none opens while Offline Mode is on.
         raygun_net::network_mode::check_online()?;
         let site = store::get(&self.db(), id)
@@ -304,6 +304,7 @@ impl WebsiteService {
 
     /// Opens a site in the built-in browser at `url`, one of its pages (a bookmark).
     pub async fn open_at(self: &Arc<Self>, id: &str, url: &str) -> Result<(), String> {
+        let _guard = self.lifecycle.lock().await;
         raygun_net::network_mode::check_online()?;
         let site = store::get(&self.db(), id)
             .await
@@ -354,7 +355,10 @@ impl WebsiteService {
         // repositories have for it.
         let pages = scripts::pages_of(home, Some(url));
         let mut plan = scripts::plan(&self.app, id, &pages, None).await;
+        let profile = data::profile(&self.db(), id).await?;
         let mut request = serde_json::json!({
+            "session": profile.session,
+            "isolatedProfile": profile.isolated,
             "id": id,
             "url": url,
             "home": home,
@@ -363,8 +367,7 @@ impl WebsiteService {
             "blockPopups": prefs.block_popups,
             "desktop": prefs.desktop,
             "blocklist": list.to_string_lossy(),
-            // The desktop browser's own profile (M46.6).
-            "profile": self.dir.join("desktop").to_string_lossy(),
+            "profile": data::profile_path(&self.dir, id, profile.isolated).to_string_lossy(),
             "backgroundPlay": prefs.background_play,
             // What the loading screen shows until the first page paints (M46.59).
             "name": name,
@@ -407,6 +410,7 @@ impl WebsiteService {
     /// now), at `page` when given, else where it was left.
     #[cfg(not(target_os = "android"))]
     pub async fn reopen(self: &Arc<Self>, id: &str, page: Option<&str>) -> Result<(), String> {
+        let _guard = self.lifecycle.lock().await;
         desktop::close(&self.app, id).await;
         if id.starts_with(PAGE_PREFIX) {
             let page = page.ok_or("The page isn't known")?;
@@ -435,8 +439,15 @@ impl WebsiteService {
     #[cfg(not(target_os = "android"))]
     fn launch(&self, request: &serde_json::Value) -> Result<(), String> {
         let reports = self.app.state::<WebsiteReports>().0.clone();
+        let session = request["session"].clone();
         desktop::open(&self.app, request, move |json| {
-            let _ = reports.send(json);
+            // The native window owns the session, not the page scripts.
+            if let Ok(mut report) = serde_json::from_str::<serde_json::Value>(&json)
+                && let Some(fields) = report.as_object_mut()
+            {
+                fields.insert("session".into(), session.clone());
+                let _ = reports.send(report.to_string());
+            }
         })
     }
 
@@ -468,9 +479,16 @@ impl WebsiteService {
         desktop::close_all(&self.app);
     }
 
-    /// Forgets the tabs every site was left with.
-    pub async fn forget_tabs(&self) -> Result<(), String> {
-        tabs::forget_all(&self.db()).await.map_err(to_message)
+    /// WebViews and download receipts both hold copies of browser cookies.
+    pub async fn forget_sessions(&self) -> Result<(), String> {
+        tabs::forget_all(&self.db()).await.map_err(to_message)?;
+        if let Some(downloads) = self
+            .app
+            .try_state::<Arc<crate::website_downloads::WebsiteDownloadService>>()
+        {
+            downloads.forget_browser_cookies(None).await?;
+        }
+        Ok(())
     }
 
     /// Clears the built-in browser's cookies, storage and cache.
@@ -650,32 +668,51 @@ pub fn install(app: &AppHandle) {
         while let Some(json) = reports.recv().await {
             // A download the browser's sheet sent here (`{"download": …}`), or a question about
             // the ones it started (`{"downloadAsk": …}`).
-            if let Ok(serde_json::Value::Object(mut fields)) =
+            let Ok(serde_json::Value::Object(mut fields)) =
                 serde_json::from_str::<serde_json::Value>(&json)
+            else {
+                tracing::warn!("unreadable browser report");
+                continue;
+            };
+            if let Some(download) = fields.remove("download") {
+                crate::website_downloads::take_request(&app, download);
+                continue;
+            }
+            if let Some(ask) = fields.remove("downloadAsk") {
+                crate::website_downloads::take_ask(&app, ask);
+                continue;
+            }
+            if let Some(ask) = fields.remove("videoAsk") {
+                crate::website_downloads::take_video_ask(&app, ask);
+                continue;
+            }
+            let websites = app.state::<Arc<WebsiteService>>();
+            let _guard = websites.lifecycle.lock().await;
+            let db = websites.db();
+            // Reports are queued before, during and after a close. Serialize their writes
+            // with clear_site so none can recreate a cleared bookmark, setting or page.
+            if let Some(id) = ["bookmark", "siteScripts", "installSiteScripts"]
+                .iter()
+                .find_map(|key| fields.get(*key)?.get("site")?.as_str())
+                .or_else(|| fields.get("id")?.as_str())
+                && !id.starts_with(PAGE_PREFIX)
             {
-                // A page's offer taken, a site's scripts switched, suggested ones installed.
-                if scripts::take_report(&app, &mut fields) {
-                    continue;
-                }
-                // A bookmark added, renamed or removed (M46.59).
-                if bookmarks::take_report(&app, &mut fields) {
-                    continue;
-                }
-                if let Some(download) = fields.remove("download") {
-                    crate::website_downloads::take_request(&app, download);
-                    continue;
-                }
-                if let Some(ask) = fields.remove("downloadAsk") {
-                    crate::website_downloads::take_ask(&app, ask);
-                    continue;
-                }
-                if let Some(ask) = fields.remove("videoAsk") {
-                    crate::website_downloads::take_video_ask(&app, ask);
+                let session = fields
+                    .get("session")
+                    .and_then(|s| s.as_str())
+                    .unwrap_or_default();
+                if !data::current(&db, id, session).await {
                     continue;
                 }
             }
-            let Ok(report) = serde_json::from_str::<Report>(&json) else {
-                tracing::warn!(%json, "unreadable browser report");
+            if scripts::take_report(&app, &mut fields).await
+                || bookmarks::take_report(&app, &mut fields).await
+            {
+                continue;
+            }
+            let Ok(report) = serde_json::from_value::<Report>(serde_json::Value::Object(fields))
+            else {
+                tracing::warn!("unreadable browser report");
                 continue;
             };
             // Pages opened for sources aren't the user's sites: nothing to remember.
@@ -685,10 +722,8 @@ pub fn install(app: &AppHandle) {
             let url = report
                 .url
                 .filter(|url| url.starts_with("https://") || url.starts_with("http://"));
-            let db = app.state::<AppDb>().inner().0.clone();
             if let Some(on) = report.keep_tabs
                 && !crate::privacy::incognito(&app)
-                && store::get(&db, &report.id).await.ok().flatten().is_some()
             {
                 let default = crate::settings::load(&db)
                     .await

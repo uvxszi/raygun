@@ -1,6 +1,5 @@
 import type { ContinueWatching } from '@raygun/bindings';
 import { Link } from '@tanstack/react-router';
-import { Play } from 'lucide-react';
 import { useState } from 'react';
 import type { FC, ReactNode } from 'react';
 import { useTranslation } from 'react-i18next';
@@ -74,14 +73,6 @@ const Card: FC<{
             />
           </span>
         )}
-        {!page && (
-          <span
-            aria-hidden
-            className={`${playClass} bg-primary/90 text-background grid place-items-center rounded-full shadow-md shadow-black/40`}
-          >
-            <Play size={16} fill="currentColor" />
-          </span>
-        )}
       </span>
       <span className="line-clamp-1 text-sm font-medium">{item.title}</span>
       {item.subtitle && <span className="text-muted line-clamp-1 text-xs">{item.subtitle}</span>}
@@ -95,35 +86,21 @@ const Card: FC<{
       {...gestures}
       className="group/pick relative w-56 shrink-0 [-webkit-touch-callout:none]"
     >
-      {page ? (
-        <>
-          <Link
-            to={page.to}
-            search={page.search as never}
-            data-testid="continue-card"
-            className={cardClass}
-          >
-            {body}
-          </Link>
-          <span className="pointer-events-none absolute inset-x-0 top-0 aspect-video">
-            <CardPlayButton
-              label={resumeLabel}
-              onPlay={() => void play()}
-              className={`pointer-events-auto ${playClass}`}
-            />
-          </span>
-        </>
-      ) : (
-        <button
-          type="button"
-          aria-label={resumeLabel}
-          data-testid="continue-card"
-          onClick={() => resume.mutate(item.key)}
-          className={cardClass}
-        >
-          {body}
-        </button>
-      )}
+      <Link
+        to={page?.to ?? '/watch/history'}
+        search={page?.search as never}
+        data-testid="continue-card"
+        className={cardClass}
+      >
+        {body}
+      </Link>
+      <span className="pointer-events-none absolute inset-x-0 top-0 aspect-video">
+        <CardPlayButton
+          label={resumeLabel}
+          onPlay={() => void play()}
+          className={`pointer-events-auto ${playClass}`}
+        />
+      </span>
       <PickCircle checked={selected} shown={selection.selecting} name={item.title} onPick={pick} />
       {!selection.selecting && (
         <MenuButton
@@ -142,18 +119,25 @@ const Card: FC<{
  * Videos started and not finished, as a sideways row; nothing when there are none. `menu` puts
  * a ⋯ beside its heading (Home's Hide). Picking cards turns the heading into the selection's bar.
  */
-export const ContinueWatchingRow: FC<{ menu?: () => MenuItem[] }> = ({ menu }) => {
+export const ContinueWatchingRow: FC<{
+  menu?: () => MenuItem[];
+  /** Home can hide a card while keeping it in Library and Watch history. */
+  home?: {
+    visible: (item: ContinueWatching) => boolean;
+    hide: (items: ContinueWatching[]) => void;
+  };
+}> = ({ menu, home }) => {
   const { t } = useTranslation();
   const continuing = useContinueWatching();
-  const items = continuing.data ?? [];
+  const items = (home ? continuing.data?.filter(home.visible) : continuing.data) ?? [];
   const selection = useContinueSelection(items.map((item) => item.key));
   const [choosing, setChoosing] = useState<ContinueWatching | null>(null);
-  const cardMenu = useContinueMenu('continue', setChoosing);
+  const cardMenu = useContinueMenu('continue', setChoosing, home?.hide);
   if (items.length === 0) return null;
   return (
     <section aria-label={t('watch.continue')} className="flex flex-col gap-2">
       {selection.selecting ? (
-        <ContinueSelectionBar selection={selection} items={items} />
+        <ContinueSelectionBar selection={selection} items={items} onHide={home?.hide} />
       ) : (
         <div className="flex min-h-9 items-center gap-3">
           <h2 className="text-lg font-semibold">{t('watch.continue')}</h2>

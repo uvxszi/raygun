@@ -87,6 +87,9 @@ impl Destination {
 #[serde(rename_all = "camelCase")]
 pub struct FileRequest {
     pub url: String,
+    /// Saved site that owns the browser's cookies, even on a redirected or embedded page.
+    #[serde(default)]
+    pub site_id: Option<String>,
     #[serde(default)]
     pub user_agent: Option<String>,
     /// The page that started it.
@@ -145,6 +148,8 @@ impl FileRequest {
 #[serde(rename_all = "camelCase")]
 pub struct Stored {
     item: WebsiteDownload,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    site_id: Option<String>,
     origin: Origin,
     destination: Destination,
     #[serde(default)]
@@ -177,7 +182,10 @@ pub struct WebsiteDownloadService {
     partials: PathBuf,
     client: reqwest::Client,
     entries: Mutex<Vec<Entry>>,
+    /// Serialize the initial restore and receipt writes, including per-site cookie removal.
+    history_loaded: tokio::sync::Mutex<bool>,
     choices: Mutex<choices::Choices>,
+    choices_io: tokio::sync::Mutex<()>,
     /// Wakes the task that stores the list.
     save: Notify,
     /// Finished files are put in place one at a time, so two never take the same name.
@@ -193,7 +201,9 @@ impl WebsiteDownloadService {
             partials: dir,
             client,
             entries: Mutex::new(Vec::new()),
+            history_loaded: tokio::sync::Mutex::new(false),
             choices: Mutex::default(),
+            choices_io: tokio::sync::Mutex::default(),
             save: Notify::new(),
             placing: Mutex::new(()),
             feed: browser::Feed::default(),
@@ -216,34 +226,11 @@ impl WebsiteDownloadService {
         tauri::async_runtime::spawn(async move { feed.feed().await });
         let service = self.clone();
         tauri::async_runtime::spawn(async move {
-            service.read_choices().await;
-            let kept: Vec<Stored> = raygun_db::local_value(&service.db(), STORE_KEY)
-                .await
-                .ok()
-                .flatten()
-                .and_then(|json| serde_json::from_str(&json).ok())
-                .unwrap_or_default();
-            {
-                let mut entries = service.entries.lock().expect("downloads poisoned");
-                let added: Vec<Entry> = std::mem::take(&mut *entries);
-                *entries = kept
-                    .into_iter()
-                    .map(|mut stored| {
-                        if stored.item.state == WebsiteDownloadState::Downloading {
-                            stored.item.state = WebsiteDownloadState::Queued;
-                        }
-                        stored.refresh_page();
-                        stored.item.bytes_per_second = None;
-                        Entry {
-                            stored,
-                            cancel: None,
-                        }
-                    })
-                    .collect();
-                // Ones added before the list was read come first.
-                for entry in added.into_iter().rev() {
-                    entries.insert(0, entry);
-                }
+            if let Err(error) = service.read_choices().await {
+                tracing::warn!(%error, "video choices not read");
+            }
+            if let Err(error) = service.read_history().await {
+                tracing::warn!(%error, "file downloads not read");
             }
             service.changed("");
             service.sweep();
@@ -262,23 +249,11 @@ impl WebsiteDownloadService {
                 service.save.notified().await;
                 // Coalesces a burst of changes.
                 tokio::time::sleep(Duration::from_millis(300)).await;
-                service.write_choices().await;
-                let snapshot: Vec<Stored> = service
-                    .entries
-                    .lock()
-                    .expect("downloads poisoned")
-                    .iter()
-                    .map(|entry| entry.stored.clone())
-                    .collect();
-                match serde_json::to_string(&snapshot) {
-                    Ok(json) => {
-                        if let Err(error) =
-                            raygun_db::set_local_value(&service.db(), STORE_KEY, &json).await
-                        {
-                            tracing::warn!(%error, "file downloads not stored");
-                        }
-                    }
-                    Err(error) => tracing::warn!(%error, "file downloads not stored"),
+                if let Err(error) = service.write_choices().await {
+                    tracing::warn!(%error, "video choices not stored");
+                }
+                if let Err(error) = service.write_history().await {
+                    tracing::warn!(%error, "file downloads not stored");
                 }
             }
         });
@@ -369,6 +344,7 @@ impl WebsiteDownloadService {
         };
         let mut stored = Stored {
             item,
+            site_id: request.site_id,
             finished_at: None,
             origin,
             destination: request.destination,

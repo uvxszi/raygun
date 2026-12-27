@@ -1,5 +1,5 @@
 import type { Website } from '@raygun/bindings';
-import { Bookmark, Pencil, RotateCcw, ShieldCheck, ShieldOff, Trash2 } from 'lucide-react';
+import { Bookmark, Eraser, Pencil, RotateCcw, ShieldCheck, ShieldOff, Trash2 } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
 
 import type { MenuItem } from '../shell/contextMenuStore';
@@ -8,27 +8,29 @@ import { useResetWebsite, useSetWebsiteBlocking } from './useWebsites';
 import { websitePin } from './websitePin';
 
 export type WebsiteMenuItem = Extract<MenuItem, { onSelect: () => void }>;
+export type WebsiteMenuAction = {
+  site: Website;
+  action: 'bookmarks' | 'edit' | 'clear' | 'remove';
+};
 
 const isItem = (item: MenuItem): item is WebsiteMenuItem => 'onSelect' in item;
 
 /**
- * A saved site's menu items (M46.3): its bookmarks (when the list offers them), edit it, pin it to
- * quick access, switch its ad blocker, start over from its home page, remove it. Editing and removing open the lists' own sheets
- * (`WebsiteSheet`, `RemoveWebsiteSheet`); `reset` and `blocking` say when a change failed.
+ * A saved site's menu in Browse, Websites and Library → All. Each list opens the same
+ * WebsiteMenuSheet for actions that need another step.
  */
 export const useWebsiteMenuItems = () => {
   const { t } = useTranslation();
   const reset = useResetWebsite();
   const blocking = useSetWebsiteBlocking();
   const pinItems = usePinMenuItem();
-  const items = (
-    site: Website,
-    sheets: { edit: () => void; remove: () => void; bookmarks?: () => void },
-  ): WebsiteMenuItem[] => [
-    ...(sheets.bookmarks
-      ? [{ label: t('websites.bookmarks'), icon: Bookmark, onSelect: sheets.bookmarks }]
-      : []),
-    { label: t('websites.edit'), icon: Pencil, onSelect: sheets.edit },
+  const items = (site: Website, show: (choice: WebsiteMenuAction) => void): WebsiteMenuItem[] => [
+    {
+      label: t('websites.bookmarks'),
+      icon: Bookmark,
+      onSelect: () => show({ site, action: 'bookmarks' }),
+    },
+    { label: t('websites.edit'), icon: Pencil, onSelect: () => show({ site, action: 'edit' }) },
     ...pinItems(websitePin(site)).filter(isItem),
     site.blockAds
       ? {
@@ -44,7 +46,12 @@ export const useWebsiteMenuItems = () => {
     ...(site.lastUrl
       ? [{ label: t('websites.startOver'), icon: RotateCcw, onSelect: () => reset.mutate(site.id) }]
       : []),
-    { label: t('websites.remove'), icon: Trash2, onSelect: sheets.remove },
+    {
+      label: t('websites.clearSiteData'),
+      icon: Eraser,
+      onSelect: () => show({ site, action: 'clear' }),
+    },
+    { label: t('websites.remove'), icon: Trash2, onSelect: () => show({ site, action: 'remove' }) },
   ];
   return { items, reset, blocking };
 };

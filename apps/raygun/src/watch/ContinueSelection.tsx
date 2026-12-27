@@ -1,7 +1,17 @@
 import { commands } from '@raygun/bindings';
 import type { ContinueWatching } from '@raygun/bindings';
 import { useMutation, useQueryClient } from '@tanstack/react-query';
-import { BookmarkMinus, Check, CheckCheck, Download, Eye, Pin, Trash2, X } from 'lucide-react';
+import {
+  BookmarkMinus,
+  Check,
+  CheckCheck,
+  Download,
+  Eye,
+  EyeOff,
+  Pin,
+  Trash2,
+  X,
+} from 'lucide-react';
 import type { LucideIcon } from 'lucide-react';
 import { useState } from 'react';
 import type { FC } from 'react';
@@ -148,8 +158,9 @@ export const ContinueSelectionBar: FC<{
   /** The entries listed: the picked ones get the bar's other actions. */
   items?: ContinueWatching[];
   history?: boolean;
+  onHide?: (items: ContinueWatching[]) => void;
   className?: string;
-}> = ({ selection, items = [], history = false, className = '' }) => {
+}> = ({ selection, items = [], history = false, className = '', onHide }) => {
   const { t } = useTranslation();
   const remove = useRemoveContinueMany();
   const [asking, setAsking] = useState<'remove' | 'library' | false>(false);
@@ -271,7 +282,17 @@ export const ContinueSelectionBar: FC<{
               selection.toggleAll,
               true,
             )}
-            {action(t('watch.continueSelect.remove'), Trash2, () => setAsking('remove'), true)}
+            {onHide
+              ? action(
+                  t('home.continue.remove'),
+                  EyeOff,
+                  () => {
+                    onHide(picked);
+                    selection.clear();
+                  },
+                  true,
+                )
+              : action(t('watch.continueSelect.remove'), Trash2, () => setAsking('remove'), true)}
             {picked.length > 0 && (
               <>
                 {action(t('menu.markWatched'), Eye, () => other.mutate(bulk.markWatched), true)}

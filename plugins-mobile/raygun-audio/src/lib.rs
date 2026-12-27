@@ -360,7 +360,6 @@ const WINDOW_COMMANDS: &[&str] = &[
     "shareFile",
     "showFileFolder",
     "videoOpen",
-    "websiteClear",
     "websiteOpen",
 ];
 
@@ -606,6 +605,24 @@ impl<R: Runtime> NativeAudio<R> {
         self.run::<serde_json::Value>("websiteClear", ())
             .map(|_| ())
             .map_err(|error| error.to_string())
+    }
+
+    /// Closes a saved site's tabs and, when requested, waits for its WebView data to be cleared.
+    #[cfg(target_os = "android")]
+    pub fn website_clear_site(
+        &self,
+        id: &str,
+        url: &str,
+        browser: bool,
+        isolated_profile: bool,
+    ) -> Result<(), String> {
+        self.run::<serde_json::Value>(
+            "websiteClearSite",
+            serde_json::json!({
+                "id": id, "url": url, "browser": browser, "isolatedProfile": isolated_profile
+            }),
+        )
+        .map(|_| ())
     }
 
     /// Shows the system folder picker and keeps the grant. Blocks until the user answers.

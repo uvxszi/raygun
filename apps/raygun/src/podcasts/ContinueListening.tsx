@@ -2,7 +2,7 @@ import { useDownloadDevice } from '../lib/useDownloadDevice';
 import { commands } from '@raygun/bindings';
 import type { ListeningItem } from '@raygun/bindings';
 import { useQueryClient } from '@tanstack/react-query';
-import { useNavigate } from '@tanstack/react-router';
+import { Link, useNavigate } from '@tanstack/react-router';
 import { BookmarkMinus, CheckCheck, Download, EyeOff, PanelTop, Pin, Play } from 'lucide-react';
 import type { FC } from 'react';
 import { useTranslation } from 'react-i18next';
@@ -56,11 +56,9 @@ const Card: FC<{
         label={t('bulk.pick', { name: `${item.show}: ${item.title}` })}
         testId="listening-pick"
       >
-        <button
-          type="button"
-          onClick={play}
-          // The card is the button: a hold on it picks it.
-          data-pick-main=""
+        <Link
+          to={book ? '/audiobook' : '/podcast'}
+          search={{ id: item.podcastId }}
           data-testid="listening-card"
           className="flex w-full flex-col gap-1.5 text-left"
         >
@@ -74,11 +72,6 @@ const Card: FC<{
                 />
               </span>
             )}
-            <span className="absolute inset-0 grid place-items-center">
-              <span className="grid size-11 place-items-center rounded-full bg-black/55 text-white">
-                <Play aria-hidden size={20} fill="currentColor" />
-              </span>
-            </span>
           </span>
           <span className="line-clamp-2 text-sm font-medium">{item.show}</span>
           <span className="text-muted line-clamp-1 text-xs">
@@ -91,7 +84,19 @@ const Card: FC<{
               .filter(Boolean)
               .join(' · ')}
           </span>
-        </button>
+        </Link>
+        {!pick.selecting && (
+          <span className="pointer-events-none absolute inset-x-0 top-0 grid aspect-square place-items-center">
+            <button
+              type="button"
+              aria-label={t('home.mix.resume', { title: book ? item.show : item.title })}
+              onClick={play}
+              className="pointer-events-auto grid size-11 place-items-center rounded-full bg-black/55 text-white"
+            >
+              <Play aria-hidden size={20} fill="currentColor" />
+            </button>
+          </span>
+        )}
       </PickTarget>
       {!pick.selecting && (
         <CardMenu
@@ -242,6 +247,11 @@ export const ContinueListening: FC<{ menu?: () => MenuItem[] }> = ({ menu }) => 
           />
         )}
       </div>
+      <Carousel className="-mx-4 gap-3 px-4 lg:mx-0 lg:px-0">
+        {items.map((item) => (
+          <Card key={itemKey(item)} item={item} pick={picks.state(itemKey(item))} menu={cardMenu} />
+        ))}
+      </Carousel>
       {picks.selecting && (
         <ContinuePickBar
           label={t('home.continue.actions', { name: t('podcasts.continueListening') })}
@@ -258,11 +268,6 @@ export const ContinueListening: FC<{ menu?: () => MenuItem[] }> = ({ menu }) => 
           ]}
         />
       )}
-      <Carousel className="-mx-4 gap-3 px-4 lg:mx-0 lg:px-0">
-        {items.map((item) => (
-          <Card key={itemKey(item)} item={item} pick={picks.state(itemKey(item))} menu={cardMenu} />
-        ))}
-      </Carousel>
     </section>
   );
 };

@@ -166,6 +166,24 @@ internal object VideoWords {
     /** Two addresses of one page, whatever follows `?` or `#`. */
     fun samePage(a: String, b: String): Boolean =
         a.substringBefore('#').substringBefore('?') == b.substringBefore('#').substringBefore('?')
+
+    /** Chromium's full-screen controls may consume the page's own touch event. */
+    fun fullScreen(videos: List<PageVideo>): List<PageVideo> =
+        videos.filter { it.playing }.takeIf { it.size == 1 } ?: videos
+
+    /** A native hit can only select a player already reported by the page. */
+    fun atPoint(videos: List<PageVideo>, hit: JSONObject): List<PageVideo> {
+        hit.webAddress("inFrame")?.let { return inFrame(videos, it) }
+        val frame = hit.text("frame") ?: return emptyList()
+        val id = hit.optInt("id", -1)
+        return videos.filter { it.frame == frame && it.id == id }
+    }
+
+    /** Prefer the actual clip in a list of frames sharing one embed URL with different queries. */
+    fun inFrame(videos: List<PageVideo>, frame: String): List<PageVideo> {
+        val candidates = videos.filter { samePage(it.page, frame) }
+        return candidates.filter { it.page.substringBefore('#') == frame.substringBefore('#') }.ifEmpty { candidates }
+    }
 }
 
 private fun JSONObject.count(key: String): Int = optInt(key, 0).coerceIn(0, 20_000)
@@ -257,8 +275,8 @@ internal class PageVideos {
     /** Playlists the tab asked for, the newest first (heard off the main thread). */
     private val noted = ArrayList<String>()
 
-    var touched: PageVideo? = null
-        private set
+    private var touched: PageVideo? = null
+    private var touchedFrame: String? = null
     private var touchedAt = 0L
 
     /** An address the tab asked for: a playlist is kept, for players whose page didn't say. */
@@ -301,26 +319,40 @@ internal class PageVideos {
         if (!message.optBoolean("waiting")) waitingIn.remove(frame) else if (waitingIn.size < 32) waitingIn.add(frame)
     }
 
+    private var pointAt = 0L
+    private var point: JSONObject? = null
+
+    fun playerAt(press: Long, hit: JSONObject) {
+        pointAt = press
+        point = hit
+    }
+
+    private fun atPoint(since: Long): List<PageVideo> {
+        val hit = point?.takeIf { pointAt == since } ?: return emptyList()
+        return VideoWords.atPoint(list(), hit)
+    }
+
+    /** A real link never produces a player hit. WebView may still remember the previous link. */
+    fun staleLink(link: String?, top: String?, since: Long): Boolean =
+        link != null && link == top && atPoint(since).isNotEmpty()
+
     /** A finger came down on a video (`videoTouch`), or on a cover over a frame with one. */
     fun touch(message: JSONObject, origin: Uri, shown: String) {
         val frame = message.text("frame")?.take(64) ?: return
-        val inFrame = message.webAddress("inFrame")
-        touched = if (inFrame != null) {
-            list().firstOrNull { VideoWords.samePage(it.page, inFrame) }
-        } else {
-            parseVideo(message.optJSONObject("video"), frame, pageOf(message, origin, shown))
-        }
+        touchedFrame = message.webAddress("inFrame")
+        touched = parseVideo(message.optJSONObject("video"), frame, pageOf(message, origin, shown))
+            ?.takeUnless { it.image }
         touchedAt = SystemClock.uptimeMillis()
     }
 
-    /** The video the finger that came down at `since` is on, when there's something to download. */
-    fun held(since: Long): PageVideo? = touched?.takeIf { touchedAt >= since }?.let(::filled)?.takeIf { it.reachable }
-
-    /** Whether that finger is on a video that has to be played first. */
-    fun heldWaiting(since: Long): Boolean = touchedAt >= since && touched?.waiting == true
-
-    /** Whether that finger is on a video its site protects (DRM): it's never downloaded. */
-    fun heldProtected(since: Long): Boolean = touchedAt >= since && touched?.protected == true
+    /** Resolve an embedded player at hold time. The frame may have just reported its videos.
+     * Distinguish two embeds that select different clips via the query string. */
+    fun held(since: Long): List<PageVideo> {
+        if (touchedAt < since) return atPoint(since)
+        touched?.let { return listOf(filled(it)) }
+        val frame = touchedFrame ?: return emptyList()
+        return VideoWords.inFrame(list(), frame)
+    }
 
     /** The one playing first, then the largest. */
     fun list(): List<PageVideo> =
@@ -332,6 +364,8 @@ internal class PageVideos {
         ports.clear()
         waitingIn.clear()
         touched = null
+        touchedFrame = null
+        point = null
         synchronized(noted) { noted.clear() }
     }
 }

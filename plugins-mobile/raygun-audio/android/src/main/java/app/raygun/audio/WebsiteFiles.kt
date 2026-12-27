@@ -2,6 +2,7 @@ package app.raygun.audio
 
 import android.content.Context
 import android.net.Uri
+import android.util.AtomicFile
 import android.util.Base64
 import androidx.webkit.JavaScriptReplyProxy
 import androidx.webkit.WebMessageCompat
@@ -10,6 +11,7 @@ import org.json.JSONObject
 import java.io.File
 import java.io.FileOutputStream
 import java.net.HttpURLConnection
+import java.net.URI
 import java.net.URL
 import java.net.URLDecoder
 
@@ -203,6 +205,7 @@ internal class PageFile(val token: String, val file: File, val onDone: (PageFile
  */
 internal class PageFiles(private val context: Context) : WebViewCompat.WebMessageListener {
     private val reading = mutableMapOf<String, PageFile>()
+    val busy: Boolean get() = reading.isNotEmpty()
 
     /** Starts reading `url` from `view`'s page into the cache; `done` gets the file, or why not. */
     fun read(view: android.webkit.WebView, url: String, done: (PageFile?, String?) -> Unit) {
@@ -316,11 +319,51 @@ internal fun forgetPending(context: Context, ticket: String) {
     runCatching { File(pendingFolder(context), "${ticket.filter { it.isLetterOrDigit() || it == '-' }}.json").delete() }
 }
 
+/** Keep the request and its file. Older requests predate site IDs, so check the originating page. */
+internal fun redactPendingCookies(report: JSONObject, id: String?, url: String): Boolean {
+    val request = report.optJSONObject("download") ?: return false
+    if (id != null) {
+        val owner = request.optString("siteId")
+        if (owner.isNotBlank()) {
+            if (owner != id) return false
+        } else {
+            fun host(page: String) = runCatching { URI(page).host?.trimEnd('.')?.lowercase() }.getOrNull()
+            val site = host(url)?.removePrefix("www.") ?: return false
+            val page = host(request.optString("pageUrl")) ?: host(request.optString("referer"))
+                ?: host(request.optString("url")) ?: return false
+            if (page != site && !page.endsWith(".$site")) return false
+        }
+    }
+    val direct = request.remove("cookies") != null
+    val video = request.optJSONObject("video")?.remove("cookies") != null
+    return direct || video
+}
+
+internal fun clearPendingCookies(context: Context, id: String?, url: String) {
+    for (file in pendingFolder(context).listFiles().orEmpty()) {
+        if (file.extension != "json") continue
+        val report = runCatching { JSONObject(file.readText()) }.getOrNull() ?: continue
+        if (!redactPendingCookies(report, id, url)) continue
+        val time = file.lastModified()
+        val output = AtomicFile(file)
+        val stream = output.startWrite()
+        try {
+            stream.write(report.toString().toByteArray())
+            output.finishWrite(stream)
+            file.setLastModified(time)
+        } catch (error: Exception) {
+            output.failWrite(stream)
+            throw error
+        }
+    }
+}
+
 /** Takes the kept requests as reports (`{"download": …}`), oldest first (Raygun takes a ticket once). */
 internal fun pendingDownloads(context: Context): List<String> {
     val week = 7L * 24 * 60 * 60 * 1000
     val now = System.currentTimeMillis()
     return pendingFolder(context).listFiles().orEmpty()
+        .filter { it.extension == "json" }
         .sortedBy { it.lastModified() }
         .mapNotNull { file ->
             val text = if (now - file.lastModified() > week) null else runCatching { file.readText() }.getOrNull()

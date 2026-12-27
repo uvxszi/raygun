@@ -1711,6 +1711,8 @@ export const commands = {
 	websiteAdd: (name: string | null, url: string) => typedError<Website, string>(__TAURI_INVOKE("website_add", { name, url })),
 	websiteEdit: (id: string, name: string, url: string) => typedError<null, string>(__TAURI_INVOKE("website_edit", { id, name, url })),
 	websiteRemove: (id: string) => typedError<null, string>(__TAURI_INVOKE("website_remove", { id })),
+	/**  Closes the website and clears the selected data without removing the site or its downloads. */
+	websiteClearSiteData: (id: string, options: WebsiteDataOptions) => typedError<null, string>(__TAURI_INVOKE("website_clear_site_data", { id, options })),
 	/**  Forgets where a site was left. */
 	websiteReset: (id: string) => typedError<null, string>(__TAURI_INVOKE("website_reset", { id })),
 	/**  Turns a site's own ad blocker on or off. */
@@ -10243,6 +10245,14 @@ export type WebsiteBookmark = {
 	title: string,
 	/**  When it was added, ms since the epoch. */
 	addedAt: number | null,
+};
+
+/**  Data to clear for one website. Clearing any combination keeps the site and its downloads. */
+export type WebsiteDataOptions = {
+	browser: boolean,
+	history: boolean,
+	bookmarks: boolean,
+	preferences: boolean,
 };
 
 /**  A file saved from a site in Raygun's browser, as Downloads → Files lists it. */

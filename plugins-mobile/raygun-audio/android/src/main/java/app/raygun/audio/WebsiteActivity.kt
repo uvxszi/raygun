@@ -1,7 +1,6 @@
 package app.raygun.audio
 
 import android.annotation.SuppressLint
-import android.app.Activity
 import android.app.ActivityManager
 import android.content.ComponentCallbacks2
 import android.content.BroadcastReceiver
@@ -31,7 +30,6 @@ import android.view.View
 import android.view.ViewGroup
 import android.provider.DocumentsContract
 import android.text.format.Formatter
-import android.webkit.CookieManager
 import android.webkit.URLUtil
 import android.webkit.GeolocationPermissions
 import android.webkit.PermissionRequest
@@ -39,7 +37,6 @@ import android.webkit.WebChromeClient
 import android.webkit.WebResourceRequest
 import android.webkit.WebResourceResponse
 import android.webkit.WebSettings
-import android.webkit.WebStorage
 import android.webkit.WebView
 import android.webkit.WebViewClient
 import android.widget.FrameLayout
@@ -155,6 +152,21 @@ class WebsiteActivity : AppCompatActivity() {
          * Few, as all of it goes through one Binder call when the browser leaves the screen.
          */
         private const val KEPT_HISTORIES = 2
+
+        // All on :web's main thread. Stop the pages before clearing their storage, including any
+        // background player that might otherwise write cookies or report old tabs again.
+        private val windows = mutableSetOf<WebsiteActivity>()
+
+        internal fun closeForClear(id: String?) {
+            val closing = windows.filter { id == null || it.siteId == id }
+            check(closing.none { it.built && (it.playerSave.busy || it.pageFiles.busy) }) {
+                "Finish saving the media in this browser before clearing its data."
+            }
+            closing.forEach {
+                it.finish()
+                it.releaseBrowser()
+            }
+        }
     }
 
     private val main = Handler(Looper.getMainLooper())
@@ -251,6 +263,9 @@ class WebsiteActivity : AppCompatActivity() {
     }
 
     private var siteId = ""
+    private var session: String? = null
+    private lateinit var profile: WebsiteProfile
+    private val probes = mutableSetOf<WebView>()
     private var home = ""
     private var blockAds = true
     private var blockPopups = true
@@ -292,6 +307,8 @@ class WebsiteActivity : AppCompatActivity() {
         }
         val request = runCatching { JSONObject(asked ?: "{}") }.getOrDefault(JSONObject())
         siteId = request.optString("id")
+        session = request.text("session")
+        windows.add(this)
         home = request.optString("home")
         blockAds = request.optBoolean("blockAds", true)
         if (request.has("keepTabs")) {
@@ -371,7 +388,8 @@ class WebsiteActivity : AppCompatActivity() {
     }
 
     private fun build(request: JSONObject, savedInstanceState: Bundle?) {
-        CookieManager.getInstance().setAcceptCookie(true)
+        profile = WebsiteProfile(this, siteId, request.optBoolean("isolatedProfile"))
+        profile.cookies.setAcceptCookie(true)
         link.hold()
         thread(name = "raygun-web-files") { forgetOldFiles() }
         buildViews()
@@ -557,6 +575,7 @@ class WebsiteActivity : AppCompatActivity() {
         fullScreen = KeptVisibleFrame(this) { ::tab.isInitialized && tab.pageView.keepVisible }.apply {
             setBackgroundColor(Color.BLACK)
             visibility = View.GONE
+            hold.onHold = { since -> holdVideo(tab, since, full = true) }
         }
         root.addView(fullScreen)
         // The loading screen stays over the page until it paints.
@@ -616,6 +635,7 @@ class WebsiteActivity : AppCompatActivity() {
     private fun makeLive(owner: BrowserTab, referer: String? = null) {
         if (owner.live) return
         val view = PageWebView(this)
+        profile.attach(view)
         owner.attach(view)
         setUp(owner)
         view.visibility = View.GONE
@@ -707,7 +727,7 @@ class WebsiteActivity : AppCompatActivity() {
             mediaPlaybackRequiresUserGesture = true
             userAgentString = if (desktop) DESKTOP_AGENT else mobileAgent
         }
-        CookieManager.getInstance().setAcceptThirdPartyCookies(view, true)
+        profile.cookies.setAcceptThirdPartyCookies(view, true)
         view.webViewClient = Client(owner)
         view.webChromeClient = Chrome(owner)
         view.setDownloadListener { url, userAgent, disposition, mime, length ->
@@ -716,20 +736,7 @@ class WebsiteActivity : AppCompatActivity() {
         // A long press on a link or a picture: what browsers offer ([onCreateContextMenu]).
         registerForContextMenu(view)
         // Held on a video with no menu of its own: its download options.
-        owner.pageView.onHold = { since ->
-            val video = owner.page.videos.held(since)
-            if (video != null) {
-                // Words beside the video the hold may have selected, and their handles over the sheet.
-                view.evaluateJavascript("getSelection().removeAllRanges()", null)
-                view.clearFocus()
-                offerVideo(owner, video)
-            } else if (owner.page.videos.heldWaiting(since)) {
-                showNotice(VideoWords.PLAY_FIRST)
-            } else if (owner.page.videos.heldProtected(since)) {
-                showNotice(VideoWords.PROTECTED)
-            }
-            video != null
-        }
+        owner.pageView.hold.onHold = { since -> holdVideo(owner, since, full = false) }
         addFileReading(view)
         addPageScripts(owner)
     }
@@ -883,13 +890,17 @@ class WebsiteActivity : AppCompatActivity() {
     override fun onCreateContextMenu(menu: ContextMenu, view: View, menuInfo: ContextMenu.ContextMenuInfo?) {
         super.onCreateContextMenu(menu, view, menuInfo)
         val owner = tabs.firstOrNull { it.live && it.webView === view } ?: return
+        val hold = if (customView != null) fullScreen.hold else owner.pageView.hold
+        if (hold.taken || sheet != null) return
         val link = linkAt(owner.webView)?.takeIf { isWeb(it) }
         val picture = pictureAt(owner.webView)
         val items = contextItems(link, picture)
         if (items.isEmpty()) return
-        owner.pageView.menuShown = true
+        val held = owner.page.videos.held(hold.downAt)
+        if (picture == null && owner.page.videos.staleLink(link, owner.webView.url, hold.downAt)) return
+        hold.menuShown = true
         // A link or picture over a video (a poster, a preview): the video too.
-        owner.page.videos.held(owner.pageView.downAt)?.let { video ->
+        held.singleOrNull()?.takeIf { it.reachable }?.let { video ->
             menu.add(0, items.size + 1, items.size, "Download video").setOnMenuItemClickListener {
                 offerVideo(owner, video)
                 true
@@ -955,7 +966,7 @@ class WebsiteActivity : AppCompatActivity() {
         }
         val agent = owner.webView.settings.userAgentString
         val referer = owner.webView.url?.takeIf { isWeb(it) }
-        val cookies = if (isWeb(address)) CookieManager.getInstance().getCookie(address) else null
+        val cookies = if (isWeb(address)) profile.cookies.getCookie(address) else null
         thread(name = "raygun-share-picture") {
             val fetched = fetchToCache(this, address, agent, referer, cookies)
             main.post { if (!isDestroyed) share(fetched?.first, fetched?.second) }
@@ -1228,13 +1239,33 @@ class WebsiteActivity : AppCompatActivity() {
 
     // ---- Videos ----
 
+    /** Use the same choices as the Downloads panel. Full-screen native controls can eat
+     * the page's touch event. If the clip is ambiguous, let the person choose it. */
+    private fun holdVideo(owner: BrowserTab, since: Long, full: Boolean): Boolean {
+        if (owner !== tab || !owner.live || sheet != null || full != (customView != null)) return false
+        val videos = owner.page.videos
+        val held = videos.held(since).ifEmpty {
+            if (full) VideoWords.fullScreen(videos.list()) else emptyList()
+        }
+        if (held.isEmpty()) return false
+        owner.webView.evaluateJavascript("getSelection()?.removeAllRanges()", null)
+        owner.webView.clearFocus()
+        val video = held.singleOrNull()
+        when {
+            video == null || (full && video.waiting) -> downloads.showPanel()
+            video.waiting -> showNotice(VideoWords.PLAY_FIRST)
+            else -> offerVideo(owner, video)
+        }
+        return true
+    }
+
     /** The options for a video on the page: Raygun looks at it and the sheet shows what there is. */
     private fun offerVideo(owner: BrowserTab, video: PageVideo) {
         if (owner !in tabs || !owner.live) return
         if (video.image) return offerPicture(owner, video)
         val agent = owner.webView.settings.userAgentString
         val cookies = { address: String ->
-            CookieManager.getInstance().getCookie(address)?.takeIf { it.isNotBlank() }
+            profile.cookies.getCookie(address)?.takeIf { it.isNotBlank() }
         }
         val shown = VideoSheet(
             this,
@@ -1270,7 +1301,7 @@ class WebsiteActivity : AppCompatActivity() {
             .put("pageUrl", owner.shownAddress).put("referer", image.page).put("image", true)
             .put("userAgent", owner.webView.settings.userAgentString).put("mime", mime)
         if (address == null) request.put("player", localSave(owner, image, "image"))
-        else request.put("cookies", CookieManager.getInstance().getCookie(address))
+        else request.put("cookies", profile.cookies.getCookie(address))
         showSheet(request, title, mime, image.blobSize.toLong(), Uri.parse(image.page).host)
     }
 
@@ -1324,7 +1355,7 @@ class WebsiteActivity : AppCompatActivity() {
         val from = Uri.parse(download.optString("referer")).host
         when (scheme) {
             "http", "https" -> {
-                CookieManager.getInstance().getCookie(url)?.takeIf { it.isNotBlank() }?.let { download.put("cookies", it) }
+                profile.cookies.getCookie(url)?.takeIf { it.isNotBlank() }?.let { download.put("cookies", it) }
                 // A link's `download` name, when the page noted one (the hook in every page).
                 owner.webView.evaluateJavascript(downloadNameScript(url)) { answer ->
                     val noted = runCatching { JSONArray("[$answer]").optString(0) }.getOrNull()
@@ -1471,6 +1502,7 @@ class WebsiteActivity : AppCompatActivity() {
      * request goes again until Raygun has heard it, [DownloadList]).
      */
     private fun startDownload(download: JSONObject, destination: JSONObject) {
+        download.put("siteId", siteId)
         val spec = download.remove("player") as? JSONObject
         if (spec != null) {
             val owner = tabs.firstOrNull { it.id == spec.optInt("tab") && it.live }
@@ -1486,6 +1518,7 @@ class WebsiteActivity : AppCompatActivity() {
 
     /** To Raygun's process: reports, downloads and questions about them. */
     private fun send(json: JSONObject) {
+        session?.let { json.put("session", it) }
         sendBroadcast(Intent(ACTION_REPORT).setPackage(packageName).putExtra(EXTRA_REPORT, json.toString()))
     }
 
@@ -1629,12 +1662,15 @@ class WebsiteActivity : AppCompatActivity() {
         override fun onCreateWindow(view: WebView, isDialog: Boolean, isUserGesture: Boolean, resultMsg: Message): Boolean {
             val tapped = if (isUserGesture) linkAt(view) else null
             val probe = WebView(this@WebsiteActivity)
+            profile.attach(probe)
+            probes.add(probe)
+            val release = Runnable { if (probes.remove(probe)) runCatching { probe.destroy() } }
             var decided = false
             val decide = { target: Uri ->
                 if (!decided) {
                     decided = true
                     newWindow(owner, target, isUserGesture, sameAddress(tapped, target.toString()))
-                    main.post { runCatching { probe.destroy() } }
+                    main.post(release)
                 }
             }
             probe.webViewClient = object : WebViewClient() {
@@ -1656,7 +1692,7 @@ class WebsiteActivity : AppCompatActivity() {
             (resultMsg.obj as WebView.WebViewTransport).webView = probe
             resultMsg.sendToTarget()
             // A window that never navigates (written by script) is dropped too.
-            main.postDelayed({ runCatching { probe.destroy() } }, 10_000)
+            main.postDelayed(release, 10_000)
             return true
         }
 
@@ -1670,6 +1706,9 @@ class WebsiteActivity : AppCompatActivity() {
                 callback.onCustomViewHidden()
                 return
             }
+            // WebView applies its own orientation lock for full-screen video. Forcing
+            // landscape here makes portrait clips cycle between entering and exiting
+            // full screen, cancelling the hold before it can finish.
             customView = view
             customCallback = callback
             fullScreen.addView(view, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
@@ -1678,7 +1717,6 @@ class WebsiteActivity : AppCompatActivity() {
                 hide(WindowInsetsCompat.Type.systemBars())
                 systemBarsBehavior = WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
             }
-            requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
         }
 
         override fun onHideCustomView() {
@@ -1696,6 +1734,7 @@ class WebsiteActivity : AppCompatActivity() {
 
     private fun hideCustomView() {
         val view = customView ?: return
+        fullScreen.hold.cancel()
         fullScreen.removeView(view)
         fullScreen.visibility = View.GONE
         customView = null
@@ -2168,7 +2207,7 @@ class WebsiteActivity : AppCompatActivity() {
     private fun closedTabs(): JSONArray = keptTabsJson(recentlyClosed, 0).getJSONArray("list")
 
     private fun report(changedTabs: Boolean = false) {
-        if (siteId.isEmpty() || !::tab.isInitialized) return
+        if (!built || siteId.isEmpty() || !::tab.isInitialized) return
         val json = JSONObject()
             .put("id", siteId)
             .put("url", if (emptied) home else tab.webView.url ?: tab.address.ifBlank { home })
@@ -2324,11 +2363,16 @@ class WebsiteActivity : AppCompatActivity() {
     }
 
     override fun onDestroy() {
-        if (!built) {
-            super.onDestroy()
-            return
-        }
+        releaseBrowser()
+        super.onDestroy()
+    }
+
+    private fun releaseBrowser() {
+        windows.remove(this)
         main.removeCallbacksAndMessages(null)
+        if (!built) return
+        built = false
+        if (onScreen) downloads.unwatch()
         WebMedia.clear(mediaOwner)
         playerSave.close()
         downloads.clear()
@@ -2337,31 +2381,14 @@ class WebsiteActivity : AppCompatActivity() {
         bookmarkList?.dismiss()
         runCatching { unregisterReceiver(downloadReports) }
         runCatching { unregisterReceiver(scriptReports) }
+        probes.forEach { runCatching { it.destroy() } }
+        probes.clear()
         tabs.forEach { closing ->
             val view = closing.detach() ?: return@forEach
             (view.parent as? ViewGroup)?.removeView(view)
             view.destroy()
         }
         tabs.clear()
-        super.onDestroy()
-    }
-}
-
-/** Clears the built-in browser's cookies, storage and cache, in its process, without a window. */
-class WebsiteDataActivity : Activity() {
-    override fun onCreate(savedInstanceState: Bundle?) {
-        CrashLog.install(this)
-        WebProcess.init()
-        super.onCreate(savedInstanceState)
-        CookieManager.getInstance().removeAllCookies(null)
-        CookieManager.getInstance().flush()
-        WebStorage.getInstance().deleteAllData()
-        WebView(this).apply {
-            clearCache(true)
-            clearHistory()
-            destroy()
-        }
-        finish()
     }
 }
 

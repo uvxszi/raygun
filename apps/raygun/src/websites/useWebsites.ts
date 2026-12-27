@@ -1,9 +1,11 @@
 import { commands } from '@raygun/bindings';
-import type { Website } from '@raygun/bindings';
+import type { Website, WebsiteDataOptions } from '@raygun/bindings';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import type { QueryClient } from '@tanstack/react-query';
 
 import { unwrapResult } from '../lib/commandResult';
+import { SETTINGS_KEY } from '../settings/useSettings';
+import { QUICK_ACCESS_KEY } from '../shell/railPrefs';
 import { openInBrowser } from './browserOpening';
 
 const WEBSITES = ['websites'] as const;
@@ -38,9 +40,6 @@ export const useEditWebsite = () =>
     unwrapResult(commands.websiteEdit(id, name, url)),
   );
 
-export const useRemoveWebsite = () =>
-  useWebsiteMutation((id: string) => unwrapResult(commands.websiteRemove(id)));
-
 export const useResetWebsite = () =>
   useWebsiteMutation((id: string) => unwrapResult(commands.websiteReset(id)));
 
@@ -51,6 +50,44 @@ export const useSetWebsiteBlocking = () =>
   );
 
 const bookmarksKey = (id: string) => [...WEBSITES, 'bookmarks', id] as const;
+
+/** Drop deleted bookmarks immediately, before a reopened sheet can display its cached list. */
+export const refreshWebsiteData = (
+  client: QueryClient,
+  ids: string[],
+  { bookmarks, preferences }: Pick<WebsiteDataOptions, 'bookmarks' | 'preferences'>,
+) => {
+  if (bookmarks) {
+    for (const id of ids) client.removeQueries({ queryKey: bookmarksKey(id) });
+  }
+  if (preferences) void client.invalidateQueries({ queryKey: SETTINGS_KEY, exact: true });
+  return client.invalidateQueries({ queryKey: WEBSITES });
+};
+
+type WebsiteDataChange =
+  { action: 'remove'; id: string } | { action: 'clear'; id: string; options: WebsiteDataOptions };
+
+export const useDeleteWebsiteData = () => {
+  const client = useQueryClient();
+  return useMutation({
+    mutationFn: (change: WebsiteDataChange) =>
+      unwrapResult(
+        change.action === 'remove'
+          ? commands.websiteRemove(change.id)
+          : commands.websiteClearSiteData(change.id, change.options),
+      ),
+    onSettled: (_, _error, change) => {
+      if (change.action === 'remove') {
+        void client.invalidateQueries({ queryKey: QUICK_ACCESS_KEY });
+      }
+      void refreshWebsiteData(
+        client,
+        [change.id],
+        change.action === 'remove' ? { bookmarks: true, preferences: true } : change.options,
+      );
+    },
+  });
+};
 
 /** A site's bookmarks, added in the built-in browser (M46.59). */
 export const useWebsiteBookmarks = (id: string) =>

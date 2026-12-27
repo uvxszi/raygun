@@ -95,6 +95,10 @@ pub async fn set_enabled(db: &Db, site: &str, on: bool, default: bool) -> Result
 
 pub async fn reset_site(db: &Db, site: &str) -> Result<(), DbError> {
     forget(db, site).await?;
+    forget_preference(db, site).await
+}
+
+pub async fn forget_preference(db: &Db, site: &str) -> Result<(), DbError> {
     raygun_db::remove_local_value(db, &preference(site)).await
 }
 

@@ -7670,6 +7670,16 @@ impl WebsitePrefs {
     }
 }
 
+/// Data to clear for one website. Clearing any combination keeps the site and its downloads.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct WebsiteDataOptions {
+    pub browser: bool,
+    pub history: bool,
+    pub bookmarks: bool,
+    pub preferences: bool,
+}
+
 /// A website the user added.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Type)]
 #[serde(rename_all = "camelCase")]

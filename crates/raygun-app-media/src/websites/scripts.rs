@@ -650,7 +650,7 @@ struct Install {
 
 /// Takes a browser report about site scripts (`pageAction`, `siteScripts`,
 /// `installSiteScripts`); false when it's about something else.
-pub fn take_report(
+pub(super) async fn take_report(
     app: &AppHandle,
     fields: &mut serde_json::Map<String, serde_json::Value>,
 ) -> bool {
@@ -670,21 +670,21 @@ pub fn take_report(
         return true;
     }
     if let Some(switch) = fields.remove("siteScripts") {
+        let Ok(switch) = serde_json::from_value::<Switch>(switch) else {
+            tracing::warn!("unreadable site scripts switch");
+            return true;
+        };
+        if let Err(error) = set_on(&app, &switch.site, &switch.extension, switch.on).await {
+            tracing::warn!(%error, "a site's scripts weren't switched");
+            return true;
+        }
+        // Reopening takes the lifecycle lock once the report has finished.
+        #[cfg(not(target_os = "android"))]
         tauri::async_runtime::spawn(async move {
-            let Ok(switch) = serde_json::from_value::<Switch>(switch) else {
-                tracing::warn!("unreadable site scripts switch");
-                return;
-            };
-            if let Err(error) = set_on(&app, &switch.site, &switch.extension, switch.on).await {
-                tracing::warn!(%error, "a site's scripts weren't switched");
-                return;
-            }
-            // Desktop windows take their scripts when they're made: the site opens again.
-            #[cfg(not(target_os = "android"))]
             reopen(&app, &switch.site, switch.page.as_deref()).await;
-            #[cfg(target_os = "android")]
-            let _ = switch.page;
         });
+        #[cfg(target_os = "android")]
+        let _ = switch.page;
         return true;
     }
     if let Some(install) = fields.remove("installSiteScripts") {

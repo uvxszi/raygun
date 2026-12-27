@@ -73,10 +73,125 @@ describe('Websites', () => {
     await user.click(menu);
     await user.click(screen.getByRole('menuitem', { name: 'Remove' }));
     const ask = await screen.findByRole('dialog', { name: 'Remove Internet Archive?' });
+    expect(ask).toHaveTextContent('archive.org');
+    expect(ask).toHaveTextContent(
+      'cookies, site data, cache, history, tabs, bookmarks and preferences',
+    );
+    expect(ask).toHaveTextContent('Downloads and download history stay intact');
+    expect(within(ask).queryByRole('checkbox')).not.toBeInTheDocument();
     expect(commands.websiteRemove).not.toHaveBeenCalled();
     await user.click(within(ask).getByRole('button', { name: 'Remove' }));
     expect(commands.websiteRemove).toHaveBeenCalledWith('w1');
+    expect(commands.websiteClearData).not.toHaveBeenCalled();
+    expect(commands.websiteDownloadClear).not.toHaveBeenCalled();
     await vi.waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument());
+  });
+
+  it('clears only the checked data for one saved site, without removing it or touching downloads', async () => {
+    const user = userEvent.setup();
+    commands.websiteList.mockResolvedValue(
+      ok([
+        { ...SITE, id: 'w2', name: 'Other site', host: 'example.org', url: 'https://example.org/' },
+        SITE,
+      ]),
+    );
+    await AppShellWrapper.mount('/browse?tab=sources');
+    const section = await screen.findByRole('region', { name: 'Websites' });
+    const menu = await within(section).findByRole('button', { name: 'Internet Archive options' });
+    await user.click(menu);
+    await user.click(screen.getByRole('menuitem', { name: 'Clear site data' }));
+    const sheet = await screen.findByRole('dialog', { name: 'Clear data for Internet Archive' });
+    expect(sheet).toHaveTextContent('archive.org');
+    expect(sheet).toHaveTextContent('Downloads and download history stay intact');
+    const confirm = within(sheet).getByRole('button', { name: 'Clear selected' });
+    expect(confirm).toBeDisabled();
+    expect(within(sheet).getAllByRole('checkbox', { checked: false })).toHaveLength(4);
+    const cookies = within(sheet).getByRole('checkbox', { name: 'Cookies, site data and cache' });
+    expect(cookies).toHaveAccessibleDescription(/same domain/);
+    await user.click(cookies);
+    await user.click(within(sheet).getByRole('checkbox', { name: 'Bookmarks' }));
+    expect(commands.websiteClearSiteData).not.toHaveBeenCalled();
+    await user.click(confirm);
+    expect(commands.websiteClearSiteData).toHaveBeenCalledWith('w1', {
+      browser: true,
+      history: false,
+      bookmarks: true,
+      preferences: false,
+    });
+    expect(commands.websiteRemove).not.toHaveBeenCalled();
+    expect(commands.websiteClearData).not.toHaveBeenCalled();
+    expect(commands.websiteDownloadClear).not.toHaveBeenCalled();
+    expect(commands.websiteDownloadRemove).not.toHaveBeenCalled();
+    expect(
+      await screen.findByText('Cleared the selected data for Internet Archive'),
+    ).toBeInTheDocument();
+    expect(sheet).not.toBeInTheDocument();
+    expect(menu).toBeInTheDocument();
+  });
+
+  it('keeps the choices on failure and can retry clearing tabs and preferences from the library', async () => {
+    const user = userEvent.setup();
+    commands.websiteList.mockResolvedValue(ok([SITE]));
+    commands.websiteClearSiteData.mockResolvedValueOnce({ status: 'error', error: 'Site busy' });
+    await AppShellWrapper.mount('/library?media=websites');
+    const page = await screen.findByTestId('library-websites');
+    const menu = await within(page).findByRole('button', { name: 'Internet Archive options' });
+    await user.click(menu);
+    await user.click(screen.getByRole('menuitem', { name: 'Clear site data' }));
+    const sheet = await screen.findByRole('dialog', { name: 'Clear data for Internet Archive' });
+    const history = within(sheet).getByRole('checkbox', { name: 'Browsing history and tabs' });
+    const preferences = within(sheet).getByRole('checkbox', { name: 'Site preferences' });
+    const confirm = within(sheet).getByRole('button', { name: 'Clear selected' });
+    await user.click(history);
+    await user.click(preferences);
+    await user.click(confirm);
+    expect(await within(sheet).findByRole('alert')).toHaveTextContent(
+      'Couldn’t clear the selected data',
+    );
+    expect(history).toBeChecked();
+    expect(preferences).toBeChecked();
+    commands.websiteList.mockResolvedValue(ok([{ ...SITE, lastUrl: null }]));
+    await user.click(confirm);
+    expect(commands.websiteClearSiteData).toHaveBeenCalledTimes(2);
+    expect(commands.websiteClearSiteData).toHaveBeenLastCalledWith('w1', {
+      browser: false,
+      history: true,
+      bookmarks: false,
+      preferences: true,
+    });
+    await vi.waitFor(() => expect(sheet).not.toBeInTheDocument());
+    await user.click(menu);
+    expect(
+      screen.queryByRole('menuitem', { name: 'Start from its home page' }),
+    ).not.toBeInTheDocument();
+  });
+
+  it('drops cleared bookmarks before reopening the list, even while the fresh answer is pending', async () => {
+    const user = userEvent.setup();
+    commands.websiteList.mockResolvedValue(ok([SITE]));
+    commands.websiteBookmarks.mockResolvedValue(
+      ok([{ url: 'https://archive.org/details/a', title: 'Films', addedAt: 1 }]),
+    );
+    await AppShellWrapper.mount('/library?media=websites');
+    const menu = await screen.findByRole('button', { name: 'Internet Archive options' });
+    const choose = async (name: string) => {
+      await user.click(menu);
+      await user.click(screen.getByRole('menuitem', { name }));
+      return within(await screen.findByRole('dialog'));
+    };
+    const before = await choose('Bookmarks');
+    expect(await before.findByRole('button', { name: 'Open Films' })).toBeInTheDocument();
+    await user.click(before.getByRole('button', { name: 'Close' }));
+    const clear = await choose('Clear site data');
+    await user.click(clear.getByRole('checkbox', { name: 'Bookmarks' }));
+    await user.click(clear.getByRole('button', { name: 'Clear selected' }));
+    await vi.waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument());
+    let answer: (value: unknown) => void = () => undefined;
+    commands.websiteBookmarks.mockReturnValueOnce(new Promise((resolve) => (answer = resolve)));
+    const after = await choose('Bookmarks');
+    expect(after.queryByRole('button', { name: 'Open Films' })).not.toBeInTheDocument();
+    answer(ok([]));
+    expect(await after.findByText(/No bookmarks yet/)).toBeInTheDocument();
   });
 
   it("lists a site's bookmarks, opens one in the browser and removes one", async () => {

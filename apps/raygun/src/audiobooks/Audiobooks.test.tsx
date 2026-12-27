@@ -259,9 +259,11 @@ describe('Audiobooks', () => {
     const [bookCard, episodeCard] = await within(row).findAllByTestId('listening-card');
     expect(bookCard).toHaveTextContent('Pride and Prejudice');
     expect(bookCard).toHaveTextContent('Chapter 4 of 37 · 10 min left');
-    await user.click(bookCard!);
+    expect(bookCard).toHaveAttribute('href', '/audiobook?id=b1');
+    expect(episodeCard).toHaveAttribute('href', '/podcast?id=p1');
+    await user.click(within(row).getByRole('button', { name: 'Resume Pride and Prejudice' }));
     expect(commands.audiobookPlay).toHaveBeenCalledWith('b1', null);
-    await user.click(episodeCard!);
+    await user.click(within(row).getByRole('button', { name: 'Resume Episode Seven' }));
     expect(commands.podcastPlay).toHaveBeenCalledWith('e7');
     await user.click(
       within(row).getByRole('button', {

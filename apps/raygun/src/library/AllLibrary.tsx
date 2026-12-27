@@ -30,7 +30,8 @@ import { EmptyState } from '../shell/EmptyState';
 import { LetterAvatar } from '../shell/LetterAvatar';
 import { SourceIssue } from '../shell/SourceIssue';
 import { videoTitleLink } from '../watch/useVideoLibrary';
-import { RemoveWebsiteSheet, WebsiteSheet } from '../websites/WebsiteSheets';
+import type { WebsiteMenuAction } from '../websites/useWebsiteMenu';
+import { WebsiteMenuSheet } from '../websites/WebsiteSheets';
 import { useOpenWebsite, useWebsites } from '../websites/useWebsites';
 import { allItemKey, allItemName } from './allItems';
 import type { AllItem } from './allItems';
@@ -223,10 +224,9 @@ export const AllLibrary: FC = () => {
   const videos = useMangaLibrary('video');
   const websites = useWebsites();
   const open = useOpenWebsite();
-  const [editing, setEditing] = useState<Website | null>(null);
-  const [removing, setRemoving] = useState<Website | null>(null);
+  const [siteSheet, setSiteSheet] = useState<WebsiteMenuAction | null>(null);
   const openSite = (site: Website) => open.mutate(site.id);
-  const itemMenu = useAllItemMenu({ open: openSite, edit: setEditing, remove: setRemoving });
+  const itemMenu = useAllItemMenu({ open: openSite, show: setSiteSheet });
 
   const lists = [
     favorites,
@@ -379,8 +379,7 @@ export const AllLibrary: FC = () => {
         )}
       </div>
       {picks.selecting && <AllSelectionActions items={picked} onDone={picks.clear} />}
-      {editing && <WebsiteSheet site={editing} onClose={() => setEditing(null)} />}
-      {removing && <RemoveWebsiteSheet site={removing} onClose={() => setRemoving(null)} />}
+      {siteSheet && <WebsiteMenuSheet {...siteSheet} onClose={() => setSiteSheet(null)} />}
     </>
   );
 };

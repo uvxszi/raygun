@@ -511,6 +511,7 @@ pub fn specta_builder() -> tauri_specta::Builder<tauri::Wry> {
             commands::website_add,
             commands::website_edit,
             commands::website_remove,
+            commands::website_clear_site_data,
             commands::website_reset,
             commands::website_set_block_ads,
             commands::website_open,

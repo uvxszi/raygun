@@ -9,6 +9,7 @@ import {
   CheckCheck,
   CircleX,
   Download,
+  EyeOff,
   ListVideo,
   LoaderCircle,
   PanelTop,
@@ -129,6 +130,7 @@ export const downloadItems = (
 export const useContinueMenu = (
   listing: ContinueListing,
   onChooseSource: (item: ContinueWatching) => void,
+  onHide?: (items: ContinueWatching[]) => void,
 ) => {
   const { t } = useTranslation();
   const client = useQueryClient();
@@ -277,21 +279,31 @@ export const useContinueMenu = (
             })
           : []),
       ],
-      remove: [
-        {
-          label: t(
-            listing === 'history'
-              ? 'watch.continueMenu.removeHistory'
-              : 'watch.continueMenu.remove',
-          ),
-          icon: Trash2,
-          confirm: t(
-            listing === 'history' ? 'watch.continueMenu.removeHistoryAsk' : 'watch.removeContinue',
-            { title: episodeName },
-          ),
-          onSelect: () => remove.mutate(item.key, failed),
-        },
-      ],
+      remove: onHide
+        ? [
+            {
+              label: t('watch.continueMenu.remove'),
+              icon: EyeOff,
+              onSelect: () => onHide([item]),
+            },
+          ]
+        : [
+            {
+              label: t(
+                listing === 'history'
+                  ? 'watch.continueMenu.removeHistory'
+                  : 'watch.continueMenu.remove',
+              ),
+              icon: Trash2,
+              confirm: t(
+                listing === 'history'
+                  ? 'watch.continueMenu.removeHistoryAsk'
+                  : 'watch.removeContinue',
+                { title: episodeName },
+              ),
+              onSelect: () => remove.mutate(item.key, failed),
+            },
+          ],
     });
   };
 };

@@ -83,6 +83,12 @@ pub(super) struct Videos {
     player: Option<player::Active>,
 }
 
+impl Videos {
+    pub(super) fn saving_media(&self) -> bool {
+        self.player.is_some()
+    }
+}
+
 fn web_address(address: &str) -> bool {
     address.len() <= MAX_ADDRESS
         && (address.starts_with("https://") || address.starts_with("http://"))

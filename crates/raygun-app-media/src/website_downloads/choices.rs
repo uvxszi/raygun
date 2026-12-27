@@ -20,6 +20,7 @@ pub(super) struct Choices {
     sites: Vec<Site>,
     dirty: bool,
     cleared: bool,
+    loaded: bool,
 }
 
 fn origin(page: &str) -> Option<String> {
@@ -56,7 +57,16 @@ impl Choices {
         self.dirty = true;
     }
 
+    fn forget(&mut self, page: &str) {
+        if let Some(origin) = origin(page) {
+            let before = self.sites.len();
+            self.sites.retain(|entry| entry.origin != origin);
+            self.dirty |= before != self.sites.len();
+        }
+    }
+
     fn restore(&mut self, previous: Vec<Site>) {
+        self.loaded = true;
         if self.cleared {
             return;
         }
@@ -81,34 +91,44 @@ impl Choices {
 }
 
 impl WebsiteDownloadService {
-    pub(super) async fn read_choices(&self) {
+    pub(super) async fn read_choices(&self) -> Result<(), String> {
+        let _guard = self.choices_io.lock().await;
+        if self.choices.lock().expect("choices poisoned").loaded {
+            return Ok(());
+        }
         let sites = raygun_db::local_value(&self.db(), KEY)
             .await
-            .ok()
-            .flatten()
+            .map_err(crate::catalog::to_message)?
             .and_then(|json| serde_json::from_str(&json).ok())
             .unwrap_or_default();
         self.choices
             .lock()
             .expect("choices poisoned")
             .restore(sites);
+        Ok(())
     }
 
-    pub(super) async fn write_choices(&self) {
+    pub(crate) async fn forget_site_choice(&self, page: &str) -> Result<(), String> {
+        self.read_choices().await?;
+        self.choices.lock().expect("choices poisoned").forget(page);
+        self.write_choices().await
+    }
+
+    pub(super) async fn write_choices(&self) -> Result<(), String> {
+        let _guard = self.choices_io.lock().await;
         let sites = {
             let mut saved = self.choices.lock().expect("choices poisoned");
             if !std::mem::take(&mut saved.dirty) {
-                return;
+                return Ok(());
             }
             saved.sites.clone()
         };
-        let Ok(json) = serde_json::to_string(&sites) else {
-            return;
-        };
+        let json = serde_json::to_string(&sites).map_err(crate::catalog::to_message)?;
         if let Err(error) = raygun_db::set_local_value(&self.db(), KEY, &json).await {
             self.choices.lock().expect("choices poisoned").dirty = true;
-            tracing::warn!(%error,"video choices not stored");
+            return Err(error.to_string());
         }
+        Ok(())
     }
 
     pub(crate) fn last_choice(&self, page: &str) -> Option<Choice> {
@@ -132,6 +152,24 @@ impl WebsiteDownloadService {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn forgetting_one_sites_defaults_keeps_other_origins() {
+        let mut choices = Choices::default();
+        for url in [
+            "https://example.org/movies",
+            "https://other.org/",
+            "https://example.org:8080/",
+        ] {
+            choices.remember(url, "480p", Format::Original, &Destination::Downloads);
+        }
+        choices.dirty = false;
+        choices.forget("https://EXAMPLE.org:443/");
+        assert!(choices.dirty);
+        assert!(choices.get("https://example.org/").is_none());
+        assert!(choices.get("https://other.org/").is_some());
+        assert!(choices.get("https://example.org:8080/").is_some());
+    }
 
     #[test]
     fn remembers_an_origin_without_saving_urls_or_crossing_sites() {

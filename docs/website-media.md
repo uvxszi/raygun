@@ -7,6 +7,8 @@ In **Settings → Browse → Websites**, enable **Save videos, images and GIFs f
 | Windows | Open **Videos** or **Videos and images**, or right-click the player. | Choose **Images and GIFs** from the media menu or right-click the picture. Shift + right-click opens the site's menu. |
 | Android | Open **Downloads** in the site toolbar and tap **Download** beside the video, or hold the player. | Open **Downloads → Images and GIFs** or **More → Download images and GIFs**, then tap **Download** beside the picture. |
 
+On Android, hold one finger still on the video or its overlay until the download choices appear. If several clips match, choose one in **Downloads**. You can also use **Downloads** when the player handles its own gestures.
+
 Start playback first if the page loads a video only when it plays. The current video is listed first. The menu follows visible images as you scroll. It can show up to 24 pictures at once and skips small icons and duplicates.
 
 ## Choosing how to save a video
@@ -24,3 +26,16 @@ Some sites prevent saving, require sign-in, or use players the browser cannot ca
 Raygun saves the encoded resource selected by the page, including responsive images, Blob URLs, inline images and single background pictures used in galleries. GIF animation and transparency are preserved. A looping video stays a video. The saved file extension follows the detected image format.
 
 **Downloads → Files** shows saved files. **Redownload** makes another copy of an available link. For a temporary file or recording, use **Go to page** and choose the media again. **Clear all** removes completed, failed and cancelled entries and keeps active downloads and files on disk.
+
+## Clear data for one website
+
+In **Browse** or **Library**, open **⋮** beside a saved website and choose **Clear site data**. Select any combination, then choose **Clear selected**. Raygun closes that site and keeps it on your list.
+
+- **Cookies, site data and cache** signs you out and clears site storage. A saved download that used a login may require opening the page and signing in again before downloading another copy.
+- **Browsing history and tabs** forgets the last page and open and recently closed tabs.
+- **Bookmarks** removes the bookmarks saved under this site.
+- **Site preferences** resets ad blocking, script switches, tab retention and download preferences.
+
+**Remove** clears all four categories and removes the site from your list and Quick access. Both actions preserve downloads and their history.
+
+Sites saved in older versions can share browser data across pages on the same domain. On shared profiles Raygun clears the data the browser associates with the site. Some third-party or browser-wide cache entries can remain. Older Android devices may need an Android System WebView update for per-site clearing.

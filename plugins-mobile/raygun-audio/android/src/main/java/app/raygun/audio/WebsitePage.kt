@@ -212,53 +212,13 @@ internal class PageWebView(context: Context) : WebView(context) {
             }
         }
 
-    /**
-     * A finger held still on the page for longer than a menu takes to come up, with the moment it
-     * came down (`uptimeMillis`): true takes the press, and the page's own touch ends.
-     */
-    var onHold: ((Long) -> Boolean)? = null
+    val hold = VideoHold(this) { super.dispatchTouchEvent(it) }
 
-    /** When the last finger came down. */
-    var downAt = 0L
-        private set
-
-    /** A menu came up for this press: it isn't a hold too. */
-    var menuShown = false
-    private var downX = 0f
-    private var downY = 0f
-    private var taken = false
-    private val slop = ViewConfiguration.get(context).scaledTouchSlop
-    private val held = Runnable {
-        if (menuShown || onHold?.invoke(downAt) != true) return@Runnable
-        taken = true
-        val now = SystemClock.uptimeMillis()
-        val cancel = MotionEvent.obtain(downAt, now, MotionEvent.ACTION_CANCEL, downX, downY, 0)
-        super.dispatchTouchEvent(cancel)
-        cancel.recycle()
-        performHapticFeedback(HapticFeedbackConstants.LONG_PRESS)
-    }
-
-    override fun dispatchTouchEvent(event: MotionEvent): Boolean {
-        when (event.actionMasked) {
-            MotionEvent.ACTION_DOWN -> {
-                taken = false
-                menuShown = false
-                downAt = event.downTime
-                downX = event.x
-                downY = event.y
-                removeCallbacks(held)
-                if (onHold != null) postDelayed(held, ViewConfiguration.getLongPressTimeout() + MENU_WAIT_MS)
-            }
-            MotionEvent.ACTION_MOVE ->
-                if (hypot(event.x - downX, event.y - downY) > slop) removeCallbacks(held)
-            else -> removeCallbacks(held)
-        }
-        // The rest of a press that was taken isn't the page's.
-        return taken || super.dispatchTouchEvent(event)
-    }
+    override fun dispatchTouchEvent(event: MotionEvent): Boolean =
+        hold.take(event) || super.dispatchTouchEvent(event)
 
     override fun onDetachedFromWindow() {
-        removeCallbacks(held)
+        hold.cancel()
         super.onDetachedFromWindow()
     }
 
@@ -273,12 +233,108 @@ internal class PageWebView(context: Context) : WebView(context) {
     }
 }
 
+/** The page and Chromium's separate full-screen view both get real Android touch events.
+ * The page may identify a player, but only a stationary one-finger hold can open its sheet. */
+internal class VideoHold(private val view: View, private val cancelTouch: (MotionEvent) -> Unit) {
+    /** The moment the finger came down (`uptimeMillis`): true takes the press. */
+    var onHold: ((Long) -> Boolean)? = null
+
+    /** When the last finger came down. */
+    var downAt = 0L
+        private set
+
+    /** A menu came up for this press: it isn't a hold too. */
+    var menuShown = false
+    private var downX = 0f
+    private var downY = 0f
+    var taken = false
+        private set
+    private val slop = ViewConfiguration.get(view.context).scaledTouchSlop
+    private val held = Runnable {
+        if (taken || menuShown || !view.isShown || !view.hasWindowFocus() || onHold?.invoke(downAt) != true) return@Runnable
+        taken = true
+        val now = SystemClock.uptimeMillis()
+        val cancel = MotionEvent.obtain(downAt, now, MotionEvent.ACTION_CANCEL, downX, downY, 0)
+        cancelTouch(cancel)
+        cancel.recycle()
+        view.performHapticFeedback(HapticFeedbackConstants.LONG_PRESS)
+    }
+
+    // Native player controls can swallow a press and leave hitTestResult pointing at
+    // the last navigation link. Resolve only videos already known to this tab.
+    private val checkPlayer = Runnable {
+        val page = view as? PageWebView ?: return@Runnable
+        if (!page.isShown || page.width <= 0 || page.height <= 0) return@Runnable
+        val press = downAt
+        val x = downX / page.width
+        val y = downY / page.height
+        page.evaluateJavascript("window[Symbol.for('raygun.video.hit')]?.($x, $y)") { value ->
+            if (downAt == press && value != null && value.length in 2..8192) {
+                val point = runCatching { JSONObject(value) }.getOrNull()
+                if (point != null) page.page.videos.playerAt(press, point)
+            }
+        }
+    }
+
+    // Use Android's actual long-press timeout. Only a link or image needs extra time for
+    // WebView to build its context menu, where the video appears as an additional action.
+    private val timeout = Runnable {
+        if (menuShown || !view.isShown) return@Runnable
+        val page = view as? PageWebView ?: return@Runnable held.run()
+        val hit = page.hitTestResult
+        val waitForMenu = when (hit.type) {
+            WebView.HitTestResult.SRC_ANCHOR_TYPE ->
+                !page.page.videos.staleLink(hit.extra, page.url, downAt)
+            WebView.HitTestResult.IMAGE_TYPE, WebView.HitTestResult.SRC_IMAGE_ANCHOR_TYPE -> true
+            else -> false
+        }
+        if (waitForMenu) view.postDelayed(held, MENU_WAIT_MS) else held.run()
+    }
+
+    fun take(event: MotionEvent): Boolean {
+        when (event.actionMasked) {
+            MotionEvent.ACTION_DOWN -> {
+                cancel()
+                taken = false
+                menuShown = false
+                downAt = event.downTime
+                downX = event.x
+                downY = event.y
+                if (onHold != null) {
+                    if (view is PageWebView) view.handler?.postAtTime(checkPlayer, downAt + ViewConfiguration.getTapTimeout())
+                    view.handler?.postAtTime(timeout, downAt + ViewConfiguration.getLongPressTimeout())
+                }
+            }
+            MotionEvent.ACTION_MOVE ->
+                if (hypot(event.x - downX, event.y - downY) > slop) cancel()
+            else -> cancel()
+        }
+        // The rest of a press that was taken isn't the page's.
+        return taken
+    }
+
+    fun cancel() {
+        view.removeCallbacks(checkPlayer)
+        view.removeCallbacks(timeout)
+        view.removeCallbacks(held)
+    }
+}
+
 /**
  * The frame of a page's full-screen view (a video), which WebView follows the window through
  * instead of the tab's own view: while [keep] it passes "shown" down when the window is hidden.
  */
 internal class KeptVisibleFrame(context: Context, private val keep: () -> Boolean) : FrameLayout(context) {
     private var windowShown = View.VISIBLE
+    val hold = VideoHold(this) { super.dispatchTouchEvent(it) }
+
+    override fun dispatchTouchEvent(event: MotionEvent): Boolean =
+        hold.take(event) || super.dispatchTouchEvent(event)
+
+    override fun onDetachedFromWindow() {
+        hold.cancel()
+        super.onDetachedFromWindow()
+    }
 
     override fun dispatchWindowVisibilityChanged(visibility: Int) {
         windowShown = visibility

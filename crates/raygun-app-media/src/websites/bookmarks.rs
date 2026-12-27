@@ -98,26 +98,21 @@ async fn apply(db: &raygun_db::Db, report: Report) -> Result<(), String> {
 }
 
 /// The browser's report of a bookmark change (`bookmark`); true when it was one.
-pub fn take_report(
+pub(super) async fn take_report(
     app: &AppHandle,
     fields: &mut serde_json::Map<String, serde_json::Value>,
 ) -> bool {
     let Some(change) = fields.remove("bookmark") else {
         return false;
     };
-    let app = app.clone();
-    tauri::async_runtime::spawn(async move {
-        let report = match serde_json::from_value::<Report>(change) {
-            Ok(report) => report,
-            Err(error) => {
-                tracing::warn!(%error, "unreadable bookmark change");
-                return;
+    match serde_json::from_value::<Report>(change) {
+        Ok(report) => {
+            if let Err(error) = apply(&db(app), report).await {
+                tracing::warn!(%error, "a bookmark change wasn't kept");
             }
-        };
-        if let Err(error) = apply(&db(&app), report).await {
-            tracing::warn!(%error, "a bookmark change wasn't kept");
         }
-    });
+        Err(error) => tracing::warn!(%error, "unreadable bookmark change"),
+    }
     true
 }
 

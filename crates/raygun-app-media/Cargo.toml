@@ -88,6 +88,16 @@ arboard = { version = "3", default-features = false, features = ["image-data"] }
 # Installed font families for the font pickers (the system's font folders, fontconfig's on Linux).
 fontdb = { version = "0.24", default-features = false, features = ["std", "fs", "memmap", "fontconfig"] }
 
+# WebKit's per-domain website data records, at the same versions as Tauri and Wry.
+[target.'cfg(any(target_os = "linux", target_os = "dragonfly", target_os = "freebsd", target_os = "openbsd", target_os = "netbsd"))'.dependencies]
+webkit2gtk = { version = "2.0.2", features = ["v2_16"] }
+
+[target.'cfg(target_vendor = "apple")'.dependencies]
+block2 = "0.6"
+objc2 = "0.6"
+objc2-foundation = { version = "0.3.2", default-features = false, features = ["std", "NSArray"] }
+objc2-web-kit = { version = "0.3.2", default-features = false, features = ["std", "block2", "WKWebsiteDataStore", "WKWebsiteDataRecord"] }
+
 # The desktop browser's blocker (M46.6): WebView2's request filter, at Tauri's own versions.
 # The browser-check window sends the checked request's body as a memory stream (`Win32_UI_Shell`).
 [target.'cfg(windows)'.dependencies]

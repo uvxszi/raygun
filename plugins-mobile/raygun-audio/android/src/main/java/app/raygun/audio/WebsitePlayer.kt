@@ -88,6 +88,7 @@ internal class WebsitePlayer(
     private val disk = Executors.newSingleThreadExecutor()
     private val main = Handler(Looper.getMainLooper())
     private var active: Save? = null
+    val busy: Boolean get() = active != null
     val title: String? get() = active?.request?.text("name")
     val recording: Boolean get() = active?.recording == true
     val waiting: Boolean get() = active?.waiting == true

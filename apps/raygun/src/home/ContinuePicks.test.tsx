@@ -1,9 +1,9 @@
-import type { ListeningItem, SavedTrack } from '@raygun/bindings';
-import { act, fireEvent, screen, waitFor, within } from '@testing-library/react';
+import type { ContinueWatching, ListeningItem, SavedTrack } from '@raygun/bindings';
+import { act, cleanup, fireEvent, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 
 import { AppShellWrapper } from '../shell/AppShell.test-wrapper';
-import { bindingsMock } from '../test/bindingsMock';
+import { bindingsMock, emitEvent } from '../test/bindingsMock';
 import { libraryEntry } from '../test/libraryEntry';
 
 vi.mock('@raygun/bindings', async () => (await import('../test/bindingsMock')).bindingsMock);
@@ -68,6 +68,213 @@ const book: ListeningItem = {
   chapter: 4,
   chapters: 37,
 };
+
+const film: ContinueWatching = {
+  key: 'source:films:film1',
+  title: 'A film',
+  sourceId: 'films',
+  remoteId: 'film1',
+  subtitle: null,
+  poster: 'https://example.org/poster.jpg',
+  positionMs: 1200,
+  durationMs: 4000,
+  updatedAt: 10,
+  watched: false,
+};
+
+describe('Continue where you left off', () => {
+  beforeEach(() => {
+    AppShellWrapper.seedCore();
+    commands.continueReading.mockResolvedValue(ok(reading));
+    commands.videoContinueWatching.mockResolvedValue(ok([film]));
+    commands.podcastContinueListening.mockResolvedValue(ok([book, episode]));
+    commands.historyRecent.mockResolvedValue(ok([{ track: saved('Sinnerman'), playedAt: 8 }]));
+  });
+
+  it('links the thumbnail and text to each page without resuming', async () => {
+    const user = userEvent.setup();
+    const router = await AppShellWrapper.mount('/');
+    const row = within(await screen.findByTestId('continue-all'));
+    for (const [name, page] of [
+      ['Pride and Prejudice', '/audiobook?id=b1'],
+      ['Episode Seven', '/podcast?id=p1'],
+      ['Frieren', '/manga/title?source=s&id=r'],
+      ['Dracula', '/novel/title?source=s&id=r'],
+      ['Sinnerman', '/artist?name=Nina+Simone'],
+      ['A film', '/watch/video?source=films&id=film1'],
+    ] as const) {
+      const link = await row.findByRole('link', { name });
+      expect(link).toHaveAttribute('href', page);
+      expect(within(link).queryByRole('button')).toBeNull();
+    }
+    const cover = within(row.getByRole('link', { name: film.title })).getByTestId('artwork-image');
+    await user.click(cover);
+    await waitFor(() => expect(router.state.location.pathname).toBe('/watch/video'));
+    expect(commands.videoResume).not.toHaveBeenCalled();
+    expect(commands.videoSourceWatch).not.toHaveBeenCalled();
+  });
+
+  it('keeps a separate keyboard-accessible play button that resumes the video', async () => {
+    const user = userEvent.setup();
+    await AppShellWrapper.mount('/');
+    const row = within(await screen.findByTestId('continue-all'));
+    (await row.findByRole('button', { name: 'Resume A film' })).focus();
+    await user.keyboard('{Enter}');
+    await waitFor(() => expect(commands.videoResume).toHaveBeenCalledWith(film.key));
+    expect(commands.videoResume).toHaveBeenCalledTimes(1);
+  });
+
+  it('holds, picks across formats, selects all shown and keeps playback and reading progress', async () => {
+    const user = userEvent.setup();
+    const router = await AppShellWrapper.mount('/');
+    const row = within(await screen.findByTestId('continue-all'));
+    await hold(await row.findByRole('link', { name: film.title }));
+    await user.click(row.getByRole('link', { name: 'Frieren' }));
+    await user.click(row.getByRole('checkbox', { name: 'Pick Episode Seven' }));
+    await user.click(row.getByRole('button', { name: 'Audiobooks' }));
+    const bar = within(row.getByRole('toolbar'));
+    await user.click(bar.getByRole('button', { name: 'Select all' }));
+    expect(bar.getByText('4 selected')).toBeInTheDocument();
+    expect(row.queryByRole('button', { name: /^Resume / })).toBeNull();
+    expect(router.state.location.pathname).toBe('/');
+    expect(commands.videoResume).not.toHaveBeenCalled();
+    expect(commands.libraryContinue).not.toHaveBeenCalled();
+    commands.podcastContinueListening.mockResolvedValue(ok([]));
+    commands.continueReading.mockResolvedValue(ok(reading.slice(1)));
+    await user.click(bar.getByRole('button', { name: 'Remove from Continue' }));
+    await waitFor(() => expect(row.queryByRole('toolbar')).toBeNull());
+    expect(commands.continueHide).toHaveBeenCalledWith([
+      'reading:t1',
+      'listening:b1',
+      'listening:e7',
+    ]);
+    expect(commands.videoRemoveMany).not.toHaveBeenCalled();
+    expect(commands.videoRemove).not.toHaveBeenCalled();
+    expect(commands.libraryRemove).not.toHaveBeenCalled();
+    expect(commands.podcastForgetPosition).not.toHaveBeenCalled();
+    expect(row.queryByText(film.title)).toBeNull();
+    expect(row.getByText('Dracula')).toBeInTheDocument();
+    expect(row.getByText('Sinnerman')).toBeInTheDocument();
+  });
+
+  it('hides one song via its menu, preserving history and showing it again after a later play', async () => {
+    const user = userEvent.setup();
+    await AppShellWrapper.mount('/');
+    const row = within(await screen.findByTestId('continue-all'));
+    await user.click(await row.findByRole('button', { name: 'Options for Sinnerman' }));
+    await user.click(screen.getByRole('menuitem', { name: 'Remove from Continue' }));
+    await waitFor(() => expect(row.queryByText('Sinnerman')).toBeNull());
+    expect(
+      within(screen.getByTestId('recently-played')).getByText('Sinnerman'),
+    ).toBeInTheDocument();
+    expect(commands.historyRemove).not.toHaveBeenCalled();
+    expect(commands.collectionPlay).not.toHaveBeenCalled();
+    cleanup();
+    await AppShellWrapper.mount('/');
+    const restored = within(await screen.findByTestId('continue-all'));
+    expect(restored.queryByText('Sinnerman')).toBeNull();
+    cleanup();
+    commands.historyRecent.mockResolvedValue(ok([{ track: saved('Sinnerman'), playedAt: 11 }]));
+    await AppShellWrapper.mount('/');
+    expect(
+      await within(await screen.findByTestId('continue-all')).findByText('Sinnerman'),
+    ).toBeInTheDocument();
+  });
+
+  it('keeps picks for retry if hiding fails, then removes the spoken entry and its song duplicate', async () => {
+    const user = userEvent.setup();
+    commands.historyRecent.mockResolvedValue(
+      ok([{ track: { ...saved(episode.title), artist: episode.show }, playedAt: 5 }]),
+    );
+    commands.continueHide.mockResolvedValueOnce({ status: 'error', error: 'Try again later' });
+    await AppShellWrapper.mount('/');
+    const row = within(await screen.findByTestId('continue-all'));
+    await user.click(await row.findByRole('checkbox', { name: 'Pick A film' }));
+    await user.click(row.getByRole('checkbox', { name: 'Pick Episode Seven' }));
+    const remove = row.getByRole('button', { name: 'Remove from Continue' });
+    await user.click(remove);
+    expect(await screen.findByText('Try again later')).toBeInTheDocument();
+    expect(row.getByText('2 selected')).toBeInTheDocument();
+    expect(row.getByText(film.title)).toBeInTheDocument();
+    commands.podcastContinueListening.mockResolvedValue(ok([book]));
+    await user.click(remove);
+    await waitFor(() => expect(row.queryByRole('toolbar')).toBeNull());
+    expect(row.queryByText(film.title)).toBeNull();
+    expect(row.queryByText(episode.title)).toBeNull();
+    expect(commands.historyRemove).not.toHaveBeenCalled();
+  });
+
+  it('opens a source album from its song card without playing it', async () => {
+    const user = userEvent.setup();
+    commands.historyRecent.mockResolvedValue(
+      ok([{ track: { ...saved('Sinnerman'), album: 'Pastel Blues' }, playedAt: 11 }]),
+    );
+    commands.musicFindAlbum.mockResolvedValue(ok({ provider: { id: 'catalog' }, id: 'record' }));
+    const router = await AppShellWrapper.mount('/');
+    const row = within(await screen.findByTestId('continue-all'));
+    await user.click(await row.findByRole('button', { name: 'Sinnerman' }));
+    await waitFor(() => expect(router.state.location.pathname).toBe('/music/album'));
+    expect(router.state.location.search).toEqual({ provider: 'catalog', id: 'record' });
+    expect(commands.collectionPlay).not.toHaveBeenCalled();
+  });
+
+  it('keeps Play separate even if the source no longer has a title page', async () => {
+    const user = userEvent.setup();
+    commands.continueReading.mockResolvedValue(ok([]));
+    commands.historyRecent.mockResolvedValue(ok([]));
+    commands.podcastContinueListening.mockResolvedValue(ok([]));
+    commands.videoContinueWatching.mockResolvedValue(
+      ok([{ ...film, sourceId: null, remoteId: null }]),
+    );
+    const router = await AppShellWrapper.mount('/');
+    const row = within(await screen.findByRole('region', { name: 'Continue watching' }));
+    expect(row.getByRole('button', { name: 'Resume A film' })).toBeInTheDocument();
+    await user.click(row.getByTestId('continue-card'));
+    await waitFor(() => expect(router.state.location.pathname).toBe('/watch/history'));
+    expect(commands.videoResume).not.toHaveBeenCalled();
+  });
+
+  it('keeps hidden videos out when Home switches back to a single row and until watched again', async () => {
+    const user = userEvent.setup();
+    commands.historyRecent.mockResolvedValue(ok([]));
+    commands.podcastContinueListening.mockResolvedValue(ok([]));
+    const link = {
+      ...film,
+      key: 'url:https://example.org/private.mp4',
+      link: true,
+      title: 'A link',
+    };
+    commands.videoContinueWatching.mockResolvedValue(ok([film, link]));
+    await AppShellWrapper.mount('/');
+    const row = within(await screen.findByTestId('continue-all'));
+    await user.click(row.getByRole('button', { name: 'Options for A link' }));
+    await user.click(screen.getByRole('menuitem', { name: 'Select' }));
+    await user.click(row.getByRole('button', { name: 'Comics' }));
+    await user.click(row.getByRole('button', { name: 'More for Continue where you left off' }));
+    await user.click(screen.getByRole('menuitem', { name: 'Select all' }));
+    await user.click(row.getByRole('button', { name: 'Books' }));
+    await user.click(row.getByRole('link', { name: 'Dracula' }));
+    commands.continueReading.mockResolvedValue(ok([]));
+    await user.click(row.getByRole('button', { name: 'Remove from Continue' }));
+    const videos = within(await screen.findByRole('region', { name: 'Continue watching' }));
+    expect(videos.getByText(film.title)).toBeInTheDocument();
+    expect(videos.queryByText(link.title)).toBeNull();
+    expect(localStorage.getItem('raygun.home.hiddenContinue')).not.toContain('private.mp4');
+    commands.videoContinueWatching.mockResolvedValue(ok([film, { ...link, updatedAt: 12 }]));
+    emitEvent('watchChangedEvent', link.key);
+    expect(await videos.findByText(link.title)).toBeInTheDocument();
+    await user.click(videos.getByRole('button', { name: 'Options for A link' }));
+    await user.click(screen.getByRole('menuitem', { name: 'Remove from Continue watching' }));
+    await waitFor(() => expect(videos.queryByText(link.title)).toBeNull());
+    expect(commands.videoRemove).not.toHaveBeenCalled();
+    await user.click(videos.getByRole('checkbox', { name: 'Select A film' }));
+    await user.click(videos.getByRole('button', { name: 'Remove from Continue' }));
+    await waitFor(() =>
+      expect(screen.queryByRole('region', { name: 'Continue watching' })).toBeNull(),
+    );
+    expect(commands.videoRemoveMany).not.toHaveBeenCalled();
+  });
+});
 
 describe("Home's Continue rows: one item's menu and holding", () => {
   beforeEach(() => {

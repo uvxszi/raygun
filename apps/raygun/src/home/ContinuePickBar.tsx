@@ -79,7 +79,7 @@ export const ContinuePickBar: FC<{
           </button>
         </div>
       ) : (
-        <div role="toolbar" aria-label={label} className="flex items-center gap-1">
+        <div role="toolbar" aria-label={label} className="flex flex-wrap items-center gap-1">
           <button
             type="button"
             aria-label={t('watch.endSelection')}
@@ -92,7 +92,10 @@ export const ContinuePickBar: FC<{
           <span aria-live="polite" className="shrink-0 px-1 text-sm font-semibold">
             {t('watch.selectedCount', { count })}
           </span>
-          <div ref={scroller} className="flex min-w-0 flex-1 no-scrollbar overflow-x-auto">
+          <div
+            ref={scroller}
+            className={`flex min-w-0 no-scrollbar overflow-x-auto ${actions.length === 1 ? 'flex-auto flex-wrap' : 'flex-1'}`}
+          >
             {!allPicked && button(t('watch.selectAllShown'), CheckCheck, onSelectAll)}
             {actions.map((action) =>
               button(action.label, action.icon, () =>

@@ -5445,6 +5445,17 @@ pub async fn website_remove(websites: Websites<'_>, id: String) -> Result<(), St
     websites.remove(&id).await
 }
 
+/// Closes the website and clears the selected data without removing the site or its downloads.
+#[tauri::command]
+#[specta::specta]
+pub async fn website_clear_site_data(
+    websites: Websites<'_>,
+    id: String,
+    options: raygun_model::WebsiteDataOptions,
+) -> Result<(), String> {
+    websites.clear_site(&id, options).await
+}
+
 /// Forgets where a site was left.
 #[tauri::command]
 #[specta::specta]
@@ -5491,7 +5502,7 @@ pub async fn website_blocklist_update(
 #[tauri::command]
 #[specta::specta]
 pub async fn website_clear_data(websites: Websites<'_>) -> Result<(), String> {
-    websites.forget_tabs().await?;
+    websites.forget_sessions().await?;
     websites.clear_data()
 }
 

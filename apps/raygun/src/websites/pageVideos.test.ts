@@ -48,7 +48,11 @@ describe('videos on a page', () => {
         addEventListener: () => {},
       },
     });
-    Object.assign(document, { elementsFromPoint: () => under, getAnimations: () => [] });
+    Object.assign(document, {
+      elementsFromPoint: () => under,
+      elementFromPoint: () => under[0] ?? null,
+      getAnimations: () => [],
+    });
     new Function(`${bridge}\n${images}\n${sources}\n${player}\n${finder}`)();
   });
   beforeEach(() => {
@@ -161,6 +165,109 @@ describe('videos on a page', () => {
     under = [frame];
     touch();
     expect(last('videoTouch')?.inFrame).toBe('https://player.example.org/embed/1');
+  });
+
+  it('identifies the held clip when the player control has a label', () => {
+    addVideo('<video src="/other.mp4" title="Other"></video>');
+    const current = addVideo('<video src="/playing.mp4" title="Current"></video>');
+    const controls = document.createElement('div');
+    controls.textContent = 'Press to pause';
+    controls.style.userSelect = 'none';
+    document.body.append(controls);
+    under = [controls, current];
+    posted.length = 0;
+    touch();
+    expect(last('videoTouch')?.video?.title).toBe('Current');
+    const button = document.createElement('button');
+    const label = document.createElement('span');
+    label.textContent = 'Pause';
+    button.append(label);
+    under = [label, current];
+    posted.length = 0;
+    touch();
+    expect(last('videoTouch')?.video?.title).toBe('Current');
+    under = [document.createElement('textarea'), current];
+    posted.length = 0;
+    touch();
+    expect(last('videoTouch')).toBeUndefined();
+  });
+
+  it('uses text bounds for an overlay with a selectable caption', () => {
+    const video = addVideo('<video src="/playing.mp4"></video>');
+    const label = document.createElement('div');
+    label.textContent = 'Open films';
+    under = [label, video];
+    const range = document.createRange();
+    Object.assign(range, { getClientRects: () => [box(100, 5)()] });
+    const makeRange = vi.spyOn(document, 'createRange').mockReturnValue(range);
+    try {
+      posted.length = 0;
+      touch();
+      expect(last('videoTouch')?.video).toBeTruthy();
+      Object.assign(range, { getClientRects: () => [box(100, 20)()] });
+      posted.length = 0;
+      touch();
+      expect(last('videoTouch')).toBeUndefined();
+    } finally {
+      makeRange.mockRestore();
+    }
+  });
+
+  it('accepts a primary pointer without touchstart and reports the same finger only once', () => {
+    under = [addVideo('<video src="/playing.mp4"></video>')];
+    const down = (isPrimary: boolean) => {
+      const event = new Event('pointerdown');
+      Object.assign(event, {
+        clientX: 10,
+        clientY: 10,
+        pointerType: 'touch',
+        isPrimary,
+        button: 0,
+      });
+      window.dispatchEvent(event);
+    };
+    posted.length = 0;
+    down(false);
+    expect(last('videoTouch')).toBeUndefined();
+    down(true);
+    expect(last('videoTouch')?.video).toBeTruthy();
+    touch();
+    expect(posted.filter((entry) => entry.type === 'videoTouch')).toHaveLength(1);
+  });
+
+  it('identifies the exact player under native controls, leaving genuine links and pictures alone', async () => {
+    const hit = Reflect.get(window, Symbol.for('raygun.video.hit')) as (
+      x: number,
+      y: number,
+    ) => unknown;
+    addVideo('<video src="/same.mp4"></video>');
+    const second = addVideo('<video controls src="/same.mp4"></video>');
+    await vi.advanceTimersByTimeAsync(800);
+    under = [second];
+    const report = last('videos');
+    expect(hit(0.5, 0.5)).toEqual({ frame: report?.frame, id: report?.videos?.[1]?.id });
+    const link = document.createElement('a');
+    link.href = location.href;
+    link.append(second);
+    expect(hit(0.5, 0.5)).toBeNull();
+    under = [document.createElement('img')];
+    expect(hit(0.5, 0.5)).toBeNull();
+    const frame = document.createElement('iframe');
+    frame.src = 'https://player.example.org/embed?clip=1';
+    under = [frame];
+    expect(hit(0.5, 0.5)).toEqual({ inFrame: frame.src });
+  });
+
+  it('matches a frame behind a cover even with pointer events disabled', () => {
+    const frame = document.createElement('iframe');
+    frame.src = 'https://player.example.org/embed/2';
+    frame.style.pointerEvents = 'none';
+    frame.getBoundingClientRect = box(640, 360);
+    document.body.append(frame);
+    under = [document.createElement('div')];
+    posted.length = 0;
+    touch();
+    expect(last('videoTouch')?.inFrame).toBe(frame.src);
   });
 
   it('uses the displayed image rendition, keeping GIFs separate from videos', async () => {

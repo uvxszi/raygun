@@ -30,6 +30,36 @@ impl Stored {
             self.origin.local_file.is_some() || self.origin.url.starts_with("blob:");
     }
 
+    fn belongs_to(&self, id: &str, home: &url::Url) -> bool {
+        if let Some(owner) = &self.site_id {
+            return owner == id;
+        }
+        // Older receipts predate site IDs. Use their top-level page, not the CDN host.
+        let url = self
+            .item
+            .page_url
+            .as_deref()
+            .or(self.origin.referer.as_deref())
+            .unwrap_or(&self.origin.url);
+        let site = crate::websites::default_name(home);
+        let site = site.trim_end_matches('.');
+        !site.is_empty()
+            && url::Url::parse(url).is_ok_and(|page| {
+                page.host_str().is_some_and(|host| {
+                    host.trim_end_matches('.')
+                        .strip_suffix(site)
+                        .is_some_and(|prefix| prefix.is_empty() || prefix.ends_with('.'))
+                })
+            })
+    }
+
+    fn forget_cookies(&mut self) {
+        self.origin.cookies = None;
+        if let Some(video) = &mut self.video {
+            video.cookies.clear();
+        }
+    }
+
     fn check_path(&self, now: i64) -> Option<&str> {
         let finished = self.finished_at.unwrap_or(self.item.created_at as i64);
         if self.item.state != State::Done
@@ -97,6 +127,72 @@ fn missing(saved: &str) -> bool {
 }
 
 impl WebsiteDownloadService {
+    pub(super) async fn read_history(&self) -> Result<(), String> {
+        let mut loaded = self.history_loaded.lock().await;
+        if *loaded {
+            return Ok(());
+        }
+        let kept: Vec<Stored> = raygun_db::local_value(&self.db(), super::STORE_KEY)
+            .await
+            .map_err(crate::catalog::to_message)?
+            .map(|json| serde_json::from_str(&json))
+            .transpose()
+            .map_err(crate::catalog::to_message)?
+            .unwrap_or_default();
+        let mut entries = self.entries.lock().expect("downloads poisoned");
+        // Entries added before the restore finishes are already at the front.
+        entries.extend(kept.into_iter().map(|mut stored| {
+            if stored.item.state == State::Downloading {
+                stored.item.state = State::Queued;
+            }
+            stored.refresh_page();
+            stored.item.bytes_per_second = None;
+            Entry {
+                stored,
+                cancel: None,
+            }
+        }));
+        *loaded = true;
+        Ok(())
+    }
+
+    pub(super) async fn write_history(&self) -> Result<(), String> {
+        let _guard = self.history_loaded.lock().await;
+        let snapshot: Vec<Stored> = self
+            .entries
+            .lock()
+            .expect("downloads poisoned")
+            .iter()
+            .map(|e| e.stored.clone())
+            .collect();
+        let json = serde_json::to_string(&snapshot).map_err(crate::catalog::to_message)?;
+        raygun_db::set_local_value(&self.db(), super::STORE_KEY, &json)
+            .await
+            .map_err(crate::catalog::to_message)
+    }
+
+    /// The files, progress and source links stay. A future retry must not reuse a
+    /// signed-out session. Jobs already running keep their own in-flight request.
+    pub(crate) async fn forget_browser_cookies(
+        &self,
+        site: Option<(&str, &str)>,
+    ) -> Result<(), String> {
+        let site = site
+            .map(|(id, home)| url::Url::parse(home).map(|url| (id, url)))
+            .transpose()
+            .map_err(crate::catalog::to_message)?;
+        self.read_history().await?;
+        for entry in self.entries.lock().expect("downloads poisoned").iter_mut() {
+            if site
+                .as_ref()
+                .is_none_or(|(id, home)| entry.stored.belongs_to(id, home))
+            {
+                entry.stored.forget_cookies();
+            }
+        }
+        self.write_history().await
+    }
+
     pub fn redownload(self: &Arc<Self>, id: &str) -> Result<String, String> {
         let new_id = {
             let mut entries = self.entries.lock().expect("downloads poisoned");
@@ -204,6 +300,42 @@ impl WebsiteDownloadService {
 mod tests {
     use super::*;
     use crate::website_downloads::tests::stored;
+
+    #[test]
+    fn clearing_site_data_scrubs_receipt_cookies_but_keeps_the_download_and_link() {
+        use crate::website_downloads::video::{Format, Pick, VideoPick};
+        let home = url::Url::parse("https://example.org/movies").unwrap();
+        let mut row = stored("video", State::Done, None);
+        row.saved = Some("file.mp4".into());
+        row.item.page_url = Some("https://example.org/watch".into());
+        row.origin.url = "https://media.example/clip.mp4".into();
+        row.origin.cookies = Some("login=secret".into());
+        row.video = Some(VideoPick {
+            pick: Pick::Page {
+                url: row.origin.url.clone(),
+            },
+            quality: "Original".into(),
+            format: Format::Original,
+            cookies: [("media.example".into(), "session=secret".into())]
+                .into_iter()
+                .collect(),
+        });
+        assert!(row.belongs_to("a", &home));
+        row.item.page_url = Some("https://m.example.org/watch".into());
+        assert!(row.belongs_to("a", &url::Url::parse("https://www.example.org").unwrap()));
+        row.item.page_url = Some("https://notexample.org/".into());
+        assert!(!row.belongs_to("a", &home));
+        row.site_id = Some("a".into());
+        assert!(row.belongs_to("a", &home));
+        assert!(!row.belongs_to("b", &home));
+        row.forget_cookies();
+        assert!(!serde_json::to_string(&row).unwrap().contains("secret"));
+        assert_eq!(row.saved.as_deref(), Some("file.mp4"));
+        let retry = row.repeated().unwrap();
+        assert_eq!(retry.origin.url, "https://media.example/clip.mp4");
+        assert!(retry.origin.cookies.is_none());
+        assert!(retry.video.unwrap().cookies.is_empty());
+    }
 
     #[test]
     fn clear_removes_receipts_only_and_keeps_active_jobs() {

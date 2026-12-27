@@ -204,6 +204,8 @@ describe('Library → All', () => {
     expect(sheet).toHaveTextContent('Remove 3 items from your library?');
     expect(sheet).toHaveTextContent('The playlist is deleted');
     expect(sheet).toHaveTextContent('The website leaves your list');
+    expect(sheet).toHaveTextContent('cookies, site data, history, tabs, bookmarks and preferences');
+    expect(sheet).toHaveTextContent('Website downloads and download history stay intact');
     await user.click(
       within(sheet).getByRole('checkbox', {
         name: 'Also delete their downloaded chapters and episodes',
@@ -214,6 +216,7 @@ describe('Library → All', () => {
     await waitFor(() => expect(commands.playlistDelete).toHaveBeenCalledWith('p1'));
     expect(commands.libraryRemove).toHaveBeenCalledWith('manga', ['m1'], true, true);
     expect(commands.websiteRemove).toHaveBeenCalledWith('w1');
+    expect(commands.websiteDownloadRemove).not.toHaveBeenCalled();
     expect(commands.podcastSetSubscribedMany).not.toHaveBeenCalled();
     expect(await screen.findByText('3 left your library')).toBeInTheDocument();
   });
@@ -290,6 +293,19 @@ describe('Library → All', () => {
     // The hold neither picked it nor opened its page.
     expect(tile(all, 'Science Hour')).not.toHaveAttribute('data-selected');
     expect(screen.getByTestId('library-all')).toBeInTheDocument();
+  });
+
+  it('offers site data in the three-dot menu and leaves everything alone on Cancel', async () => {
+    const user = userEvent.setup();
+    const all = await mountAll();
+    await user.click(within(all).getByRole('button', { name: 'Options for Wikipedia' }));
+    await user.click(await screen.findByRole('menuitem', { name: 'Clear site data' }));
+    const sheet = await screen.findByRole('dialog', { name: 'Clear data for Wikipedia' });
+    await user.click(within(sheet).getByRole('checkbox', { name: 'Bookmarks' }));
+    await user.click(within(sheet).getByRole('button', { name: 'Cancel' }));
+    expect(sheet).not.toBeInTheDocument();
+    expect(commands.websiteClearSiteData).not.toHaveBeenCalled();
+    expect(commands.websiteRemove).not.toHaveBeenCalled();
   });
 
   it("opens a block's menu on a hold, and a site's on a right click", async () => {

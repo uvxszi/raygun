@@ -8,13 +8,13 @@ import { useBookMenuItems, usePodcastMenuItems } from '../music/cardMenus';
 import { withSelect } from '../select/withSelect';
 import type { MenuItem } from '../shell/contextMenuStore';
 import { useWebsiteMenuItems } from '../websites/useWebsiteMenu';
+import type { WebsiteMenuAction } from '../websites/useWebsiteMenu';
 import type { AllItem } from './allItems';
 
 /** What a site's menu opens: the browser, and the websites' own sheets. */
 export type SiteActions = {
   open: (site: Website) => void;
-  edit: (site: Website) => void;
-  remove: (site: Website) => void;
+  show: (choice: WebsiteMenuAction) => void;
 };
 
 /**
@@ -67,10 +67,7 @@ export const useAllItemMenu = (sites: SiteActions) => {
           { kind: 'heading', label: site.name, subtitle: site.host },
           { label: t('menu.open'), icon: Globe, onSelect: () => sites.open(site) },
           { kind: 'separator' },
-          ...websiteMenu.items(site, {
-            edit: () => sites.edit(site),
-            remove: () => sites.remove(site),
-          }),
+          ...websiteMenu.items(site, sites.show),
         ];
       }
     }

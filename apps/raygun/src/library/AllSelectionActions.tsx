@@ -59,7 +59,9 @@ const RemoveSheet: FC<{
           <p className="text-muted">{t('library.all.removePlaylists', { count: playlists })}</p>
         )}
         {sites > 0 && (
-          <p className="text-muted">{t('library.all.removeSites', { count: sites })}</p>
+          <p className="text-muted">
+            {t('library.all.removeSites', { count: sites })} {t('websites.siteCookiesHint')}
+          </p>
         )}
         {downloadable && (
           <button

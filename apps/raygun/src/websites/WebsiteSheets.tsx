@@ -1,5 +1,5 @@
-import type { Website } from '@raygun/bindings';
-import { useState } from 'react';
+import type { Website, WebsiteDataOptions } from '@raygun/bindings';
+import { useId, useState } from 'react';
 import type { FC, FormEvent } from 'react';
 import { useTranslation } from 'react-i18next';
 
@@ -7,7 +7,9 @@ import { Sheet } from '../shell/Sheet';
 import { SourceIssue } from '../shell/SourceIssue';
 import { SHEET_FIELD, SHEET_INPUT, TextField } from '../shell/TextField';
 import { showToast } from '../shell/toastStore';
-import { useAddWebsite, useEditWebsite, useRemoveWebsite } from './useWebsites';
+import type { WebsiteMenuAction } from './useWebsiteMenu';
+import { useAddWebsite, useDeleteWebsiteData, useEditWebsite } from './useWebsites';
+import { WebsiteBookmarksSheet } from './WebsiteBookmarks';
 
 /** Add a site, or change one: its address and an optional name. */
 export const WebsiteSheet: FC<{ site?: Website; onClose: () => void }> = ({ site, onClose }) => {
@@ -83,36 +85,116 @@ export const WebsiteSheet: FC<{ site?: Website; onClose: () => void }> = ({ site
   );
 };
 
-/** Asks before a site leaves the list (it can be added again, but its place is forgotten). */
-export const RemoveWebsiteSheet: FC<{ site: Website; onClose: () => void }> = ({
+export const WebsiteMenuSheet: FC<WebsiteMenuAction & { onClose: () => void }> = ({
+  action,
   site,
   onClose,
 }) => {
+  if (action === 'edit') return <WebsiteSheet site={site} onClose={onClose} />;
+  if (action === 'bookmarks') return <WebsiteBookmarksSheet site={site} onClose={onClose} />;
+  return <WebsiteDataSheet site={site} removing={action === 'remove'} onClose={onClose} />;
+};
+
+/** Removing a site always clears everything. Keeping it requires an explicit choice of data. */
+const WebsiteDataSheet: FC<{ site: Website; removing: boolean; onClose: () => void }> = ({
+  site,
+  removing,
+  onClose,
+}) => {
   const { t } = useTranslation();
-  const remove = useRemoveWebsite();
+  const prefix = useId();
+  const clear = useDeleteWebsiteData();
+  const [options, setOptions] = useState<WebsiteDataOptions>({
+    browser: false,
+    history: false,
+    bookmarks: false,
+    preferences: false,
+  });
+  const choice = (key: keyof WebsiteDataOptions, label: string, hint?: string) => (
+    <label
+      className={`flex min-h-11 cursor-pointer items-center gap-3 rounded-xl px-3 py-2 ${options[key] ? 'bg-primary/15' : 'bg-background'}`}
+    >
+      <input
+        type="checkbox"
+        aria-label={label}
+        aria-describedby={hint ? `${prefix}-${key}` : undefined}
+        checked={options[key]}
+        onChange={() => {
+          clear.reset();
+          setOptions({ ...options, [key]: !options[key] });
+        }}
+        className="accent-primary size-5 shrink-0"
+      />
+      <span className="flex min-w-0 flex-col gap-0.5">
+        <span className="font-medium">{label}</span>
+        {hint && (
+          <span id={`${prefix}-${key}`} className="text-muted text-xs">
+            {hint}
+          </span>
+        )}
+      </span>
+    </label>
+  );
+  const confirm = () =>
+    clear.mutate(
+      removing ? { action: 'remove', id: site.id } : { action: 'clear', id: site.id, options },
+      {
+        onSuccess: () => {
+          if (!removing) showToast(t('websites.siteDataCleared', { name: site.name }));
+          onClose();
+        },
+      },
+    );
   return (
-    <Sheet title={t('websites.removeTitle', { name: site.name })} onClose={onClose}>
+    <Sheet
+      title={t(removing ? 'websites.removeTitle' : 'websites.clearSiteTitle', { name: site.name })}
+      onClose={onClose}
+    >
       <div className="flex flex-col gap-3 text-sm">
-        {remove.error && (
-          <SourceIssue compact title={t('websites.removeFailed')}>
-            {remove.error.message}
+        <p className="wrap-anywhere">
+          {t(removing ? 'websites.removeHint' : 'websites.clearSiteHint', { host: site.host })}{' '}
+          <span className="text-muted">{t('websites.downloadsKept')}</span>
+        </p>
+        {removing ? (
+          <p className="text-muted">{t('websites.siteCookiesHint')}</p>
+        ) : (
+          <fieldset disabled={clear.isPending} className="flex flex-col gap-1.5">
+            {choice('browser', t('websites.siteCookies'), t('websites.siteCookiesHint'))}
+            {choice('history', t('websites.siteHistory'), t('websites.siteHistoryHint'))}
+            {choice('bookmarks', t('websites.bookmarks'))}
+            {choice(
+              'preferences',
+              t('websites.sitePreferences'),
+              t('websites.sitePreferencesHint'),
+            )}
+          </fieldset>
+        )}
+        {clear.error && (
+          <SourceIssue
+            compact
+            title={t(removing ? 'websites.removeFailed' : 'websites.clearSiteFailed')}
+          >
+            {clear.error.message}
           </SourceIssue>
         )}
-        <div className="flex justify-end gap-2">
+        <div className="bg-surface sticky bottom-0 flex justify-end gap-2">
           <button
             type="button"
             onClick={onClose}
-            className="hover:bg-background rounded-full px-4 py-2.5 font-medium"
+            disabled={clear.isPending}
+            className="hover:bg-background rounded-full px-4 py-2.5 font-medium disabled:opacity-60"
           >
             {t('websites.cancel')}
           </button>
           <button
             type="button"
-            disabled={remove.isPending}
-            onClick={() => remove.mutate(site.id, { onSuccess: onClose })}
+            disabled={clear.isPending || (!removing && !Object.values(options).some(Boolean))}
+            onClick={confirm}
             className="bg-primary text-background rounded-full px-5 py-2.5 font-semibold disabled:opacity-60"
           >
-            {t('websites.removeConfirm')}
+            {clear.isPending
+              ? t('websites.clearing')
+              : t(removing ? 'websites.removeConfirm' : 'websites.clearSelected')}
           </button>
         </div>
       </div>

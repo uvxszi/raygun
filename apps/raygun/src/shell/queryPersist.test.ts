@@ -1,6 +1,6 @@
 import { QueryClient, dehydrate } from '@tanstack/react-query';
 
-import { cameInIncognito, fromSaved, noteIncognito, toSaved } from './queryPersist';
+import { cameInIncognito, fromSaved, noteIncognito, saveable, toSaved } from './queryPersist';
 import type { Saved } from './queryPersist';
 
 describe('The saved query cache (M46.47)', () => {
@@ -23,6 +23,15 @@ describe('The saved query cache (M46.47)', () => {
     const state = answers();
     const before: Saved = { build: 'build-1', savedAt: 5, state };
     expect(await fromSaved(before)).toBe(state);
+  });
+
+  it('keeps no second copy of saved website addresses or bookmarks after restart', () => {
+    const client = new QueryClient();
+    client.setQueryData(['websites'], [{ id: 'w1', lastUrl: 'https://example.org/read' }]);
+    client.setQueryData(['websites', 'bookmarks', 'w1'], [{ url: 'https://example.org/book' }]);
+    client.setQueryData(['music', 'tags'], ['rock']);
+    const state = dehydrate(client, { shouldDehydrateQuery: saveable });
+    expect(state.queries.map((query) => query.queryKey)).toEqual([['music', 'tags']]);
   });
 });
 

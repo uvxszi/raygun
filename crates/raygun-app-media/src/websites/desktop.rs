@@ -11,6 +11,10 @@
 //! messages, Windows) show in an "In Raygun" menu while the page has some; videos on the page are
 //! downloaded from a right click or the Videos menu ([`videos`]).
 
+#[cfg(not(windows))]
+mod legacy_webkit;
+#[cfg(windows)]
+mod legacy_windows;
 #[cfg(windows)]
 mod ports;
 mod videos;
@@ -710,6 +714,7 @@ impl Site {
     ) -> crate::website_downloads::FileRequest {
         crate::website_downloads::FileRequest {
             url,
+            site_id: Some(self.id.clone()),
             user_agent: Some(
                 self.user_agent
                     .lock()
@@ -1378,6 +1383,88 @@ fn open_elsewhere(url: &Url) -> Result<(), String> {
         .spawn()
         .map(|_| ())
         .map_err(|error| error.to_string())
+}
+
+/// The isolated directory contains only this site's browser profile. Never use this
+/// deletion path for a shared directory, including WebKit's default store on Apple.
+pub(super) async fn clear_site(
+    app: &AppHandle,
+    web: &Path,
+    site: &raygun_db::websites::Website,
+    isolated: bool,
+    browser: bool,
+) -> Result<(), String> {
+    let open = app.try_state::<OpenSites>().and_then(|sites| {
+        sites
+            .0
+            .lock()
+            .expect("sites poisoned")
+            .get(&label(&site.id))
+            .cloned()
+    });
+    if open.is_some_and(|window| window.videos.lock().expect("site poisoned").saving_media()) {
+        return Err("Finish saving media from this player before clearing the site".into());
+    }
+    close(app, &site.id).await;
+    if app.get_webview_window(&label(&site.id)).is_some() {
+        return Err("Close this website and try again".into());
+    }
+    if !browser {
+        return Ok(());
+    }
+    let profile = super::data::profile_path(web, &site.id, isolated);
+    #[cfg(not(target_vendor = "apple"))]
+    if profile != web.join(PROFILE) {
+        #[cfg(windows)]
+        return remove_profile(&profile).await;
+        #[cfg(not(windows))]
+        return legacy_webkit::clear_isolated(app, &profile).await;
+    }
+    let home = Url::parse(&site.url).map_err(|e| e.to_string())?;
+    #[cfg(windows)]
+    return legacy_windows::clear(app, &profile, &home).await;
+    #[cfg(not(windows))]
+    return legacy_webkit::clear(app, &profile, &home).await;
+}
+
+#[cfg(windows)]
+async fn remove_profile(profile: &Path) -> Result<(), String> {
+    // WebView2 releases its files a little after the last window closes.
+    for attempt in 0..=20 {
+        match tokio::fs::remove_dir_all(profile).await {
+            Ok(()) => return Ok(()),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+            Err(error) if attempt == 20 => {
+                return Err(format!(
+                    "Couldn't clear this site's browser data. Close the browser and try again. {error}"
+                ));
+            }
+            Err(_) => tokio::time::sleep(std::time::Duration::from_millis(200)).await,
+        }
+    }
+    unreachable!()
+}
+
+#[cfg(all(test, windows))]
+#[tokio::test]
+async fn isolated_clear_cannot_reach_the_shared_store_or_another_site() {
+    let temp = tempfile::tempdir().unwrap();
+    let web = temp.path();
+    let target = super::data::profile_path(web, "../target", true);
+    let other = super::data::profile_path(web, "target", true);
+    let shared = super::data::profile_path(web, "shared", false);
+    assert_eq!(target.parent(), Some(shared.as_path()));
+    assert_ne!(target, other);
+    for folder in [&target, &other, &shared, &web.join("downloads")] {
+        std::fs::create_dir_all(folder).unwrap();
+        std::fs::write(folder.join("keep"), b"contents").unwrap();
+    }
+    remove_profile(&target).await.unwrap();
+    remove_profile(&target).await.unwrap();
+    assert!(!target.exists());
+    for folder in [&other, &shared, &web.join("downloads")] {
+        assert_eq!(std::fs::read(folder.join("keep")).unwrap(), b"contents");
+    }
 }
 
 /// Closes every browser window (before their profile is cleared).

@@ -129,13 +129,16 @@ pub async fn remove(db: &Db, id: &str) -> Result<(), DbError> {
     let stamp = db.tick();
     let mut transaction = db.pool().begin().await?;
     sqlx::query(
-        "UPDATE website SET deleted = 1, updated_at_hlc = ?2, origin_device = ?3 WHERE id = ?1",
+        "UPDATE website SET deleted = 1, name = '', url = '', user_last_url = NULL, user_block_ads = 1,
+                updated_at_hlc = ?2, origin_device = ?3 WHERE id = ?1",
     )
     .bind(id)
     .bind(stamp as i64)
     .bind(db.device_id().to_string())
     .execute(&mut *transaction)
     .await?;
+    // Retain only the identity and deletion stamp needed to propagate the removal.
+    crate::website_bookmarks::clear_site_in(&mut transaction, id, stamp, db).await?;
     persist_hlc(&mut *transaction, stamp).await?;
     transaction.commit().await?;
     Ok(())

@@ -119,17 +119,28 @@ pub async fn remove(db: &Db, site_id: &str, url: &str) -> Result<(), DbError> {
 pub async fn remove_site(db: &Db, site_id: &str) -> Result<(), DbError> {
     let stamp = db.tick();
     let mut transaction = db.pool().begin().await?;
+    clear_site_in(&mut transaction, site_id, stamp, db).await?;
+    persist_hlc(&mut *transaction, stamp).await?;
+    transaction.commit().await?;
+    Ok(())
+}
+
+pub(super) async fn clear_site_in(
+    transaction: &mut sqlx::SqliteConnection,
+    site_id: &str,
+    stamp: u64,
+    db: &Db,
+) -> Result<(), DbError> {
     sqlx::query(
-        "UPDATE website_bookmark SET deleted = 1, updated_at_hlc = ?2, origin_device = ?3
-         WHERE site_id = ?1 AND deleted = 0",
+        "UPDATE website_bookmark SET deleted = 1, url = '', title = '', added_at = 0, position = 0,
+             updated_at_hlc = ?2, origin_device = ?3
+         WHERE site_id = ?1 AND (deleted = 0 OR url != '' OR title != '')",
     )
     .bind(site_id)
     .bind(stamp as i64)
     .bind(db.device_id().to_string())
-    .execute(&mut *transaction)
+    .execute(transaction)
     .await?;
-    persist_hlc(&mut *transaction, stamp).await?;
-    transaction.commit().await?;
     Ok(())
 }
 

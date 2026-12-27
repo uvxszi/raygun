@@ -522,10 +522,24 @@
   }
 
   /** Words the point is on: a hold there selects them, as on any page. */
-  function onWords(element) {
+  function onWords(element, x, y) {
     if (!element || element.tagName === 'VIDEO') return false;
+    if (element.isContentEditable || /^(INPUT|TEXTAREA|SELECT)$/.test(element.tagName)) return true;
+    if (element.closest && element.closest('button, [role="button"]')) return false;
     for (var node = element.firstChild; node; node = node.nextSibling) {
-      if (node.nodeType === 3 && node.nodeValue.trim().length > 1) return true;
+      if (node.nodeType !== 3 || node.nodeValue.trim().length < 2) continue;
+      // A player can cover the entire video with a single control containing a
+      // short label. Only defer to text selection on the selectable label itself.
+      var style = getComputedStyle(element);
+      if (style.userSelect === 'none' || style.webkitUserSelect === 'none') return false;
+      var range = document.createRange();
+      if (!range.getClientRects) return true;
+      range.selectNodeContents(node);
+      var lines = range.getClientRects();
+      for (var n = 0; n < lines.length; n++) {
+        var line = lines[n];
+        if (x >= line.left && x <= line.right && y >= line.top && y <= line.bottom) return true;
+      }
     }
     return false;
   }
@@ -533,7 +547,7 @@
   /** The video at a point, the site's controls over it or not; the frame there when it's in one. */
   function at(x, y) {
     var stack = document.elementsFromPoint ? document.elementsFromPoint(x, y) : [];
-    if (onWords(stack[0])) return null;
+    if (onWords(stack[0], x, y)) return null;
     for (var index = 0; index < stack.length; index += 1) {
       if (stack[index].tagName === 'VIDEO') return { video: stack[index] };
       if (stack[index].tagName === 'IFRAME') return { frame: stack[index] };
@@ -549,22 +563,76 @@
         best = video;
       }
     });
-    return best ? { video: best } : null;
+    if (best) return { video: best };
+    // Embedded players sometimes disable pointer events on the entire frame.
+    // Its URL is matched against videos the Android browser already knows.
+    if (android) {
+      var frames = document.querySelectorAll('iframe');
+      for (var i = 0; i < frames.length; i++) {
+        var frame = frames[i];
+        if (shown(frame) && over(frame, x, y) && webAddress(frame.src)) return { frame: frame };
+      }
+    }
+    return null;
   }
 
   if (android) {
+    // Native controls can intercept the entire touch. Let Android identify an already
+    // reported player at the press location without simulating an event on the page.
+    try {
+      Object.defineProperty(window, Symbol.for('raygun.video.hit'), {
+        value: function (x, y) {
+          var viewport = window.visualViewport;
+          var hit = document.elementFromPoint(
+            viewport ? viewport.offsetLeft + x * viewport.width : x * innerWidth,
+            viewport ? viewport.offsetTop + y * viewport.height : y * innerHeight,
+          );
+          if (!hit || hit.closest('a[href]')) return null;
+          if (hit.tagName === 'IFRAME') return { inFrame: webAddress(hit.src) };
+          if (hit.tagName !== 'VIDEO') return null;
+          return { frame: FRAME, id: entryOf(hit).id };
+        },
+      });
+    } catch (error) {
+      /* Ordinary pointer and touch reports still work. */
+    }
+
+    function finger(x, y) {
+      var found = at(x, y);
+      if (!found) return;
+      if (found.video) {
+        var video = describe(found.video);
+        fit([video]);
+        post({ type: 'videoTouch', video: video });
+      } else post({ type: 'videoTouch', inFrame: webAddress(found.frame.src) });
+    }
+    // Some WebView player controls deliver a pointer event without touchstart.
+    // Let Android decide whether this becomes a hold, a tap, or a scroll.
+    var pointer;
+    window.addEventListener(
+      'pointerdown',
+      function (event) {
+        if (!event.isPrimary || event.button !== 0 || event.pointerType === 'mouse') return;
+        pointer = { x: event.clientX, y: event.clientY, time: event.timeStamp };
+        finger(pointer.x, pointer.y);
+      },
+      { capture: true, passive: true },
+    );
     window.addEventListener(
       'touchstart',
       function (event) {
         var touch = event.touches && event.touches.length === 1 ? event.touches[0] : null;
+        var first = pointer;
+        pointer = null;
         if (!touch) return;
-        var found = at(touch.clientX, touch.clientY);
-        if (!found) return;
-        if (found.video) {
-          var video = describe(found.video);
-          fit([video]);
-          post({ type: 'videoTouch', video: video });
-        } else post({ type: 'videoTouch', inFrame: webAddress(found.frame.src) });
+        if (
+          first &&
+          Math.abs(first.time - event.timeStamp) < 50 &&
+          Math.abs(first.x - touch.clientX) < 1 &&
+          Math.abs(first.y - touch.clientY) < 1
+        )
+          return;
+        finger(touch.clientX, touch.clientY);
       },
       { capture: true, passive: true },
     );

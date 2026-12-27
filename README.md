@@ -37,9 +37,10 @@ Raygun is a media app for music, podcasts, audiobooks, films and series, comics 
 **Across the app**
 
 - A library per medium plus an All view, Home rows for what's in progress, recently played and popular, and a configurable layout (tabs, sections and their order).
+- On Home, tap a cover in **Continue where you left off** to open its page or use the separate button to resume. Hold a card or choose **⋮ → Select** to remove several items from the row and keep your progress.
 - Device linking: linked devices sync settings, favorites, playlists and history over the local network, and either can play on the other. A web remote works from any browser on the network.
 - An MCP server (off by default) that lets AI assistants search, play and manage the queue.
-- Websites in a built-in browser kept apart from the app (its own process on Android, its own profile on Windows), with an ad, tracker, popup and redirect blocker.
+- Websites in a built-in browser kept apart from the app (its own process on Android, its own profile on Windows), with an ad, tracker, popup and redirect blocker. You can [save media or clear data for a single website](docs/website-media.md).
 - A content filter for 18+ material, a separate switch for explicit music, and interface translations.
 - AI settings for on-device speech models and online providers (OpenAI-compatible endpoints, Claude, DeepL), with API keys kept in an encrypted store.
 - Portable desktop builds that keep all their data in one folder beside the executable.

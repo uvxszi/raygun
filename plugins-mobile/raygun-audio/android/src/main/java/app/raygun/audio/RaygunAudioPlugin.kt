@@ -1357,8 +1357,12 @@ class RaygunAudioPlugin(firstActivity: Activity) : Plugin(firstActivity) {
 
     @Command
     fun websiteClear(invoke: Invoke) {
-        activity.startActivity(Intent(activity, WebsiteDataActivity::class.java))
-        invoke.resolve()
+        WebsiteDataService.clear(activity.applicationContext, invoke, all = true)
+    }
+
+    @Command
+    fun websiteClearSite(invoke: Invoke) {
+        WebsiteDataService.clear(activity.applicationContext, invoke, all = false)
     }
 
     // ---- Files outside the app (M46.1): see Storage ----

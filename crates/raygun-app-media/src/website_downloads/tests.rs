@@ -495,6 +495,7 @@ fn requests_from_the_browser_are_read() {
 /// A kept download in `state`, started by the browser when it has a `ticket`.
 pub(super) fn stored(id: &str, state: WebsiteDownloadState, ticket: Option<&str>) -> Stored {
     Stored {
+        site_id: None,
         item: WebsiteDownload {
             id: id.to_owned(),
             url: format!("https://example.org/{id}.zip"),
