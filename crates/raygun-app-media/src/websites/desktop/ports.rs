@@ -31,16 +31,39 @@ pub(super) fn clear(label: &str) {
     });
 }
 
-fn remember(label: &str, id: &str, handle: Option<ICoreWebView2Frame2>) {
+fn remember(label: &str, id: &str, handle: Option<ICoreWebView2Frame2>) -> bool {
     if id.is_empty() || id.len() > 64 || !id.bytes().all(|b| b.is_ascii_alphanumeric()) {
-        return;
+        return false;
     }
     PORTS.with_borrow_mut(|ports| {
         let frames = ports.entry(label.to_owned()).or_default();
+        let count = frames.len();
         frames.retain(|(old, _)| old != id);
+        let new = count == frames.len();
         frames.push((id.to_owned(), handle));
         if frames.len() > 32 {
-            frames.remove(0);
+            // Keep the main document reachable even on a page with many embedded frames.
+            let oldest = frames
+                .iter()
+                .position(|(_, frame)| frame.is_some())
+                .unwrap_or(0);
+            frames.remove(oldest);
+        }
+        new
+    })
+}
+
+fn menu_state(id: &str, enabled: bool) -> serde_json::Value {
+    serde_json::json!({ "type": "videoMenuState", "frame": id, "enabled": enabled })
+}
+
+/// Only the menu preference is shared with all frames. Player commands remain private.
+pub(super) fn set_video_menu(window: &WebviewWindow, enabled: bool) {
+    let label = window.label().to_owned();
+    let _ = window.with_webview(move |platform| {
+        let frames = PORTS.with_borrow(|ports| ports.get(&label).cloned().unwrap_or_default());
+        for (id, frame) in frames {
+            post(&platform.controller(), frame, menu_state(&id, enabled));
         }
     });
 }
@@ -55,23 +78,31 @@ pub(super) fn send(window: &WebviewWindow, command: serde_json::Value) {
                 .find(|(id, _)| command["frame"].as_str() == Some(id.as_str()))
                 .map(|(_, frame)| frame.clone())
         });
-        let Some(frame) = frame else { return };
-        let json = HSTRING::from(command.to_string());
-        // SAFETY: Both the controller and its frame objects are used only on
-        // WebView2's UI thread. Every command is data, never script.
-        unsafe {
-            let result = match frame {
-                Some(frame) => frame.PostWebMessageAsJson(&json),
-                None => platform
-                    .controller()
-                    .CoreWebView2()
-                    .and_then(|web| web.PostWebMessageAsJson(&json)),
-            };
-            if let Err(error) = result {
-                tracing::debug!(%error, "the player frame closed");
-            }
+        if let Some(frame) = frame {
+            post(&platform.controller(), frame, command);
         }
     });
+}
+
+fn post(
+    controller: &ICoreWebView2Controller,
+    frame: Option<ICoreWebView2Frame2>,
+    command: serde_json::Value,
+) {
+    let json = HSTRING::from(command.to_string());
+    // SAFETY: Both the controller and its frame objects are used only on
+    // WebView2's UI thread. Every command is data, never script.
+    unsafe {
+        let result = match frame {
+            Some(frame) => frame.PostWebMessageAsJson(&json),
+            None => controller
+                .CoreWebView2()
+                .and_then(|web| web.PostWebMessageAsJson(&json)),
+        };
+        if let Err(error) = result {
+            tracing::debug!(%error, "the player frame closed");
+        }
+    }
 }
 
 type Hear = dyn Fn(
@@ -130,12 +161,20 @@ pub(super) unsafe fn add_messages(
             if let Some(window) = app.get_webview_window(&label)
                 && let Some(message) = page_message(&json)
             {
+                let kind = message.get("type").and_then(|v| v.as_str());
                 if matches!(
-                    message.get("type").and_then(|v| v.as_str()),
-                    Some("videos" | "videoMenu" | "images" | "imageMenu")
+                    kind,
+                    Some("videoMenuReady" | "videos" | "videoMenu" | "images" | "imageMenu")
                 ) && let Some(id) = message.get("frame").and_then(|v| v.as_str())
                 {
-                    remember(&label, id, sender);
+                    let new = remember(&label, id, sender);
+                    // A first media report also covers frames created before our listener.
+                    if new || kind == Some("videoMenuReady") {
+                        send(&window, menu_state(id, site.video_menu_enabled()));
+                    }
+                    if kind == Some("videoMenuReady") {
+                        return Ok(());
+                    }
                 }
                 site.take_message(&window, &source, &message);
             }

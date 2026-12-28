@@ -156,6 +156,7 @@ internal class DownloadList(
     private val player: WebsitePlayer? = null,
     /** Whether the page has a video that has to be played before it can be downloaded. */
     private val videoWaits: () -> Boolean = { false },
+    private val slideEnabled: () -> Boolean = { false },
     private val onVideo: (PageVideo) -> Unit = {},
     private val onPage: (String) -> Unit = {},
 ) {
@@ -448,8 +449,8 @@ internal class DownloadList(
             }
             if (found.isNotEmpty() || waits) {
                 column.addView(label(13f, bold = true).apply { text = "Videos on this page" })
-                column.addView(label(13f).apply {
-                    text = if (waits) VideoWords.PLAY_FIRST else "You can also hold a video on the page"
+                if (waits || slideEnabled()) column.addView(label(13f).apply {
+                    text = if (waits) VideoWords.PLAY_FIRST else "Hold a video, slide to the download circle and release"
                     alpha = 0.7f
                     maxLines = 2
                 })

@@ -61,6 +61,8 @@ struct Request {
     profile: PathBuf,
     #[serde(default)]
     background_play: bool,
+    video_downloads: Option<bool>,
+    video_download_gesture: Option<bool>,
     /// Raygun's page bridge (`super::scripts::BRIDGE`).
     #[serde(default)]
     bridge_code: String,
@@ -68,6 +70,12 @@ struct Request {
     site_scripts: Vec<SiteScripts>,
     #[serde(default)]
     suggestions: Vec<Suggestion>,
+}
+
+impl Request {
+    fn video_menu_enabled(&self) -> bool {
+        self.video_downloads.unwrap_or(true) && self.video_download_gesture.unwrap_or(true)
+    }
 }
 
 /// An extension's site scripts as the window gets them (`super::scripts::BrowserScripts`).
@@ -154,6 +162,11 @@ struct Site {
     suggestions: Vec<Suggestion>,
     offers: Mutex<Offers>,
     videos: Mutex<videos::Videos>,
+    #[cfg(windows)]
+    video_downloads: bool,
+    #[cfg(windows)]
+    video_menu_item: std::sync::OnceLock<CheckMenuItem<Wry>>,
+    video_download_gesture: AtomicBool,
     /// Pages are told when the window is minimized, so their own pauses can be told apart.
     background_play: bool,
     minimized: AtomicBool,
@@ -162,6 +175,54 @@ struct Site {
 }
 
 impl Site {
+    fn video_menu_enabled(&self) -> bool {
+        self.video_download_gesture.load(Ordering::Relaxed)
+    }
+
+    #[cfg(windows)]
+    fn change_video_menu(&self, window: &WebviewWindow) {
+        if !self.video_downloads {
+            return;
+        }
+        let Some(checked) = self
+            .video_menu_item
+            .get()
+            .and_then(|item| item.is_checked().ok())
+        else {
+            return;
+        };
+        // This is a browser preference. Keep other open site windows in sync, without a reload.
+        let app = window.app_handle();
+        let open = app.state::<OpenSites>();
+        let sites = open
+            .0
+            .lock()
+            .expect("sites poisoned")
+            .values()
+            .cloned()
+            .collect::<Vec<_>>();
+        for site in sites {
+            if !site.video_downloads {
+                continue;
+            }
+            site.video_download_gesture
+                .store(checked, Ordering::Relaxed);
+            if let Some(item) = site.video_menu_item.get() {
+                let _ = item.set_checked(checked);
+            }
+            if let Some(target) = app.get_webview_window(&site.label) {
+                ports::set_video_menu(&target, checked);
+            }
+        }
+        (self.send)(
+            serde_json::json!({
+                "id": self.id,
+                "browserSetting": { "key": "videoDownloadGesture", "value": checked }
+            })
+            .to_string(),
+        );
+    }
+
     fn same_site(&self, url: &Url) -> bool {
         let page = self.url.lock().expect("site poisoned");
         blocklist::site(url.host_str().unwrap_or_default())
@@ -289,6 +350,11 @@ pub fn open(
         suggestions: request.suggestions.clone(),
         offers: Mutex::new(Offers::default()),
         videos: Mutex::new(videos::Videos::default()),
+        #[cfg(windows)]
+        video_downloads: request.video_downloads.unwrap_or(true),
+        #[cfg(windows)]
+        video_menu_item: std::sync::OnceLock::new(),
+        video_download_gesture: AtomicBool::new(request.video_menu_enabled()),
         background_play: request.background_play,
         minimized: AtomicBool::new(false),
         send: Arc::new(report),
@@ -1159,6 +1225,19 @@ fn menu(app: &AppHandle, label: &str, site: &Arc<Site>) -> tauri::Result<Menu<Wr
             &popup,
         ],
     )?;
+    #[cfg(windows)]
+    {
+        let video_menu = CheckMenuItem::with_id(
+            app,
+            id("video-menu"),
+            "Show Download video on right-click",
+            site.video_downloads,
+            site.video_menu_enabled(),
+            None::<&str>,
+        )?;
+        page_menu.append(&video_menu)?;
+        let _ = site.video_menu_item.set(video_menu);
+    }
     // Site scripts: a switch for each that runs here, and the repositories' ones to install.
     if !site.scripts.is_empty() || !site.suggestions.is_empty() {
         page_menu.append(&PredefinedMenuItem::separator(app)?)?;
@@ -1191,6 +1270,10 @@ fn menu(app: &AppHandle, label: &str, site: &Arc<Site>) -> tauri::Result<Menu<Wr
 }
 
 fn menu_action(window: &WebviewWindow, site: &Arc<Site>, action: &str) {
+    if let Some(which) = action.strip_prefix("video-context:") {
+        site.video_context_chosen(window, which);
+        return;
+    }
     if let Some(which) = action.strip_prefix("video:") {
         site.video_chosen(window, which);
         return;
@@ -1327,6 +1410,11 @@ fn menu_action(window: &WebviewWindow, site: &Arc<Site>, action: &str) {
         "block" => {
             site.block_ads.fetch_xor(true, Ordering::Relaxed);
             window.eval("location.reload()")
+        }
+        #[cfg(windows)]
+        "video-menu" => {
+            site.change_video_menu(window);
+            Ok(())
         }
         "popup" => match site.popup.lock().expect("site poisoned").take() {
             Some(url) => window.navigate(url),
@@ -1616,6 +1704,25 @@ unsafe fn add_blocker(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn desktop_video_shortcut_defaults_on_and_respects_both_settings() {
+        let mut request = serde_json::json!({
+            "id": "site", "url": "https://example.org", "home": "https://example.org",
+            "blockAds": true, "blockPopups": true, "blocklist": "", "profile": ""
+        });
+        let enabled = |value: &serde_json::Value| {
+            serde_json::from_value::<Request>(value.clone())
+                .unwrap()
+                .video_menu_enabled()
+        };
+        assert!(enabled(&request));
+        request["videoDownloadGesture"] = false.into();
+        assert!(!enabled(&request));
+        request["videoDownloadGesture"] = true.into();
+        request["videoDownloads"] = false.into();
+        assert!(!enabled(&request));
+    }
 
     #[test]
     fn page_messages_come_as_text_or_objects() {

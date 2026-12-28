@@ -1,5 +1,5 @@
-//! "Download video" in a site window: a right click on a video (Shift with it keeps the page's
-//! own menu), or the bar's Videos menu, asks Raygun what the video can be saved as; a menu then
+//! "Download video" in a site window: choosing Download video from the right-click menu
+//! or the bar's Videos menu asks Raygun what the video can be saved as. A menu then
 //! lists the qualities with their formats, and the pick goes on to the usual question about where
 //! a download is saved. Pages describe their videos through WebView2's web messages, frames'
 //! included, so this is Windows only.
@@ -75,6 +75,8 @@ pub(super) struct Videos {
     /// Frames with a video that has no address until it's played.
     waiting: Vec<String>,
     menu: Option<Submenu<Wry>>,
+    /// The right-click target, pending an explicit "Download video" choice.
+    context: Option<PageVideo>,
     /// The video last looked at with what it can be saved as, and its menu, kept for the pick.
     offered: Option<(u64, PageVideo, Vec<Quality>)>,
     popup: Option<Menu<Wry>>,
@@ -86,6 +88,20 @@ pub(super) struct Videos {
 impl Videos {
     pub(super) fn saving_media(&self) -> bool {
         self.player.is_some()
+    }
+
+    fn reset_menu(&mut self, context: Option<PageVideo>) -> u64 {
+        self.looks += 1;
+        self.context = context;
+        self.offered = None;
+        self.looks
+    }
+
+    fn take_context(&mut self, look: u64) -> Option<PageVideo> {
+        if self.looks != look {
+            return None;
+        }
+        self.context.take()
     }
 }
 
@@ -342,7 +358,11 @@ impl Site {
                 .and_then(|video| PageVideo::read(video.clone(), &frame, page))
                 && image == video.image
             {
-                self.look_at_video(window, video);
+                if image {
+                    self.look_at_video(window, video);
+                } else if self.video_menu_enabled() && !video.protected {
+                    self.offer_video_context(window, video);
+                }
             }
             return true;
         }
@@ -378,8 +398,7 @@ impl Site {
     pub(super) fn clear_videos(&self, window: &WebviewWindow) {
         self.close_player(window);
         let mut state = self.videos.lock().expect("site poisoned");
-        state.looks += 1;
-        state.offered = None;
+        state.reset_menu(None);
         state.popup = None;
         if state.frames.is_empty()
             && state.waiting.is_empty()
@@ -515,6 +534,66 @@ impl Site {
         Ok(menu)
     }
 
+    /// Don't inspect the player, start network requests or ask about capture on right-click.
+    fn offer_video_context(self: &Arc<Self>, window: &WebviewWindow, video: PageVideo) {
+        let look = {
+            let mut state = self.videos.lock().expect("site poisoned");
+            if state.saving_media() {
+                return;
+            }
+            state.reset_menu(Some(video))
+        };
+        // Let the WebView2 message callback return before showing the modal native menu.
+        let (site, window) = (self.clone(), window.clone());
+        tauri::async_runtime::spawn_blocking(move || {
+            if let Err(error) = site.video_context_menu(&window, look) {
+                tracing::warn!(%error, "the video's context menu didn't open");
+            }
+        });
+    }
+
+    fn video_context_menu(&self, window: &WebviewWindow, look: u64) -> tauri::Result<()> {
+        let app = window.app_handle();
+        let menu = Menu::new(app)?;
+        menu.append(&MenuItem::with_id(
+            app,
+            format!("{}:video-context:{look}", self.label),
+            "Download video…",
+            true,
+            None::<&str>,
+        )?)?;
+        menu.append(&MenuItem::new(
+            app,
+            "Shift + right-click for the site's menu",
+            false,
+            None::<&str>,
+        )?)?;
+        {
+            let mut state = self.videos.lock().expect("site poisoned");
+            if !self.video_menu_enabled() || state.looks != look {
+                return Ok(());
+            }
+            state.popup = Some(menu.clone());
+        }
+        window.popup_menu(&menu)
+    }
+
+    pub(super) fn video_context_chosen(self: &Arc<Self>, window: &WebviewWindow, which: &str) {
+        let Ok(look) = which.parse() else {
+            return;
+        };
+        let video = self
+            .videos
+            .lock()
+            .expect("site poisoned")
+            .take_context(look);
+        if self.video_menu_enabled()
+            && let Some(video) = video
+        {
+            self.look_at_video(window, video);
+        }
+    }
+
     /// A video picked from the Videos menu (`<frame>:<id>`).
     pub(super) fn video_chosen(self: &Arc<Self>, window: &WebviewWindow, which: &str) {
         let video = {
@@ -540,9 +619,7 @@ impl Site {
             if state.player.is_some() {
                 return;
             }
-            state.looks += 1;
-            state.offered = None;
-            state.looks
+            state.reset_menu(None)
         };
         if video.image {
             let (site, window) = (self.clone(), window.clone());
@@ -665,6 +742,9 @@ impl Site {
         };
         {
             let mut state = self.videos.lock().expect("site poisoned");
+            if state.looks != look {
+                return;
+            }
             state.offered = Some((look, video, answer.qualities));
             // Kept while it's open and until its click is heard.
             state.popup = Some(menu.clone());
@@ -910,6 +990,24 @@ fn quality_text(quality: &Quality) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn right_click_requires_a_fresh_single_use_menu_choice() {
+        let mut state = Videos::default();
+        let target = |id| PageVideo {
+            id,
+            ..PageVideo::default()
+        };
+        let first = state.reset_menu(Some(target(1)));
+        let second = state.reset_menu(Some(target(2)));
+        assert!(state.offered.is_none());
+        assert!(state.take_context(first).is_none());
+        assert_eq!(state.take_context(second).unwrap().id, 2);
+        assert!(state.take_context(second).is_none());
+        let third = state.reset_menu(Some(target(3)));
+        state.reset_menu(None);
+        assert!(state.take_context(third).is_none());
+    }
 
     fn video(id: u32, area: f64, playing: bool) -> serde_json::Value {
         serde_json::json!({

@@ -73,6 +73,28 @@ internal class BrowserTab(val id: Int, var opener: Int?) {
     val host: String get() = Uri.parse(shownAddress).host ?: shownAddress
 }
 
+/** The tab list offers BELOW and FIRST. Back and automatic closes return to the OPENER. */
+internal enum class AfterTabClose {
+    BELOW, FIRST, OPENER,
+}
+
+/** Pick a replacement in the popup's row order, before the closed row is removed. */
+internal fun replacementTab(
+    tabs: List<BrowserTab>,
+    index: Int,
+    shown: BrowserTab,
+    policy: AfterTabClose,
+): BrowserTab? {
+    val closing = tabs.getOrNull(index) ?: return null
+    if (closing !== shown) return null // Closing a background tab shouldn't wake another page.
+    val adjacent = tabs.getOrNull(index + 1) ?: tabs.getOrNull(index - 1)
+    return when (policy) {
+        AfterTabClose.BELOW -> adjacent
+        AfterTabClose.FIRST -> tabs.firstOrNull { it !== closing }
+        AfterTabClose.OPENER -> tabs.firstOrNull { it !== closing && it.id == closing.opener } ?: adjacent
+    }
+}
+
 /** A tab as Raygun keeps it when the site is left: its page opens again when it's shown. */
 internal data class KeptTab(val id: Int, val opener: Int?, val title: String, val url: String, val scrollY: Int)
 

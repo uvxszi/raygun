@@ -25,6 +25,9 @@ const WEBSITE_DEFAULTS: Prefs = {
   desktop: false,
   backgroundPlay: true,
   videoDownloads: true,
+  videoDownloadGesture: true,
+  nextTabOnClose: true,
+  autoAddWebsites: false,
   keepTabs: true,
   scriptsOff: {},
 };
@@ -137,6 +140,22 @@ export const WebsiteSettings: FC = () => {
             onChange={(keepTabs) => change({ keepTabs })}
           />
         )}
+        {android && (
+          <PrefSwitch
+            title={t('websites.nextTabOnClose')}
+            summary={t('websites.nextTabOnCloseHint')}
+            checked={prefs.nextTabOnClose}
+            disabled={busy}
+            onChange={(nextTabOnClose) => change({ nextTabOnClose })}
+          />
+        )}
+        <PrefSwitch
+          title={t('websites.autoAddWebsites')}
+          summary={t('websites.autoAddWebsitesHint')}
+          checked={prefs.autoAddWebsites}
+          disabled={busy}
+          onChange={(autoAddWebsites) => change({ autoAddWebsites })}
+        />
         <PrefSwitch
           title={t('websites.backgroundPlay')}
           summary={t(
@@ -155,6 +174,21 @@ export const WebsiteSettings: FC = () => {
             checked={prefs.videoDownloads}
             disabled={busy}
             onChange={(videoDownloads) => change({ videoDownloads })}
+          />
+        )}
+        {(android || platform === 'windows') && (
+          <PrefSwitch
+            title={t(
+              android ? 'websites.videoDownloadGesture' : 'websites.videoDownloadGestureDesktop',
+            )}
+            summary={t(
+              android
+                ? 'websites.videoDownloadGestureHint'
+                : 'websites.videoDownloadGestureHintDesktop',
+            )}
+            checked={prefs.videoDownloads && prefs.videoDownloadGesture}
+            disabled={busy || !prefs.videoDownloads}
+            onChange={(videoDownloadGesture) => change({ videoDownloadGesture })}
           />
         )}
         {customUrl !== null && (

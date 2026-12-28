@@ -20,19 +20,28 @@ describe('site window media menu', () => {
       posted.push((JSON.parse(text) as { raygunBridge: Message }).raygunBridge);
     },
   });
-  const rightClick = (item: Element, shiftKey = false) => {
+  const rightClick = (item: Element, shiftKey = false, pointerType = 'mouse') => {
     const event = new MouseEvent('contextmenu', {
       bubbles: true,
+      button: 2,
       cancelable: true,
       clientX: 8,
       clientY: 8,
       shiftKey,
     });
+    Object.defineProperty(event, 'pointerType', { value: pointerType });
     item.dispatchEvent(event);
     return event.defaultPrevented;
   };
   const capture = vi.fn();
   let video: HTMLVideoElement;
+  let frame: string;
+  const setMenu = (enabled: boolean, target = frame) =>
+    port.dispatchEvent(
+      new MessageEvent('message', {
+        data: { type: 'videoMenuState', frame: target, enabled },
+      }),
+    );
 
   beforeAll(() => {
     vi.useFakeTimers();
@@ -41,6 +50,7 @@ describe('site window media menu', () => {
     vi.stubGlobal('MediaRecorder', { isTypeSupported: () => true });
     Object.assign(document, { elementsFromPoint: () => [video], getAnimations: () => [] });
     new Function(bridge + '\n' + images + '\n' + sources + '\n' + player + '\n' + finder)();
+    frame = last('videoMenuReady')!.frame;
   });
 
   beforeEach(() => {
@@ -56,12 +66,73 @@ describe('site window media menu', () => {
     video.getBoundingClientRect = () => new DOMRect(0, 0, 300, 600);
     posted.length = 0;
     capture.mockClear();
+    setMenu(true);
   });
 
   afterAll(() => {
     vi.restoreAllMocks();
     vi.unstubAllGlobals();
     vi.useRealTimers();
+  });
+
+  it('leaves desktop holds, double-clicks, links, and Shift + right-click to the page', () => {
+    for (const type of [
+      'pointerdown',
+      'mousedown',
+      'mouseup',
+      'click',
+      'dblclick',
+      'contextmenu',
+    ]) {
+      const event = new MouseEvent(type, { bubbles: true, cancelable: true, button: 0 });
+      video.dispatchEvent(event);
+      expect(event.defaultPrevented).toBe(false);
+      if (type === 'mousedown') vi.advanceTimersByTime(1200);
+    }
+    expect(rightClick(video, false, 'touch')).toBe(false);
+    expect(rightClick(video, true)).toBe(false);
+    const link = document.createElement('a');
+    link.href = 'https://example.org';
+    const caption = document.createElement('span');
+    link.append(caption);
+    document.body.append(link);
+    expect(rightClick(caption)).toBe(false);
+    expect(last('videoMenu')).toBeUndefined();
+    expect(capture).not.toHaveBeenCalled();
+  });
+
+  it('can disable the right-click shortcut without losing the media list or GIF menu', () => {
+    setMenu(false);
+    expect(rightClick(video)).toBe(false);
+    expect(last('videoMenu')).toBeUndefined();
+    video.dispatchEvent(new Event('playing'));
+    vi.advanceTimersByTime(1500);
+    expect(last('videos')).toBeDefined();
+    const pic = document.createElement('img');
+    pic.src = 'https://cdn.example.org/a.gif';
+    Object.defineProperties(pic, { naturalWidth: { value: 100 }, naturalHeight: { value: 100 } });
+    document.body.append(pic);
+    expect(rightClick(pic)).toBe(true);
+    expect(last('imageMenu')?.video).toMatchObject({ imageType: 'image/gif', image: true });
+    expect(capture).not.toHaveBeenCalled();
+  });
+
+  it('applies live menu changes only to this frame without interrupting playback', () => {
+    const pause = vi.spyOn(video, 'pause');
+    Object.defineProperty(video, 'paused', { value: false });
+    video.currentTime = 3;
+    setMenu(false);
+    setMenu(true, 'other-frame');
+    expect(rightClick(video)).toBe(false);
+    expect(last('videoMenu')).toBeUndefined();
+    window.dispatchEvent(new Event('pageshow'));
+    expect(last('videoMenuReady')?.frame).toBe(frame);
+    setMenu(true);
+    expect(rightClick(video)).toBe(true);
+    expect(last('videoMenu')?.frame).toBe(frame);
+    expect(video.currentTime).toBe(3);
+    expect(pause).not.toHaveBeenCalled();
+    expect(capture).not.toHaveBeenCalled();
   });
 
   it('offers the clicked image above a video and preserves Shift + right-click', () => {

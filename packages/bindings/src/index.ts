@@ -10344,11 +10344,14 @@ export type WebsitePrefs = {
 	 *  notification with its controls; desktop: a minimized window).
 	 */
 	backgroundPlay?: boolean,
-	/**
-	 *  Any video on a page can be downloaded: held on Android, right-clicked on Windows, or
-	 *  picked from the browser's list of the page's videos.
-	 */
+	/**  Enables the page media finder and download menus. */
 	videoDownloads?: boolean,
+	/**  Slide to download on Android or use the video context menu on Windows. */
+	videoDownloadGesture?: boolean,
+	/**  Closing the visible tab in the tab list selects the row below, otherwise the first. */
+	nextTabOnClose?: boolean,
+	/**  Newly saved sites are also added to Quick access. */
+	autoAddWebsites?: boolean,
 	/**  A site opens with the tabs it was left with, at the one shown last (Android). */
 	keepTabs?: boolean,
 	/**  Site scripts turned off on a site: extension ids by the site's id. */

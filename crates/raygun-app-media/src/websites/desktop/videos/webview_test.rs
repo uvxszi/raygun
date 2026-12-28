@@ -269,6 +269,9 @@ fn webview2_nested_player_and_inline_image() {
         offers: Mutex::new(Offers::default()),
         videos: Mutex::default(),
         background_play: false,
+        video_downloads: true,
+        video_menu_item: std::sync::OnceLock::new(),
+        video_download_gesture: AtomicBool::new(true),
         minimized: AtomicBool::new(false),
         send: Arc::new(|_| {}),
     });

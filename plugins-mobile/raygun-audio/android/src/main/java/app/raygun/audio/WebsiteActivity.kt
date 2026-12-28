@@ -269,6 +269,10 @@ class WebsiteActivity : AppCompatActivity() {
     private var home = ""
     private var blockAds = true
     private var blockPopups = true
+    private var videoDownloads = true
+    private var videoDownloadGesture = true
+    private var nextTabOnClose = true
+    private var autoAddWebsites = false
     private var desktop = false
     private var mobileAgent = ""
     @Volatile private var blocklist: Blocklist = Blocklist.builtIn()
@@ -318,6 +322,14 @@ class WebsiteActivity : AppCompatActivity() {
             recentlyClosed.addAll(parseKeptTabs(JSONArray(json)).take(10))
         }
         blockPopups = request.optBoolean("blockPopups", true)
+        fun preference(key: String, default: Boolean): Boolean {
+            val initial = request.optBoolean(key, default)
+            return savedInstanceState?.getBoolean(key, initial) ?: initial
+        }
+        videoDownloads = request.optBoolean("videoDownloads", true)
+        videoDownloadGesture = videoDownloads && preference("videoDownloadGesture", true)
+        nextTabOnClose = preference("nextTabOnClose", true)
+        autoAddWebsites = preference("autoAddWebsites", false)
         desktop = request.optBoolean("desktop", false)
         val listPath = request.optString("blocklist").ifBlank { null }
         thread(name = "raygun-blocklist") { blocklist = Blocklist.load(listPath) }
@@ -530,6 +542,7 @@ class WebsiteActivity : AppCompatActivity() {
             close = { closeSheet() },
             videos = { if (::tab.isInitialized) tab.page.videos.list() else emptyList() },
             videoWaits = { ::tab.isInitialized && tab.page.videos.waiting },
+            slideEnabled = { videoDownloadGesture },
             onVideo = { video -> offerVideo(tab, video) },
             images = { if (::tab.isInitialized) tab.page.videos.images() else emptyList() },
             player = playerSave,
@@ -575,7 +588,8 @@ class WebsiteActivity : AppCompatActivity() {
         fullScreen = KeptVisibleFrame(this) { ::tab.isInitialized && tab.pageView.keepVisible }.apply {
             setBackgroundColor(Color.BLACK)
             visibility = View.GONE
-            hold.onHold = { since -> holdVideo(tab, since, full = true) }
+            hold.enabled = { videoDownloadGesture }
+            hold.onHold = { since -> prepareVideoSlide(tab, since, full = true) }
         }
         root.addView(fullScreen)
         // The loading screen stays over the page until it paints.
@@ -685,6 +699,7 @@ class WebsiteActivity : AppCompatActivity() {
      */
     private fun quietTab(owner: BrowserTab) {
         if (!owner.live) return
+        owner.pageView.hold.cancel()
         val page = owner.page
         page.frames.forEach { it.tell(HIDE_MESSAGE) }
         runCatching { owner.webView.evaluateJavascript(quietScript(Quiet.HIDE), null) }
@@ -735,8 +750,8 @@ class WebsiteActivity : AppCompatActivity() {
         }
         // A long press on a link or a picture: what browsers offer ([onCreateContextMenu]).
         registerForContextMenu(view)
-        // Held on a video with no menu of its own: its download options.
-        owner.pageView.hold.onHold = { since -> holdVideo(owner, since, full = false) }
+        owner.pageView.hold.enabled = { videoDownloadGesture }
+        owner.pageView.hold.onHold = { since -> prepareVideoSlide(owner, since, full = false) }
         addFileReading(view)
         addPageScripts(owner)
     }
@@ -790,7 +805,8 @@ class WebsiteActivity : AppCompatActivity() {
         if (previous != null && previous !== next) report()
     }
 
-    private fun closeTab(closing: BrowserTab) {
+    // Back and automatically closed pages still return to their opener.
+    private fun closeTab(closing: BrowserTab, policy: AfterTabClose = AfterTabClose.OPENER) {
         val index = tabs.indexOf(closing)
         if (index < 0) return
         val item = closing.kept()
@@ -804,12 +820,11 @@ class WebsiteActivity : AppCompatActivity() {
             finish()
             return
         }
+        val next = replacementTab(tabs, index, tab, policy)
         tabs.removeAt(index)
         // Tabs it opened now count as opened from where it came from.
         tabs.forEach { if (it.opener == closing.id) it.opener = closing.opener }
-        if (closing === tab) {
-            switchTo(tabs.firstOrNull { it.id == closing.opener } ?: tabs[minOf(index, tabs.size - 1)])
-        }
+        next?.let(::switchTo)
         if (closing.live) {
             forgetPage(closing)
             val view = closing.webView
@@ -850,7 +865,9 @@ class WebsiteActivity : AppCompatActivity() {
             tabs = { tabs },
             current = { tab },
             onPick = { picked -> if (picked in tabs) switchTo(picked) },
-            onClose = { closing -> closeTab(closing) },
+            onClose = { closing ->
+                closeTab(closing, if (nextTabOnClose) AfterTabClose.BELOW else AfterTabClose.FIRST)
+            },
             onNew = { newTab() },
         )
         list.onDismiss = { if (tabList === list) tabList = null }
@@ -896,16 +913,8 @@ class WebsiteActivity : AppCompatActivity() {
         val picture = pictureAt(owner.webView)
         val items = contextItems(link, picture)
         if (items.isEmpty()) return
-        val held = owner.page.videos.held(hold.downAt)
         if (picture == null && owner.page.videos.staleLink(link, owner.webView.url, hold.downAt)) return
-        hold.menuShown = true
-        // A link or picture over a video (a poster, a preview): the video too.
-        held.singleOrNull()?.takeIf { it.reachable }?.let { video ->
-            menu.add(0, items.size + 1, items.size, "Download video").setOnMenuItemClickListener {
-                offerVideo(owner, video)
-                true
-            }
-        }
+        hold.cancel()
         menu.setHeaderTitle(link ?: picture?.takeIf { isWeb(it) } ?: "Image")
         items.forEachIndexed { index, item ->
             menu.add(0, index + 1, index, item.title).setOnMenuItemClickListener {
@@ -1057,6 +1066,47 @@ class WebsiteActivity : AppCompatActivity() {
         main.postAtTime({ notice.visibility = View.GONE }, notice, android.os.SystemClock.uptimeMillis() + 4000)
     }
 
+    private fun showBrowserSettings() {
+        val options = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(18), dp(8), dp(18), 0)
+        }
+        fun option(key: String, label: String, on: Boolean, enabled: Boolean = true) {
+            options.addView(android.widget.CheckBox(this).apply {
+                text = label
+                isChecked = on
+                isEnabled = enabled
+                minHeight = dp(48)
+                setOnCheckedChangeListener { _, checked ->
+                    // These preferences apply to every site, including other open windows.
+                    for (window in windows) {
+                        when (key) {
+                            "videoDownloadGesture" -> {
+                                window.videoDownloadGesture = window.videoDownloads && checked
+                                window.cancelVideoGesture()
+                            }
+                            "nextTabOnClose" -> window.nextTabOnClose = checked
+                            "autoAddWebsites" -> window.autoAddWebsites = checked
+                        }
+                    }
+                    val change = JSONObject().put("key", key).put("value", checked)
+                    send(JSONObject().put("id", siteId).put("browserSetting", change))
+                }
+            })
+        }
+        option("videoDownloadGesture", "Slide to download videos", videoDownloadGesture, videoDownloads)
+        if (!videoDownloads) {
+            options.addView(TextView(this).apply { text = "Enable page downloads in Settings → Browse first." })
+        }
+        option("nextTabOnClose", "After closing a tab, select the tab below instead of the top tab", nextTabOnClose)
+        option("autoAddWebsites", "Add new websites to Quick access", autoAddWebsites)
+        android.app.AlertDialog.Builder(this)
+            .setTitle("Browser settings")
+            .setView(android.widget.ScrollView(this).apply { addView(options) })
+            .setPositiveButton("Done", null)
+            .show()
+    }
+
     private fun showMenu(anchor: View) {
         val view = tab.webView
         val menu = PopupMenu(this, anchor)
@@ -1096,6 +1146,7 @@ class WebsiteActivity : AppCompatActivity() {
             isCheckable = true
             isChecked = blockAds
         }
+        menu.menu.add(0, 13, 8, "Browser settings")
         // Site scripts: each extension's switch, then the ones this page could use.
         val scripts = siteScripts.toList()
         scripts.forEachIndexed { index, script ->
@@ -1141,6 +1192,7 @@ class WebsiteActivity : AppCompatActivity() {
                     view.reload()
                 }
                 7 -> newTab()
+                13 -> showBrowserSettings()
                 11 -> {
                     keepTabs = keepTabs != true
                     report(changedTabs = true)
@@ -1239,24 +1291,34 @@ class WebsiteActivity : AppCompatActivity() {
 
     // ---- Videos ----
 
-    /** Use the same choices as the Downloads panel. Full-screen native controls can eat
-     * the page's touch event. If the clip is ambiguous, let the person choose it. */
-    private fun holdVideo(owner: BrowserTab, since: Long, full: Boolean): Boolean {
-        if (owner !== tab || !owner.live || sheet != null || full != (customView != null)) return false
+    private fun cancelVideoGesture() {
+        if (::tab.isInitialized && tab.live) tab.pageView.hold.cancel()
+        if (::fullScreen.isInitialized) fullScreen.hold.cancel()
+    }
+
+    /** A hold only arms the hint. Resolve the same player again on release, since the site can
+     * replace a clip in place. Native full-screen controls may swallow the page's touch event. */
+    private fun prepareVideoSlide(owner: BrowserTab, since: Long, full: Boolean): (() -> Unit)? {
+        fun valid() = videoDownloadGesture && owner === tab && owner.live && sheet == null &&
+            full == (customView != null) && !isFinishing && !isDestroyed
+        if (!valid()) return null
         val videos = owner.page.videos
-        val held = videos.held(since).ifEmpty {
+        fun candidates() = videos.held(since).ifEmpty {
             if (full) VideoWords.fullScreen(videos.list()) else emptyList()
         }
-        if (held.isEmpty()) return false
-        owner.webView.evaluateJavascript("getSelection()?.removeAllRanges()", null)
-        owner.webView.clearFocus()
-        val video = held.singleOrNull()
-        when {
-            video == null || (full && video.waiting) -> downloads.showPanel()
-            video.waiting -> showNotice(VideoWords.PLAY_FIRST)
-            else -> offerVideo(owner, video)
+        val held = candidates()
+        if (held.isEmpty()) return null
+        return release@{
+            if (!valid()) return@release
+            val current = candidates()
+            if (!VideoWords.sameSelection(held, current)) return@release
+            val video = current.singleOrNull()
+            when {
+                video == null || (full && video.waiting) -> downloads.showPanel()
+                video.waiting -> showNotice(VideoWords.PLAY_FIRST)
+                else -> offerVideo(owner, video)
+            }
         }
-        return true
     }
 
     /** The options for a video on the page: Raygun looks at it and the sheet shows what there is. */
@@ -1709,6 +1771,7 @@ class WebsiteActivity : AppCompatActivity() {
             // WebView applies its own orientation lock for full-screen video. Forcing
             // landscape here makes portrait clips cycle between entering and exiting
             // full screen, cancelling the hold before it can finish.
+            cancelVideoGesture()
             customView = view
             customCallback = callback
             fullScreen.addView(view, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
@@ -1819,6 +1882,7 @@ class WebsiteActivity : AppCompatActivity() {
     }
 
     private fun newPage(owner: BrowserTab) {
+        if (owner === tab) cancelVideoGesture()
         playerSave.leave(owner)
         val page = owner.page
         val hadMedia = page.media != null
@@ -2223,6 +2287,9 @@ class WebsiteActivity : AppCompatActivity() {
     override fun onSaveInstanceState(outState: Bundle) {
         super.onSaveInstanceState(outState)
         if (!built) return
+        outState.putBoolean("videoDownloadGesture", videoDownloadGesture)
+        outState.putBoolean("nextTabOnClose", nextTabOnClose)
+        outState.putBoolean("autoAddWebsites", autoAddWebsites)
         keepTabs?.let { outState.putBoolean("keepTabs", it) }
         if (keepTabs == true) outState.putString("recentlyClosed", closedTabs().toString())
         if (tabs.isNotEmpty()) {
@@ -2338,6 +2405,7 @@ class WebsiteActivity : AppCompatActivity() {
 
     override fun onPause() {
         if (built) {
+            cancelVideoGesture()
             report()
             // A page that plays goes on off screen (background play): its WebView isn't paused.
             tabs.forEach { if (it.live && !it.pageView.keepVisible) it.webView.onPause() }

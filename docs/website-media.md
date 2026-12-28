@@ -4,10 +4,12 @@ In **Settings → Browse → Websites**, enable **Save videos, images and GIFs f
 
 | Platform | Choose a video | Choose an image or GIF |
 | --- | --- | --- |
-| Windows | Open **Videos** or **Videos and images**, or right-click the player. | Choose **Images and GIFs** from the media menu or right-click the picture. Shift + right-click opens the site's menu. |
-| Android | Open **Downloads** in the site toolbar and tap **Download** beside the video, or hold the player. | Open **Downloads → Images and GIFs** or **More → Download images and GIFs**, then tap **Download** beside the picture. |
+| Windows | Open **Videos** or **Videos and images**, or right-click the player and choose **Download video…**. | Choose **Images and GIFs** from the media menu or right-click the picture. Shift + right-click opens the site's menu. |
+| Android | Open **Downloads** in the site toolbar and tap **Download** beside the video, or hold the player and slide to the download circle. | Open **Downloads → Images and GIFs** or **More → Download images and GIFs**, then tap **Download** beside the picture. |
 
-On Android, hold one finger still on the video or its overlay until the download choices appear. If several clips match, choose one in **Downloads**. You can also use **Downloads** when the player handles its own gestures.
+On Android, hold one finger still on a video. A translucent download circle appears diagonally away from your finger. Slide onto it and lift to see the download choices. Lift elsewhere to dismiss the circle. You can also use **Downloads** when the player handles its own gestures.
+
+In the Android browser, open **⋮ → Browser settings** to switch **Slide to download videos** on or off for all sites. The same controls are in **Settings → Browse → Websites**. On Windows, choose **Page → Show Download video on right-click** in a site window or use **Settings → Browse → Websites**. Turning off a shortcut leaves the toolbar's media list available.
 
 Start playback first if the page loads a video only when it plays. The current video is listed first. The menu follows visible images as you scroll. It can show up to 24 pictures at once and skips small icons and duplicates.
 

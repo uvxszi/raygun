@@ -1,9 +1,58 @@
 package app.raygun.audio
 
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertSame
 import org.junit.Test
 
 class WebsiteTabsTest {
+    @Test
+    fun closingTheShownTabFollowsRowOrderEvenWhenItHasAnOpener() {
+        val first = BrowserTab(4, null)
+        val second = BrowserTab(8, first.id)
+        val third = BrowserTab(12, first.id)
+        val tabs = listOf(first, second, third)
+        assertSame(second, replacementTab(tabs, 0, first, AfterTabClose.BELOW))
+        assertSame(third, replacementTab(tabs, 1, second, AfterTabClose.BELOW))
+        assertSame(second, replacementTab(tabs, 2, third, AfterTabClose.BELOW))
+    }
+
+    @Test
+    fun firstRemainingRowIsIndependentOfWhichPageOpenedTheTab() {
+        val first = BrowserTab(1, null)
+        val second = BrowserTab(3, null)
+        val third = BrowserTab(9, second.id)
+        val tabs = listOf(first, second, third)
+        assertSame(second, replacementTab(tabs, 0, first, AfterTabClose.FIRST))
+        assertSame(first, replacementTab(tabs, 1, second, AfterTabClose.FIRST))
+        assertSame(first, replacementTab(tabs, 2, third, AfterTabClose.FIRST))
+        assertSame(second, replacementTab(tabs, 2, third, AfterTabClose.OPENER))
+    }
+
+    @Test
+    fun returningToTheOpenerFallsBackToAnAdjacentTabWhenItIsGone() {
+        val first = BrowserTab(1, null)
+        val second = BrowserTab(3, first.id)
+        val third = BrowserTab(9, first.id)
+        val tabs = listOf(first, second, third)
+        assertSame(first, replacementTab(tabs, 1, second, AfterTabClose.OPENER))
+        assertSame(first, replacementTab(tabs, 2, third, AfterTabClose.OPENER))
+        val remaining = listOf(second, third)
+        assertSame(third, replacementTab(remaining, 0, second, AfterTabClose.OPENER))
+        assertSame(second, replacementTab(remaining, 1, third, AfterTabClose.OPENER))
+    }
+
+    @Test
+    fun closingABackgroundOrFinalTabNeedsNoSwitch() {
+        val first = BrowserTab(1, null)
+        val second = BrowserTab(2, first.id)
+        for (policy in AfterTabClose.entries) {
+            assertNull(replacementTab(listOf(first, second), 0, second, policy))
+            assertNull(replacementTab(listOf(first, second), 1, first, policy))
+            assertNull(replacementTab(listOf(first), 0, first, policy))
+        }
+    }
+
     @Test
     fun openTabsComeBackAsTheyWere() {
         val tabs = listOf(

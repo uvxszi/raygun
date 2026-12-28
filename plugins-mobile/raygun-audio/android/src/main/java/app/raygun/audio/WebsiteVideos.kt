@@ -171,6 +171,18 @@ internal object VideoWords {
     fun fullScreen(videos: List<PageVideo>): List<PageVideo> =
         videos.filter { it.playing }.takeIf { it.size == 1 } ?: videos
 
+    /** A site may reuse a player for the next clip mid-gesture. Only presentation metadata
+     * such as current playback state, preview and dimensions may change under the finger. */
+    fun sameSelection(before: List<PageVideo>, after: List<PageVideo>): Boolean =
+        before.isNotEmpty() && before.size == after.size && before.all { old ->
+            after.any { fresh ->
+                old.frame == fresh.frame && old.id == fresh.id && old.version == fresh.version &&
+                    old.page.substringBefore('#') == fresh.page.substringBefore('#') &&
+                    old.protected == fresh.protected && old.blob == fresh.blob &&
+                    old.sources.map { it.url } == fresh.sources.map { it.url }
+            }
+        }
+
     /** A native hit can only select a player already reported by the page. */
     fun atPoint(videos: List<PageVideo>, hit: JSONObject): List<PageVideo> {
         hit.webAddress("inFrame")?.let { return inFrame(videos, it) }
@@ -313,6 +325,10 @@ internal class PageVideos {
             while (pictures.size > 32) pictures.remove(pictures.keys.first())
             return
         }
+        // A direct touch carries a snapshot. Drop it if the frame no longer has that clip.
+        touched?.takeIf { it.frame == frame }?.let { old ->
+            touched = videos.firstOrNull { it.id == old.id && it.version == old.version }
+        }
         frames.remove(frame)
         if (videos.isNotEmpty()) frames[frame] = videos
         while (frames.size > 32) frames.remove(frames.keys.first())
@@ -365,6 +381,8 @@ internal class PageVideos {
         waitingIn.clear()
         touched = null
         touchedFrame = null
+        touchedAt = 0L
+        pointAt = 0L
         point = null
         synchronized(noted) { noted.clear() }
     }

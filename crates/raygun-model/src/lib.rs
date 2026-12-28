@@ -7625,9 +7625,14 @@ pub struct WebsitePrefs {
     /// A page that plays keeps playing while the browser is off screen (Android: a media
     /// notification with its controls; desktop: a minimized window).
     pub background_play: bool,
-    /// Any video on a page can be downloaded: held on Android, right-clicked on Windows, or
-    /// picked from the browser's list of the page's videos.
+    /// Enables the page media finder and download menus.
     pub video_downloads: bool,
+    /// Slide to download on Android or use the video context menu on Windows.
+    pub video_download_gesture: bool,
+    /// Closing the visible tab in the tab list selects the row below, otherwise the first.
+    pub next_tab_on_close: bool,
+    /// Newly saved sites are also added to Quick access.
+    pub auto_add_websites: bool,
     /// A site opens with the tabs it was left with, at the one shown last (Android).
     pub keep_tabs: bool,
     /// Site scripts turned off on a site: extension ids by the site's id.
@@ -7644,6 +7649,9 @@ impl Default for WebsitePrefs {
             desktop: false,
             background_play: true,
             video_downloads: true,
+            video_download_gesture: true,
+            next_tab_on_close: true,
+            auto_add_websites: false,
             keep_tabs: true,
             scripts_off: std::collections::BTreeMap::new(),
         }

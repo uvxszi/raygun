@@ -438,6 +438,40 @@ describe('Websites', () => {
     });
   });
 
+  it('defaults to slide and the next tab, with automatic Quick access pins off', async () => {
+    const user = userEvent.setup();
+    await AppShellWrapper.mount('/settings/browse');
+    const group = within(await screen.findByRole('region', { name: 'Websites' }));
+    for (const [name, key, initial] of [
+      ['Slide to download videos', 'videoDownloadGesture', true],
+      ['Select the tab below after closing', 'nextTabOnClose', true],
+      ['Add new websites to Quick access', 'autoAddWebsites', false],
+    ] as const) {
+      const toggle = await group.findByRole('switch', { name });
+      expect(toggle).toHaveAttribute('aria-checked', String(initial));
+      await user.click(toggle);
+      expect(commands.settingsUpdate).toHaveBeenLastCalledWith({
+        key: 'websites',
+        value: expect.objectContaining({ [key]: !initial }),
+      });
+    }
+  });
+
+  it('offers the desktop shortcut separately from the media menu', async () => {
+    commands.appInfo.mockResolvedValue({ ...ANDROID_INFO, platform: 'windows' });
+    const user = userEvent.setup();
+    await AppShellWrapper.mount('/settings/browse');
+    const toggle = await screen.findByRole('switch', {
+      name: 'Show Download video on right-click',
+    });
+    expect(screen.queryByText('Select the tab below after closing')).not.toBeInTheDocument();
+    await user.click(toggle);
+    expect(commands.settingsUpdate).toHaveBeenLastCalledWith({
+      key: 'websites',
+      value: expect.objectContaining({ videoDownloads: true, videoDownloadGesture: false }),
+    });
+  });
+
   it('says when no site scripts are installed', async () => {
     await AppShellWrapper.mount('/settings/browse');
     const scripts = await screen.findByRole('region', { name: 'Site scripts' });

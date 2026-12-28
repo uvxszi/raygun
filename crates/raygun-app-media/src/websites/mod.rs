@@ -35,8 +35,12 @@ const STATUS_KEY: &str = "web.blocklist";
 /// The list is downloaded again when a site opens after this long.
 const REFRESH: Duration = Duration::from_secs(7 * 24 * 60 * 60);
 
-/// Site scripts turned off, by site (`WebsitePrefs::scripts_off`).
-type ScriptsOff = std::collections::BTreeMap<String, Vec<String>>;
+/// One snapshot for the list of sites or for adding a site and deciding whether to pin it.
+struct WebsiteContext {
+    installed: Vec<raygun_ext_host::site::SiteExtension>,
+    prefs: WebsitePrefs,
+}
+
 /// The biggest list read (HaGeZi PRO is about 4 MB).
 const MAX_LIST_BYTES: usize = 32 * 1024 * 1024;
 
@@ -121,13 +125,16 @@ impl WebsiteService {
 
     /// What says which site scripts run on a site: the installed ones (as last loaded: a list
     /// doesn't wait for extensions to load) and the switches.
-    async fn scripts_context(&self) -> (Vec<raygun_ext_host::site::SiteExtension>, ScriptsOff) {
+    async fn website_context(&self) -> WebsiteContext {
         let installed = self
             .app
             .try_state::<Arc<crate::extensions::ExtensionService>>()
             .map(|extensions| extensions.site_extensions_now())
             .unwrap_or_default();
-        (installed, self.prefs().await.scripts_off)
+        WebsiteContext {
+            installed,
+            prefs: self.prefs().await,
+        }
     }
 
     async fn prefs(&self) -> WebsitePrefs {
@@ -137,14 +144,10 @@ impl WebsiteService {
             .unwrap_or_default()
     }
 
-    fn view(
-        &self,
-        site: store::Website,
-        (installed, off): &(Vec<raygun_ext_host::site::SiteExtension>, ScriptsOff),
-    ) -> Website {
+    fn view(&self, site: store::Website, context: &WebsiteContext) -> Website {
         let scripts = scripts::names_for(
-            installed,
-            off,
+            &context.installed,
+            &context.prefs.scripts_off,
             &site.id,
             &scripts::pages_of(&site.url, site.last_url.as_deref()),
         );
@@ -201,7 +204,7 @@ impl WebsiteService {
 
     pub async fn list(&self) -> Result<Vec<Website>, String> {
         self.warm();
-        let context = self.scripts_context().await;
+        let context = self.website_context().await;
         Ok(store::list(&self.db())
             .await
             .map_err(to_message)?
@@ -220,7 +223,7 @@ impl WebsiteService {
             .filter(|name| !name.is_empty())
             .unwrap_or_else(|| default_name(&url));
         let db = self.db();
-        let context = self.scripts_context().await;
+        let context = self.website_context().await;
         if let Some(site) = store::list(&db)
             .await
             .map_err(to_message)?
@@ -238,7 +241,9 @@ impl WebsiteService {
             .map_err(to_message)?
             .ok_or("The site wasn't saved")?;
         self.refresh_list_later().await;
-        crate::quick_access::add(&self.app, website_pin(&site.id, &site.name)).await;
+        if context.prefs.auto_add_websites {
+            crate::quick_access::add(&self.app, website_pin(&site.id, &site.name)).await;
+        }
         Ok(self.view(site, &context))
     }
 
@@ -369,6 +374,10 @@ impl WebsiteService {
             "blocklist": list.to_string_lossy(),
             "profile": data::profile_path(&self.dir, id, profile.isolated).to_string_lossy(),
             "backgroundPlay": prefs.background_play,
+            "videoDownloads": prefs.video_downloads,
+            "videoDownloadGesture": prefs.video_download_gesture,
+            "nextTabOnClose": prefs.next_tab_on_close,
+            "autoAddWebsites": prefs.auto_add_websites,
             // What the loading screen shows until the first page paints (M46.59).
             "name": name,
             "icon": self.icon_of(home),
@@ -659,6 +668,37 @@ pub fn show_downloads(
 #[cfg_attr(target_os = "android", allow(dead_code))]
 struct WebsiteReports(tokio::sync::mpsc::UnboundedSender<String>);
 
+// The native browser edits one preference at a time. Its open request may be
+// older than the current site script, blocklist and other website preferences.
+#[derive(Deserialize)]
+#[serde(
+    tag = "key",
+    content = "value",
+    rename_all = "camelCase",
+    deny_unknown_fields
+)]
+enum BrowserSetting {
+    VideoDownloadGesture(bool),
+    NextTabOnClose(bool),
+    AutoAddWebsites(bool),
+}
+
+async fn update_browser_setting(db: &raygun_db::Db, change: BrowserSetting) -> Result<(), String> {
+    let mut prefs = crate::settings::load(db)
+        .await
+        .map_err(to_message)?
+        .websites;
+    match change {
+        BrowserSetting::VideoDownloadGesture(on) => prefs.video_download_gesture = on,
+        BrowserSetting::NextTabOnClose(on) => prefs.next_tab_on_close = on,
+        BrowserSetting::AutoAddWebsites(on) => prefs.auto_add_websites = on,
+    }
+    crate::settings::update(db, raygun_model::SettingChange::Websites(prefs))
+        .await
+        .map_err(to_message)?;
+    Ok(())
+}
+
 /// The browser's reports (where a site is, its blocker) become the site's stored state.
 pub fn install(app: &AppHandle) {
     let (sender, mut reports) = tokio::sync::mpsc::unbounded_channel::<String>();
@@ -704,6 +744,21 @@ pub fn install(app: &AppHandle) {
                 if !data::current(&db, id, session).await {
                     continue;
                 }
+            }
+            if let Some(value) = fields.remove("browserSetting") {
+                if fields.get("id").and_then(|id| id.as_str()).is_some()
+                    && let Ok(change) = serde_json::from_value::<BrowserSetting>(value)
+                {
+                    use tauri_specta::Event;
+                    match update_browser_setting(&db, change).await {
+                        Ok(()) => {
+                            let _ =
+                                crate::events::SettingsChangedEvent("websites".into()).emit(&app);
+                        }
+                        Err(error) => tracing::warn!(%error, "could not store browser setting"),
+                    }
+                }
+                continue;
             }
             if scripts::take_report(&app, &mut fields).await
                 || bookmarks::take_report(&app, &mut fields).await
@@ -755,6 +810,36 @@ pub fn install(app: &AppHandle) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn browser_defaults_and_independent_changes_survive_reopening() {
+        let prefs: WebsitePrefs = serde_json::from_str(r#"{"keepTabs":false}"#).unwrap();
+        assert!(prefs.video_download_gesture && prefs.next_tab_on_close);
+        assert!(!prefs.auto_add_websites);
+        let temp = tempfile::TempDir::new().unwrap();
+        let db = raygun_db::Db::open(&temp.path().join("raygun.db"))
+            .await
+            .unwrap();
+        crate::settings::update(&db, raygun_model::SettingChange::Websites(prefs))
+            .await
+            .unwrap();
+        for (key, value) in [
+            ("videoDownloadGesture", false),
+            ("nextTabOnClose", false),
+            ("autoAddWebsites", true),
+        ] {
+            let change =
+                serde_json::from_value(serde_json::json!({"key": key, "value": value})).unwrap();
+            update_browser_setting(&db, change).await.unwrap();
+        }
+        let saved = crate::settings::load(&db).await.unwrap().websites;
+        assert!(!saved.video_download_gesture && !saved.next_tab_on_close);
+        assert!(saved.auto_add_websites && saved.video_downloads);
+        assert!(!saved.keep_tabs);
+        assert!(
+            serde_json::from_str::<BrowserSetting>(r#"{"key":"blockAds","value":false}"#).is_err()
+        );
+    }
 
     #[test]
     fn addresses_are_completed_and_checked() {

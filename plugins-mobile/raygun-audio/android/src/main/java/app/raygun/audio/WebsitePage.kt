@@ -9,10 +9,8 @@ import android.os.SystemClock
 import android.text.TextUtils
 import android.util.Log
 import android.util.TypedValue
-import android.view.HapticFeedbackConstants
 import android.view.MotionEvent
 import android.view.View
-import android.view.ViewConfiguration
 import android.view.ViewGroup
 import android.webkit.WebView
 import android.widget.FrameLayout
@@ -25,7 +23,6 @@ import androidx.webkit.WebViewFeature
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
-import kotlin.math.hypot
 
 /** The page bridge's name in pages (`raygunBridge`), as the bridge script calls it. */
 internal const val BRIDGE_NAME = "raygunBridge"
@@ -47,8 +44,6 @@ private const val MAX_OFFERS = 20
 
 private const val MAX_ADDRESS = 2048
 
-/** How long after a long press's time a menu for a link or picture may still come up, ms. */
-private const val MENU_WAIT_MS = 150L
 private const val MAX_TEXT = 300
 
 private val OFFER_KINDS = setOf("video", "song", "playlist")
@@ -230,93 +225,6 @@ internal class PageWebView(context: Context) : WebView(context) {
     /** With the window out of sight: the page hears now how it stands, as [keepVisible] has it. */
     fun tellWindow() {
         if (windowShown != View.VISIBLE) super.onWindowVisibilityChanged(if (keepVisible) View.VISIBLE else windowShown)
-    }
-}
-
-/** The page and Chromium's separate full-screen view both get real Android touch events.
- * The page may identify a player, but only a stationary one-finger hold can open its sheet. */
-internal class VideoHold(private val view: View, private val cancelTouch: (MotionEvent) -> Unit) {
-    /** The moment the finger came down (`uptimeMillis`): true takes the press. */
-    var onHold: ((Long) -> Boolean)? = null
-
-    /** When the last finger came down. */
-    var downAt = 0L
-        private set
-
-    /** A menu came up for this press: it isn't a hold too. */
-    var menuShown = false
-    private var downX = 0f
-    private var downY = 0f
-    var taken = false
-        private set
-    private val slop = ViewConfiguration.get(view.context).scaledTouchSlop
-    private val held = Runnable {
-        if (taken || menuShown || !view.isShown || !view.hasWindowFocus() || onHold?.invoke(downAt) != true) return@Runnable
-        taken = true
-        val now = SystemClock.uptimeMillis()
-        val cancel = MotionEvent.obtain(downAt, now, MotionEvent.ACTION_CANCEL, downX, downY, 0)
-        cancelTouch(cancel)
-        cancel.recycle()
-        view.performHapticFeedback(HapticFeedbackConstants.LONG_PRESS)
-    }
-
-    // Native player controls can swallow a press and leave hitTestResult pointing at
-    // the last navigation link. Resolve only videos already known to this tab.
-    private val checkPlayer = Runnable {
-        val page = view as? PageWebView ?: return@Runnable
-        if (!page.isShown || page.width <= 0 || page.height <= 0) return@Runnable
-        val press = downAt
-        val x = downX / page.width
-        val y = downY / page.height
-        page.evaluateJavascript("window[Symbol.for('raygun.video.hit')]?.($x, $y)") { value ->
-            if (downAt == press && value != null && value.length in 2..8192) {
-                val point = runCatching { JSONObject(value) }.getOrNull()
-                if (point != null) page.page.videos.playerAt(press, point)
-            }
-        }
-    }
-
-    // Use Android's actual long-press timeout. Only a link or image needs extra time for
-    // WebView to build its context menu, where the video appears as an additional action.
-    private val timeout = Runnable {
-        if (menuShown || !view.isShown) return@Runnable
-        val page = view as? PageWebView ?: return@Runnable held.run()
-        val hit = page.hitTestResult
-        val waitForMenu = when (hit.type) {
-            WebView.HitTestResult.SRC_ANCHOR_TYPE ->
-                !page.page.videos.staleLink(hit.extra, page.url, downAt)
-            WebView.HitTestResult.IMAGE_TYPE, WebView.HitTestResult.SRC_IMAGE_ANCHOR_TYPE -> true
-            else -> false
-        }
-        if (waitForMenu) view.postDelayed(held, MENU_WAIT_MS) else held.run()
-    }
-
-    fun take(event: MotionEvent): Boolean {
-        when (event.actionMasked) {
-            MotionEvent.ACTION_DOWN -> {
-                cancel()
-                taken = false
-                menuShown = false
-                downAt = event.downTime
-                downX = event.x
-                downY = event.y
-                if (onHold != null) {
-                    if (view is PageWebView) view.handler?.postAtTime(checkPlayer, downAt + ViewConfiguration.getTapTimeout())
-                    view.handler?.postAtTime(timeout, downAt + ViewConfiguration.getLongPressTimeout())
-                }
-            }
-            MotionEvent.ACTION_MOVE ->
-                if (hypot(event.x - downX, event.y - downY) > slop) cancel()
-            else -> cancel()
-        }
-        // The rest of a press that was taken isn't the page's.
-        return taken
-    }
-
-    fun cancel() {
-        view.removeCallbacks(checkPlayer)
-        view.removeCallbacks(timeout)
-        view.removeCallbacks(held)
     }
 }
 

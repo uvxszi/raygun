@@ -637,6 +637,25 @@
       { capture: true, passive: true },
     );
   } else if (window.chrome && window.chrome.webview) {
+    // Until this frame hears from Raygun, leave the site's context menu available.
+    var videoMenu = false;
+    if (typeof window.chrome.webview.addEventListener === 'function') {
+      window.chrome.webview.addEventListener('message', function (event) {
+        var message = event.data;
+        if (
+          message &&
+          message.type === 'videoMenuState' &&
+          message.frame === FRAME &&
+          typeof message.enabled === 'boolean'
+        )
+          videoMenu = message.enabled;
+      });
+      function askMenu() {
+        post({ type: 'videoMenuReady' });
+      }
+      window.addEventListener('pageshow', askMenu);
+      askMenu();
+    }
     window.addEventListener(
       'contextmenu',
       function (event) {
@@ -656,6 +675,14 @@
           post({ type: 'imageMenu', video: picture });
           return;
         }
+        // A long press on a touchscreen can also fire contextmenu on desktop.
+        if (
+          !videoMenu ||
+          event.button !== 2 ||
+          event.pointerType === 'touch' ||
+          (target && target.closest && target.closest('a[href]'))
+        )
+          return;
         var found = at(event.clientX, event.clientY);
         if (!found || !found.video) return;
         var video = describe(found.video);
