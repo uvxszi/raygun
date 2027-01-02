@@ -51,6 +51,7 @@ import { PermissionPromptHost } from '../permissions/PermissionPrompt';
 import { useNotificationRoutes } from '../permissions/useNotificationRoutes';
 import { ContextMenuHost } from './ContextMenu';
 import { RevealHost } from './RevealHost';
+import { GetTheAppBanner } from './GetTheAppBanner';
 import { SafeStartNotice } from './SafeStartNotice';
 import { OpeningPage } from '../websites/OpeningPage';
 import { ToastHost } from './Toast';
@@ -216,6 +217,8 @@ export const AppShell: FC = () => {
             immersive={immersive}
           />
         )}
+        {/* Raygun on the web: download the app, which can use more sources and plugins. */}
+        {!immersive && <GetTheAppBanner />}
         {/* Under the full player nothing animates (styles.css `[data-covered]`). Clear of a
             cutout and a navigation bar at the sides (landscape); the readers keep their own. */}
         <div

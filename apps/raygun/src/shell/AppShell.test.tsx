@@ -23,6 +23,7 @@ describe('AppShell', () => {
     expect(home).toHaveTextContent('Home');
     expect(AppShellWrapper.activeTab).toHaveTextContent('Home');
     expect(screen.queryByTestId('mini-player')).not.toBeInTheDocument();
+    expect(screen.queryByTestId('get-the-app-banner')).not.toBeInTheDocument();
 
     AppShellWrapper.playing([makeItem('Intro')], 0);
     expect(await AppShellWrapper.miniPlayer.title).toHaveTextContent('Intro');

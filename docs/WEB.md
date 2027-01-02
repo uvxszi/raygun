@@ -14,6 +14,10 @@ pnpm --filter @raygun/app preview:pages  # serves dist-web: http://localhost:143
 The Tauri builds are unchanged: `vite.config.ts`, `index.html` and `src/main.tsx` stay theirs.
 `vite.pages.config.ts` extends that config and swaps the page's entry for `src/web/entry.tsx`.
 
+On the web, a bar under the desktop bar offers **Get the app**, which opens the latest GitHub
+release (`shell/GetTheAppBanner.tsx`). The note says the desktop app supports more sources and
+plugins than the web version. × hides the note in that browser and leaves the Get the app button.
+
 ## Why this shape
 
 Raygun's logic is Rust behind Tauri commands. Three ways to put it in a browser were weighed:

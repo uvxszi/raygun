@@ -42,6 +42,11 @@ describe('Raygun on the web', () => {
     const { core } = await renderApp('/');
     core.collections.createPlaylist('Road trip');
     expect(await screen.findByRole('heading', { name: 'Home' }, { timeout: 10_000 })).toBeVisible();
+    expect(await screen.findByTestId('get-the-app-banner')).toBeVisible();
+    expect(screen.getByRole('link', { name: 'Get the app' })).toHaveAttribute(
+      'href',
+      'https://github.com/uvxszi/raygun/releases/latest',
+    );
     // Quick access lists the playlist the core holds.
     expect(
       await screen.findAllByText('Road trip', undefined, { timeout: 10_000 }),
