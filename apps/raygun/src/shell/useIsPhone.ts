@@ -1,4 +1,5 @@
 import { usePlatform } from '../lib/usePlatform';
+import { useMediaQuery } from './useWideScreen';
 
 /** Android's line between phones and tablets: a smallest side of 600 dp. */
 const TABLET_DP = 600;
@@ -19,6 +20,8 @@ const smallestSide = () =>
  */
 export const useIsPhone = () => {
   const platform = usePlatform();
+  const compact = useMediaQuery('(max-width: 767px), (pointer: coarse) and (max-height: 599px)');
+  if (platform === 'web') return compact;
   if (platform !== 'android' && platform !== 'ios') return false;
   const side = smallestSide();
   return side > 0 && side < TABLET_DP;

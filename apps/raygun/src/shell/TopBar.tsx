@@ -95,7 +95,7 @@ export const TopBar: FC<TopBarProps> = ({
               <ArrowLeft aria-hidden size={22} />
             </button>
           )}
-          <div className={`flex min-w-[min(7rem,35%)] flex-1 flex-col ${back ? 'px-1' : 'px-2'}`}>
+          <div className={`flex min-w-[min(5.5rem,27%)] flex-1 flex-col ${back ? 'px-1' : 'px-2'}`}>
             <span className="flex min-w-0 items-center gap-2">
               <Title
                 className={
@@ -117,7 +117,7 @@ export const TopBar: FC<TopBarProps> = ({
       <OfflineBadge phoneOnly className="mx-1" />
       {/* At large sizes the actions narrow a little (their icons don't) before the title gives
           way: it keeps room for a word or two. */}
-      {actions && <div className="flex min-w-0 items-center">{actions}</div>}
+      {actions && <div className="toolbar-actions flex min-w-0 items-center">{actions}</div>}
     </header>
   );
 };

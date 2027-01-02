@@ -749,7 +749,7 @@ const Controls: FC<ControlsProps> = ({ item, spoken, onScrub, compact = false, t
         )}
         {/* The names keep room for a few words: at large sizes the song's buttons go under them. */}
         <div className="flex w-full flex-wrap items-center justify-end gap-1">
-          <div className="title-gap flex min-w-[min(9rem,100%)] flex-1 flex-col">
+          <div className="title-gap flex min-w-[min(6rem,100%)] flex-1 flex-col">
             {wide && (
               <span className="flex w-full min-w-0 items-center gap-2">
                 <Marquee
@@ -807,11 +807,13 @@ const Controls: FC<ControlsProps> = ({ item, spoken, onScrub, compact = false, t
             )}
             {error && <SourceIssue>{error}</SourceIssue>}
           </div>
-          {/* A phone's devices, left of the lyrics' toggle. */}
-          {toggle && <ConnectButton />}
-          {toggle}
-          {item && !spoken && <FavoriteButton item={item} download />}
-          {item && <MoreButton item={item} spoken={spoken} />}
+          {/* On a narrow screen move the controls together below the artist. */}
+          <div className="flex max-w-full flex-wrap items-center justify-end gap-1">
+            {toggle && <ConnectButton />}
+            {toggle}
+            {item && !spoken && <FavoriteButton item={item} download />}
+            {item && <MoreButton item={item} spoken={spoken} />}
+          </div>
         </div>
       </div>
 

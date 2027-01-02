@@ -6,7 +6,7 @@ import { useTranslation } from 'react-i18next';
 import { useNavTabs } from './navTabs';
 import { RailPins } from './RailPins';
 import { ResizeHandle } from './ResizeHandle';
-import { useIsDesktop } from './useIsDesktop';
+import { useDesktopLayout } from './useIsDesktop';
 import { usePanelSizes } from './usePanelSizes';
 import { useSideRail } from './useWideScreen';
 
@@ -33,7 +33,7 @@ export const SideRail: FC = () => {
   const { panels, save } = usePanelSizes();
   const [dragging, setDragging] = useState<number | null>(null);
   // On desktop the rail stays at every window size (M46.9): below `lg` it shows covers only.
-  const desktop = useIsDesktop();
+  const desktop = useDesktopLayout();
   const roomy = useSideRail();
   const squeezed = desktop && !roomy && dragging === null;
   const width = squeezed ? RAIL_MIN : (dragging ?? (panels.railWidth || RAIL_DEFAULT));
@@ -84,7 +84,11 @@ export const SideRail: FC = () => {
         <span
           className={`text-primary flex items-center gap-2 pt-2 pb-4 text-2xl font-black tracking-tight ${narrow ? 'justify-center' : 'px-2'}`}
         >
-          <img src={`${import.meta.env.BASE_URL}icon.svg`} alt="" className="size-9 shrink-0" />
+          <img
+            src={`${import.meta.env.BASE_URL}icon.svg`}
+            alt=""
+            className="size-9 shrink-0 scale-125"
+          />
           {!narrow && 'Raygun'}
         </span>
         <div

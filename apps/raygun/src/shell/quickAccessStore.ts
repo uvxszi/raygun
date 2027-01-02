@@ -1,6 +1,6 @@
 import { create } from 'zustand';
 
-import { useIsDesktop } from './useIsDesktop';
+import { useDesktopLayout } from './useIsDesktop';
 import { useSideRail } from './useWideScreen';
 
 /** Whether the phone's quick access drawer (the sidebar's pins) is open. */
@@ -16,7 +16,7 @@ export const useQuickAccessStore = create<QuickAccessState>((set) => ({
 
 /** Quick access needs the drawer where there's no sidebar: phones and narrow tablets. */
 export const useQuickAccessShown = () => {
-  const desktop = useIsDesktop();
+  const desktop = useDesktopLayout();
   const sideRail = useSideRail();
   return !desktop && !sideRail;
 };

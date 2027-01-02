@@ -6,7 +6,7 @@ import { useTranslation } from 'react-i18next';
 
 import { PrefChoice, PrefGroup, PrefSwitch } from '../settings/prefs';
 import { useSettings, useUpdateSetting } from '../settings/useSettings';
-import { useIsDesktop } from '../shell/useIsDesktop';
+import { useDesktopLayout } from '../shell/useIsDesktop';
 import { SAVER_DEFAULTS, withDefaults } from './dataSaver';
 import { useNetworkStatus, useOfflineMode } from './useNetworkMode';
 
@@ -67,7 +67,7 @@ type OfflineBadgeProps = {
 export const OfflineBadge: FC<OfflineBadgeProps> = ({ labelled, phoneOnly, className = '' }) => {
   const { t } = useTranslation();
   const offline = useOfflineMode();
-  const desktop = useIsDesktop();
+  const desktop = useDesktopLayout();
   if (!offline.on || (phoneOnly && desktop)) return null;
   return (
     <button

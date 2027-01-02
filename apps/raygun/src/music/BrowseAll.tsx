@@ -88,7 +88,7 @@ export const BrowseTile: FC<TileProps> = ({
       style={{ backgroundColor: tileColor(title) }}
       className="relative block aspect-[16/10] overflow-hidden rounded-lg p-3 text-white transition hover:brightness-110 sm:p-4"
     >
-      <span className="relative z-10 block max-w-[70%] text-lg leading-tight font-bold break-words sm:text-xl">
+      <span className="relative z-10 block text-base leading-tight font-bold wrap-anywhere min-[360px]:text-lg sm:text-xl">
         {title}
       </span>
       {image ? (

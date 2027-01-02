@@ -42,7 +42,7 @@ export const ContinuePickBar: FC<{
       type="button"
       disabled={run.isPending}
       onClick={onClick}
-      className="hover:bg-background flex shrink-0 items-center gap-2 rounded-full px-3 py-2 text-sm font-medium disabled:opacity-50"
+      className="hover:bg-background flex max-w-full shrink-0 items-center gap-2 rounded-full px-3 py-2 text-sm font-medium wrap-anywhere disabled:opacity-50 pointer-coarse:min-h-11"
     >
       <Icon aria-hidden size={16} />
       {text}
@@ -60,11 +60,11 @@ export const ContinuePickBar: FC<{
           aria-label={asking.confirm}
           className="flex flex-wrap items-center justify-end gap-2 px-2 py-1"
         >
-          <p className="min-w-0 flex-1 text-sm">{asking.confirm}</p>
+          <p className="min-w-0 flex-[1_1_14rem] text-sm wrap-anywhere">{asking.confirm}</p>
           <button
             type="button"
             onClick={() => setAsking(null)}
-            className="hover:bg-background rounded-full px-3 py-1.5 text-sm"
+            className="hover:bg-background rounded-full px-3 py-1.5 text-sm wrap-anywhere pointer-coarse:min-h-11"
           >
             {t('collections.cancel')}
           </button>
@@ -73,7 +73,7 @@ export const ContinuePickBar: FC<{
             autoFocus
             disabled={run.isPending}
             onClick={() => run.mutate(asking)}
-            className="bg-primary text-background rounded-full px-4 py-1.5 text-sm font-semibold disabled:opacity-60"
+            className="bg-primary text-background rounded-full px-4 py-1.5 text-sm font-semibold wrap-anywhere disabled:opacity-60 pointer-coarse:min-h-11"
           >
             {asking.label}
           </button>
@@ -94,7 +94,7 @@ export const ContinuePickBar: FC<{
           </span>
           <div
             ref={scroller}
-            className={`flex min-w-0 no-scrollbar overflow-x-auto ${actions.length === 1 ? 'flex-auto flex-wrap' : 'flex-1'}`}
+            className={`flex min-w-0 no-scrollbar flex-[1_1_16rem] overflow-x-auto overscroll-x-contain ${actions.length === 1 ? 'flex-wrap' : ''}`}
           >
             {!allPicked && button(t('watch.selectAllShown'), CheckCheck, onSelectAll)}
             {actions.map((action) =>

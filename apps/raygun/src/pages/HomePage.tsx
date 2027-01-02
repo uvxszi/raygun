@@ -1,11 +1,12 @@
 import { Link } from '@tanstack/react-router';
-import { BookAudio, Compass, LayoutList, Library, Mic2, Search, X } from 'lucide-react';
+import { BookAudio, Compass, Files, LayoutList, Library, Mic2, Search, X } from 'lucide-react';
 import type { FC, ReactNode } from 'react';
 import { useTranslation } from 'react-i18next';
 
 import { HOME_HISTORY_LIMIT, useHistory } from '../collections/useCollections';
 
 import { useHasProvider } from '../extensions/useExtensions';
+import { isWebBuild } from '../lib/webBuild';
 import { useMangaLibrary } from '../manga/useManga';
 import { useLayout, useSaveLayout } from '../layout/useLayout';
 import { useMixCardMenu } from '../music/cardMenus';
@@ -43,6 +44,7 @@ import { MascotButton } from '../shell/MascotButton';
 import { SmartChipsButton } from '../shell/SmartChipsButton';
 import { OverflowMenu } from '../shell/OverflowMenu';
 import { showToast } from '../shell/toastStore';
+import { GetTheAppBanner } from '../shell/GetTheAppBanner';
 import { useIsDesktop } from '../shell/useIsDesktop';
 import { QuickAccessButton } from '../shell/QuickAccessButton';
 import { TopBar, TopBarAction } from '../shell/TopBar';
@@ -53,15 +55,20 @@ import { useContinueWatching } from '../watch/useWatch';
 
 type SectionProps = { id: string };
 
-const StartChip: FC<{ to: string; search?: Record<string, unknown>; children: ReactNode }> = ({
-  to,
-  search,
-  children,
-}) => (
+const StartChip: FC<{
+  to: string;
+  search?: Record<string, unknown>;
+  primary?: boolean;
+  children: ReactNode;
+}> = ({ to, search, primary, children }) => (
   <Link
     to={to}
     search={search as never}
-    className="bg-background hover:bg-background/70 flex items-center gap-2 rounded-full px-4 py-2.5 text-sm font-medium"
+    className={`flex min-h-11 min-w-0 items-center justify-center gap-2 rounded-full px-3 py-2 text-center text-sm wrap-anywhere @md:px-4 [&>svg]:shrink-0 ${
+      primary
+        ? 'bg-primary text-background font-semibold [&:nth-last-child(odd)]:col-span-full'
+        : 'bg-background hover:bg-background/70 font-medium'
+    }`}
   >
     {children}
   </Link>
@@ -82,7 +89,7 @@ const GetStarted: FC = () => {
     <section
       aria-label={t('home.startTitle')}
       data-testid="get-started"
-      className="bg-surface relative flex flex-col gap-3 rounded-3xl px-5 py-5"
+      className={`bg-surface @container relative flex flex-col gap-3 rounded-3xl p-4 sm:p-5 ${isWebBuild() ? 'from-primary/10 bg-linear-to-br to-transparent ring-1 ring-inset ring-primary/10' : ''}`}
     >
       <button
         type="button"
@@ -97,21 +104,26 @@ const GetStarted: FC = () => {
             ),
           )
         }
-        className="text-muted hover:text-foreground hover:bg-background absolute top-3 right-3 grid size-9 place-items-center rounded-full"
+        className="text-muted hover:text-foreground hover:bg-background absolute end-2 top-2 grid size-11 place-items-center rounded-full"
       >
         <X aria-hidden size={18} />
       </button>
-      <h2 className="pr-10 text-lg font-semibold">{t('home.startTitle')}</h2>
+      <div className="flex items-center gap-3 pe-10">
+        <h2 className="text-lg font-semibold wrap-anywhere">{t('home.startTitle')}</h2>
+        {isWebBuild() && (
+          <img
+            src={`${import.meta.env.BASE_URL}signal.svg`}
+            alt=""
+            className="ms-auto h-7 w-2/5 max-w-72 shrink-0 object-fill opacity-80"
+          />
+        )}
+      </div>
       <StartPicks />
-      <div className="flex flex-wrap gap-2">
-        <Link
-          to="/browse"
-          search={{ tab: 'search' }}
-          className="bg-primary text-background flex items-center gap-2 rounded-full px-4 py-2.5 text-sm font-semibold"
-        >
+      <div className="grid grid-cols-1 gap-2 @min-[15rem]:grid-cols-2 @md:flex @md:flex-wrap">
+        <StartChip to="/browse" search={{ tab: 'search' }} primary>
           <Search aria-hidden size={16} />
           {t('search.title')}
-        </Link>
+        </StartChip>
         <StartChip to="/browse" search={{ tab: 'discover' }}>
           <Compass aria-hidden size={16} />
           {t('discover.title')}
@@ -132,6 +144,12 @@ const GetStarted: FC = () => {
           <Library aria-hidden size={16} />
           {t('library.title')}
         </StartChip>
+        {isWebBuild() && (
+          <StartChip to="/local-files">
+            <Files aria-hidden size={16} />
+            {t('localFiles.title')}
+          </StartChip>
+        )}
       </div>
     </section>
   );
@@ -261,11 +279,16 @@ export const HomePage: FC = () => {
     !manga.data?.some((entry) => entry.lastReadAt !== null) &&
     !novels.data?.some((entry) => entry.lastReadAt !== null);
   return (
-    <section data-testid="home-page" className="flex flex-col gap-7">
+    <section
+      data-testid="home-page"
+      data-browser-home={isWebBuild() ? '' : undefined}
+      className="flex min-w-0 flex-col [&>:not(:first-child):not(:empty)]:mt-4 sm:[&>:not(:first-child):not(:empty)]:mt-7"
+    >
       <TopBar
         title={t('home.heading')}
         actions={
           <>
+            <GetTheAppBanner />
             {/* The desktop bar has its own (M46.24). */}
             {!desktop && (
               <>

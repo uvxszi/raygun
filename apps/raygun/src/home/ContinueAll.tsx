@@ -76,7 +76,7 @@ export function ContinueAll({ items }: { items: Choice[] }) {
       menu={(lines) => withSelectAll(lines, t, allPicked ? null : picks.selectAll)}
     >
       <div
-        className="no-scrollbar mb-1 flex gap-1 overflow-x-auto"
+        className="no-scrollbar mb-1 flex gap-1.5 overflow-x-auto overscroll-x-contain"
         role="group"
         aria-label={t('home.mix.filter')}
       >
@@ -86,7 +86,7 @@ export function ContinueAll({ items }: { items: Choice[] }) {
             type="button"
             aria-pressed={filter === option}
             onClick={() => setKind(option)}
-            className="bg-surface aria-pressed:bg-primary aria-pressed:text-background shrink-0 rounded-full px-3 py-1.5 text-xs font-medium"
+            className="bg-surface aria-pressed:bg-primary aria-pressed:text-background shrink-0 rounded-full px-3 py-1.5 text-xs font-medium pointer-coarse:min-h-11 pointer-coarse:text-sm"
           >
             {t(`home.mix.${option}`)}
           </button>
@@ -96,12 +96,12 @@ export function ContinueAll({ items }: { items: Choice[] }) {
         {list.map((item) => {
           const { page } = item;
           return (
-            <li key={item.key} className="w-36 shrink-0 sm:w-40">
+            <li key={item.key} className="w-[clamp(7.5rem,45%,9rem)] shrink-0 sm:w-40">
               <PickTarget
                 pick={picks.state(item.key)}
                 label={t('bulk.pick', { name: item.title })}
                 testId="continue-all-card"
-                className="hover:bg-surface"
+                className="ring-inset not-data-selected:hover:bg-surface"
                 circleClassName="absolute top-3.5 left-3.5"
               >
                 {typeof page === 'function' ? (

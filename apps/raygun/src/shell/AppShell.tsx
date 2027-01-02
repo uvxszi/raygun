@@ -51,7 +51,6 @@ import { PermissionPromptHost } from '../permissions/PermissionPrompt';
 import { useNotificationRoutes } from '../permissions/useNotificationRoutes';
 import { ContextMenuHost } from './ContextMenu';
 import { RevealHost } from './RevealHost';
-import { GetTheAppBanner } from './GetTheAppBanner';
 import { SafeStartNotice } from './SafeStartNotice';
 import { OpeningPage } from '../websites/OpeningPage';
 import { ToastHost } from './Toast';
@@ -61,7 +60,7 @@ import { NAV_TABS } from './navTabs';
 import { toggleWindowFullscreen } from './useWindowFullscreen';
 import { SideRail } from './SideRail';
 import { QuickAccessDrawer } from './QuickAccessDrawer';
-import { useIsDesktop } from './useIsDesktop';
+import { useDesktopLayout } from './useIsDesktop';
 import { useIsPhone } from './useIsPhone';
 import { useLiveInvalidation } from './useLiveInvalidation';
 import { useOpenWithProblems } from './useOpenWithProblems';
@@ -145,7 +144,7 @@ export const AppShell: FC = () => {
   const startOpen = useStartScreen(settings.data?.startScreen);
   useSettingsEvents();
   useSyncLanguage(settings.data?.language);
-  const desktop = useIsDesktop();
+  const desktop = useDesktopLayout();
   const { fullscreen } = useWindowState();
   useApplyWindow(desktop, settings.data?.windowFrame);
   // Sizes from the screen, then Interface size and Text size (M46.48); the device's own font.
@@ -217,8 +216,6 @@ export const AppShell: FC = () => {
             immersive={immersive}
           />
         )}
-        {/* Raygun on the web: download the app, which can use more sources and plugins. */}
-        {!immersive && <GetTheAppBanner />}
         {/* Under the full player nothing animates (styles.css `[data-covered]`). Clear of a
             cutout and a navigation bar at the sides (landscape); the readers keep their own. */}
         <div

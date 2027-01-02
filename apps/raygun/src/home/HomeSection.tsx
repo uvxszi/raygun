@@ -1,4 +1,5 @@
 import { Link } from '@tanstack/react-router';
+import { ChevronRight } from 'lucide-react';
 import type { FC, ReactNode } from 'react';
 import { useTranslation } from 'react-i18next';
 
@@ -45,36 +46,41 @@ export const HomeSection: FC<HomeSectionProps> = ({
       aria-label={title}
       data-testid={testId}
       data-home-section={id}
-      className="group/section flex flex-col gap-1"
+      className="group/section flex min-w-0 flex-col gap-1"
     >
-      <div className="flex min-h-9 items-center gap-3">
-        <h2 className="min-w-0 truncate text-lg font-semibold">
-          {all ? (
-            <Link to={all.to} search={all.search as never} className="hover:underline">
-              {title}
-            </Link>
-          ) : (
-            title
+      <div className="@container flex min-h-9 items-center gap-2">
+        <div className="flex min-w-0 flex-col @md:flex-row @md:items-baseline @md:gap-3">
+          <h2 className="min-w-0 text-lg leading-tight font-semibold wrap-anywhere">
+            {all ? (
+              <Link to={all.to} search={all.search as never} className="hover:underline">
+                {title}
+              </Link>
+            ) : (
+              title
+            )}
+          </h2>
+          {source && (
+            <span className="text-muted min-w-0 shrink-[3] truncate text-xs">{source}</span>
           )}
-        </h2>
-        {source && <span className="text-muted min-w-0 shrink-[3] truncate text-xs">{source}</span>}
-        <span className="ml-auto flex shrink-0 items-center gap-1">
+        </div>
+        <span className="ms-auto flex shrink-0 items-center @sm:gap-1">
           {extra}
           {all && (
             <Link
               to={all.to}
               search={all.search as never}
               aria-label={t('home.showAllOf', { name: title })}
-              className="text-muted hover:text-foreground px-1 text-sm font-semibold"
+              className="text-muted hover:text-foreground grid min-h-11 min-w-11 place-items-center rounded-full px-1 text-sm font-semibold"
             >
-              {t('discover.seeAll')}
+              <span className="hidden @sm:inline">{t('discover.seeAll')}</span>
+              <ChevronRight aria-hidden size={20} className="@sm:hidden rtl:rotate-180" />
             </Link>
           )}
           <MenuButton
             horizontal
             label={t('menu.more', { name: title })}
             items={() => (menu ? menu(rowMenu(id, title)) : rowMenu(id, title))}
-            className="text-muted hover:text-foreground hover:bg-surface grid size-8 place-items-center rounded-full focus-visible:opacity-100 group-hover/section:opacity-100 [@media(hover:hover)]:opacity-0"
+            className="text-muted hover:text-foreground hover:bg-surface grid size-11 place-items-center rounded-full focus-visible:opacity-100 group-hover/section:opacity-100 pointer-fine:size-8 [@media(hover:hover)]:opacity-0"
           />
         </span>
       </div>

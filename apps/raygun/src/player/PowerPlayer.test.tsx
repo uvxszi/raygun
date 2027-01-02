@@ -28,8 +28,11 @@ describe('Playing like a power user', () => {
     delete (window as { matchMedia?: unknown }).matchMedia;
   });
 
-  it('plays from the keyboard, and lists the shortcuts', async () => {
+  it('plays from the keyboard, and lists the shortcuts', async ({ onTestFinished }) => {
     await AppShellWrapper.mount();
+    // Keep the playhead at 65 s even if a busy runner takes a full tick to draw the bar.
+    const clock = vi.spyOn(performance, 'now').mockReturnValue(performance.now());
+    onTestFinished(() => clock.mockRestore());
     AppShellWrapper.playing(QUEUE, 0);
     await AppShellWrapper.miniPlayer.title;
     const page = screen.getByTestId('page-content');

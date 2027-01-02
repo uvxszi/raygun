@@ -4,7 +4,7 @@ import userEvent from '@testing-library/user-event';
 import { markWebBuild } from '../lib/webBuild';
 import { seedBindings } from '../test/bindingsMock';
 import { renderWithProviders } from '../test/renderWithProviders';
-import { GetTheAppBanner } from './GetTheAppBanner';
+import { GetTheAppBanner, GetTheAppLink } from './GetTheAppBanner';
 
 vi.mock('@raygun/bindings', async () => (await import('../test/bindingsMock')).bindingsMock);
 
@@ -33,24 +33,24 @@ describe('Get the app', () => {
   it('offers the latest release on the web, with a note about sources and plugins', () => {
     markWebBuild();
     renderWithProviders(<GetTheAppBanner />);
-    expect(screen.getByTestId('get-the-app-banner')).toHaveTextContent(
-      'The desktop app supports more sources and plugins than this web version.',
-    );
     const link = screen.getByRole('link', { name: 'Get the app' });
+    expect(link).toHaveAttribute('title', 'Get more sources and plugins in the app.');
     expect(link).toHaveAttribute('href', APP_RELEASES_URL);
     expect(link).toHaveAttribute('target', '_blank');
     expect(link).toHaveAttribute('rel', 'noopener noreferrer');
   });
 
-  it('hides the note after × and keeps Get the app', async () => {
+  it('removes the whole shortcut across visits while keeping the link in More', async () => {
     markWebBuild();
     const user = userEvent.setup();
-    renderWithProviders(<GetTheAppBanner />);
-    expect(screen.getByText(/desktop app supports more sources/)).toBeInTheDocument();
-
+    const home = renderWithProviders(<GetTheAppBanner />);
     await user.click(screen.getByRole('button', { name: 'Hide the download note' }));
-    expect(screen.queryByText(/desktop app supports more sources/)).not.toBeInTheDocument();
-    expect(screen.getByRole('link', { name: 'Get the app' })).toHaveAttribute(
+    expect(screen.queryByTestId('get-the-app-banner')).not.toBeInTheDocument();
+    home.unmount();
+    renderWithProviders(<GetTheAppBanner />);
+    expect(screen.queryByRole('link')).not.toBeInTheDocument();
+    renderWithProviders(<GetTheAppLink />);
+    expect(screen.getByRole('link', { name: /Get the app/ })).toHaveAttribute(
       'href',
       APP_RELEASES_URL,
     );

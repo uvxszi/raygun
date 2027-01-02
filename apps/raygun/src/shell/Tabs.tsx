@@ -1,7 +1,7 @@
 import { Link } from '@tanstack/react-router';
 import type { FC } from 'react';
 
-import { useDragScroll } from './useDragScroll';
+import { useTabScroll } from './useTabScroll';
 
 export type TabItem = {
   id: string;
@@ -18,7 +18,7 @@ export const Tabs: FC<{ label: string; items: TabItem[]; active: string }> = ({
   items,
   active,
 }) => {
-  const row = useDragScroll<HTMLElement>();
+  const row = useTabScroll(active);
   return (
     <nav
       ref={row}

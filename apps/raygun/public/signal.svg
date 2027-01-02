@@ -1,0 +1,11 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 300 32" preserveAspectRatio="none">
+  <defs>
+    <linearGradient id="signal">
+      <stop stop-color="#ff315d"/>
+      <stop offset=".45" stop-color="#ae6ad9"/>
+      <stop offset=".8" stop-color="#0c9fbe"/>
+      <stop offset="1" stop-color="#13bca2"/>
+    </linearGradient>
+  </defs>
+  <path stroke="url(#signal)" stroke-width="2.8" stroke-linecap="round" d="M2 15.5v1 M7 15v2 M12 15v2 M17 14v4 M22 14.5v3 M27 13v6 M32 11v10 M37 13v6 M42 13.5v5 M47 15v2 M52 14v4 M57 14.5v3 M62 12.5v7 M67 13.5v5 M72 14v4 M77 11v10 M82 9v14 M87 6v20 M92 4.5v23 M97 10.5v11 M102 12v8 M107 8v16 M112 12.5v7 M117 13.5v5 M122 14v4 M127 15v2 M132 15.5v1 M137 14v4 M142 12v8 M147 10.5v11 M152 7v18 M157 6v20 M162 10v12 M167 12v8 M172 10.5v11 M177 13.5v5 M182 11.5v9 M187 9.5v13 M192 5v22 M197 2v28 M202 7.5v17 M207 7v18 M212 10v12 M217 10.5v11 M222 12v8 M227 14v4 M232 12v8 M237 14v4 M242 15v2 M247 15.5v1 M252 15v2 M257 14v4 M262 13v6 M267 14.5v3 M272 12.5v7 M277 10.5v11 M282 13v6 M287 12.5v7 M292 15v2 M297 15.5v1"/>
+</svg>

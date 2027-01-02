@@ -1,7 +1,7 @@
 import type { PlaylistSummary, QuickAccessItem, Website } from '@raygun/bindings';
 import { Link } from '@tanstack/react-router';
-import { ArrowDown, Folder, Heart, Pin } from 'lucide-react';
-import type { FC, ReactNode } from 'react';
+import { Pin } from 'lucide-react';
+import type { FC } from 'react';
 import { useTranslation } from 'react-i18next';
 
 import { playCollection, fromSavedTrack, useFavorites } from '../collections/useCollections';
@@ -24,24 +24,6 @@ const HOME_SHOWN = 40;
 /** The latest favorite songs shown under them. */
 const FAVORITES_SHOWN = 12;
 
-const CARD = 'bg-surface flex w-32 flex-col gap-2 rounded-xl p-2 text-left text-sm';
-
-/** Favorites, Downloaded and Local files: their colour and icon, as large as a cover. */
-const FIXED_ART: Record<string, { colour: string; icon: ReactNode }> = {
-  favorites: {
-    colour: 'bg-primary/15 text-primary',
-    icon: <Heart aria-hidden size={32} fill="currentColor" />,
-  },
-  downloaded: {
-    colour: 'bg-sky-500/20 text-sky-500',
-    icon: <ArrowDown aria-hidden size={32} strokeWidth={3} />,
-  },
-  localFiles: {
-    colour: 'bg-emerald-500/20 text-emerald-500',
-    icon: <Folder aria-hidden size={30} fill="currentColor" />,
-  },
-};
-
 /**
  * One quick access item as a card: its cover (the fixed blocks' colours, a playlist's mosaic, a
  * site's icon), its name and what it is, and ⋮ with the same menu as in quick access. A site
@@ -50,11 +32,12 @@ const FIXED_ART: Record<string, { colour: string; icon: ReactNode }> = {
 const QuickAccessCard: FC<{
   item: QuickAccessItem;
   name: string;
+  single: boolean;
   playlist?: PlaylistSummary;
   website?: Website;
   menu: () => MenuItem[];
   onOpenSite: (id: string) => void;
-}> = ({ item, name, playlist, website, menu, onOpenSite }) => {
+}> = ({ item, name, single, playlist, website, menu, onOpenSite }) => {
   const { t, i18n } = useTranslation();
   // What it is (Album, Playlist…); the fixed blocks say it with their name.
   const kindKey = `home.played.${item.kind}`;
@@ -63,17 +46,18 @@ const QuickAccessCard: FC<{
   const label = [name, kind, item.pinned ? t('quickAccess.pinned') : '']
     .filter(Boolean)
     .join(' · ');
-  const fixed = FIXED_ART[item.kind];
+  const card = `bg-surface flex gap-2 rounded-xl p-2 text-start text-sm ${
+    single ? 'w-full items-center pe-14' : 'w-32 flex-col'
+  }`;
   const content = (
     <>
-      {fixed ? (
-        <span className={`grid aspect-square w-full place-items-center rounded-lg ${fixed.colour}`}>
-          {fixed.icon}
-        </span>
-      ) : (
-        // As quick access draws it (a round artist, a playlist's mosaic), as large as a cover.
-        <PinArt pin={item} playlist={playlist} website={website} className="aspect-square w-full" />
-      )}
+      <PinArt
+        pin={item}
+        playlist={playlist}
+        website={website}
+        className={single ? 'size-12' : 'aspect-square w-full'}
+        iconSize={single ? 22 : 32}
+      />
       <span className="flex min-w-0 flex-col gap-0.5">
         <span className="flex min-w-0 items-center gap-1">
           <span className="truncate font-medium">{name}</span>
@@ -84,19 +68,27 @@ const QuickAccessCard: FC<{
     </>
   );
   return (
-    <li data-testid="quick-access-card" className="relative shrink-0">
-      <CardMenu label={t('menu.options', { name })} items={menu} className={CARD_MENU_BESIDE} />
+    <li data-testid="quick-access-card" className="relative shrink-0 only:w-full only:max-w-sm">
+      <CardMenu
+        label={t('menu.options', { name })}
+        items={menu}
+        className={
+          single
+            ? 'text-muted hover:text-foreground absolute top-1/2 end-2 grid size-11 -translate-y-1/2 place-items-center rounded-full'
+            : CARD_MENU_BESIDE
+        }
+      />
       {item.kind === 'website' && item.search.site ? (
         <button
           type="button"
           aria-label={label}
           onClick={() => onOpenSite(item.search.site ?? '')}
-          className={CARD}
+          className={card}
         >
           {content}
         </button>
       ) : (
-        <Link to={item.to} search={item.search as never} aria-label={label} className={CARD}>
+        <Link to={item.to} search={item.search as never} aria-label={label} className={card}>
           {content}
         </Link>
       )}
@@ -124,13 +116,15 @@ const LatestFavorites: FC<{ favorites: ReturnType<typeof useLatestFavorites> }> 
   if (latest.length === 0) return null;
   return (
     <>
-      <div className="mt-2 flex items-center gap-3">
-        <h3 className="text-muted text-sm font-semibold">{t('home.latestFavorites')}</h3>
+      <div className="flex items-center gap-3">
+        <h3 className="text-muted text-sm font-semibold wrap-anywhere">
+          {t('home.latestFavorites')}
+        </h3>
         <Link
           to="/library"
           search={{ view: 'favorites' }}
           aria-label={t('home.showAllOf', { name: t('home.latestFavorites') })}
-          className="text-muted hover:text-foreground ml-auto px-1 text-sm font-semibold"
+          className="text-muted hover:text-foreground ms-auto grid min-h-11 place-items-center px-1 text-end text-sm font-semibold wrap-anywhere"
         >
           {t('discover.seeAll')}
         </Link>
@@ -202,6 +196,7 @@ export const QuickAccessSection: FC<{ id: string }> = ({ id }) => {
                 <QuickAccessCard
                   key={pageKey(item)}
                   item={item}
+                  single={items.length === 1}
                   name={quick.nameOf(item)}
                   playlist={quick.playlistOf(item)}
                   website={quick.siteOf(item)}

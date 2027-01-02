@@ -3,7 +3,7 @@ import type { FC } from 'react';
 import { useTranslation } from 'react-i18next';
 
 import { useLayout } from '../layout/useLayout';
-import { useDragScroll } from '../shell/useDragScroll';
+import { useTabScroll } from '../shell/useTabScroll';
 import { isLibraryView } from './views';
 import type { LibraryView } from './views';
 
@@ -15,7 +15,7 @@ export const AudioViewChips: FC<{ view: LibraryView }> = ({ view }) => {
     .audioViews.filter((item) => item.visible || item.id === view)
     .map((item) => item.id)
     .filter(isLibraryView);
-  const row = useDragScroll<HTMLElement>();
+  const row = useTabScroll(view);
   return (
     <nav
       ref={row}

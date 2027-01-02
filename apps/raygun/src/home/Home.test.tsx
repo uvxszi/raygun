@@ -366,4 +366,19 @@ describe('Home', () => {
       ).toEqual(['Search', 'Browse all', 'Audiobooks', 'Library']),
     );
   });
+
+  it('offers the local file importer on the web even without any sources', async () => {
+    vi.stubGlobal('__RAYGUN_WEB__', true);
+    try {
+      commands.extensionsList.mockResolvedValue(ok([]));
+      await AppShellWrapper.mount('/');
+      const start = await screen.findByRole('region', { name: 'Get started' });
+      expect(within(start).getByRole('link', { name: 'Local files' })).toHaveAttribute(
+        'href',
+        '/local-files',
+      );
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
 });

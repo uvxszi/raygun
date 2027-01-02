@@ -17,6 +17,7 @@ import { useLayout } from '../layout/useLayout';
 import { OfflineRow } from '../network/OfflineSwitch';
 import { IncognitoRow } from '../privacy/IncognitoSwitch';
 import { PrefLink } from '../settings/prefs';
+import { GetTheAppLink } from '../shell/GetTheAppBanner';
 import { useNavTabs } from '../shell/navTabs';
 import { NeedsApp } from '../shell/NeedsApp';
 import { OverflowMenu } from '../shell/OverflowMenu';
@@ -85,6 +86,7 @@ export const MorePage: FC = () => {
           />
         }
       />
+      <GetTheAppLink />
       <IncognitoRow />
       {/* Offline mode and Data Saver steer the app's network stack (docs/WEB.md). */}
       <NeedsApp hide>

@@ -12,7 +12,7 @@ import { ArtistLinks } from '../music/ArtistLinks';
 import { tidyCredit } from '../music/artists';
 import { TrackTagChips } from '../music/TrackTagChips';
 import { ResizeHandle } from '../shell/ResizeHandle';
-import { useIsDesktop } from '../shell/useIsDesktop';
+import { useDesktopLayout } from '../shell/useIsDesktop';
 import { usePanelSizes } from '../shell/usePanelSizes';
 import { useWindowWidth } from '../shell/useWideScreen';
 import { CaptionsView } from './CaptionsView';
@@ -53,7 +53,7 @@ export const SidePanel: FC = () => {
   const panel = usePlayerUiStore((state) => state.panel);
   const setPanel = usePlayerUiStore((state) => state.setPanel);
   const wide = usePlayerWide();
-  const desktop = useIsDesktop();
+  const desktop = useDesktopLayout();
   const windowWidth = useWindowWidth();
   const item = useCurrentItem();
   const { panels, save } = usePanelSizes();

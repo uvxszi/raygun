@@ -2,7 +2,7 @@ import { HatGlasses } from 'lucide-react';
 import type { FC } from 'react';
 import { useTranslation } from 'react-i18next';
 
-import { useIsDesktop } from '../shell/useIsDesktop';
+import { useDesktopLayout } from '../shell/useIsDesktop';
 import { useIncognito } from './useIncognito';
 
 type IncognitoBadgeProps = {
@@ -21,7 +21,7 @@ export const IncognitoBadge: FC<IncognitoBadgeProps> = ({
 }) => {
   const { t } = useTranslation();
   const incognito = useIncognito();
-  const desktop = useIsDesktop();
+  const desktop = useDesktopLayout();
   if (!incognito.on || (phoneOnly && desktop)) return null;
   // A finger-sized target around a small pill.
   return (

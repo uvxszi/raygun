@@ -1,102 +1,90 @@
 import { Download, X } from 'lucide-react';
-import { useSyncExternalStore } from 'react';
+import { useState } from 'react';
 import type { FC } from 'react';
 import { useTranslation } from 'react-i18next';
 
 import { usePlatform } from '../lib/usePlatform';
 import { isWebBuild } from '../lib/webBuild';
 
-/** Latest GitHub release: installers for Windows, Linux, macOS and Android. */
-const APP_RELEASES_URL = 'https://github.com/uvxszi/raygun/releases/latest';
-
+const releases = {
+  href: 'https://github.com/uvxszi/raygun/releases/latest',
+  target: '_blank',
+  rel: 'noopener noreferrer',
+};
 const DISMISSED = 'raygun.web.getApp.dismissed';
-
-const listeners = new Set<() => void>();
+let dismissedInMemory = false;
 
 const readDismissed = () => {
   try {
-    return localStorage.getItem(DISMISSED) === '1';
+    return dismissedInMemory || localStorage.getItem(DISMISSED) === '1';
   } catch {
-    return false;
+    return dismissedInMemory;
   }
 };
 
-const subscribeDismissed = (onChange: () => void) => {
-  listeners.add(onChange);
-  return () => {
-    listeners.delete(onChange);
-  };
-};
-
-const dismissBanner = () => {
-  try {
-    localStorage.setItem(DISMISSED, '1');
-  } catch {
-    // A per-browser convenience.
-  }
-  for (const listener of listeners) listener();
-};
-
-/** Whether this page is Raygun on the web, from the web entry or from `appInfo`. */
 const useOnTheWeb = () => {
   const platform = usePlatform();
   return isWebBuild() || platform === 'web';
 };
 
-const useBannerDismissed = () =>
-  useSyncExternalStore(subscribeDismissed, readDismissed, () => false);
-
-const GetTheAppLink: FC<{ compact?: boolean }> = ({ compact = false }) => {
+/** More keeps a download link even after the Home shortcut is dismissed. */
+export const GetTheAppLink: FC = () => {
   const { t } = useTranslation();
+  if (!useOnTheWeb()) return null;
   return (
-    <a
-      href={APP_RELEASES_URL}
-      target="_blank"
-      rel="noopener noreferrer"
-      data-testid={compact ? 'get-the-app-compact' : undefined}
-      className={`bg-primary text-background inline-flex shrink-0 items-center rounded-full font-semibold ${
-        compact ? 'px-3 py-1.5 text-sm' : 'px-4 py-2 text-sm'
-      }`}
-    >
-      {t('web.getApp')}
+    <a {...releases} className="hover:bg-surface flex items-center gap-4 rounded-xl px-4 py-3">
+      <Download aria-hidden size={22} className="text-primary shrink-0" />
+      <span className="flex flex-col">
+        <span>{t('web.getApp')}</span>
+        <span className="text-muted text-sm">{t('web.getAppNote')}</span>
+      </span>
     </a>
   );
 };
 
-/**
- * Raygun on the web (docs/WEB.md): a compact bar under the desktop bar, pointing at the latest
- * release. The note says why the app is worth installing; × hides the note in this browser and
- * leaves the Get the app button, so a narrow screen never has to fit it into the desktop bar.
- */
-export const GetTheAppBanner: FC = () => {
+const HomeShortcut: FC = () => {
   const { t } = useTranslation();
-  const onTheWeb = useOnTheWeb();
-  const dismissed = useBannerDismissed();
-  if (!onTheWeb) return null;
-  if (dismissed) {
-    return (
-      <div data-testid="get-the-app-banner" className="mx-3 mb-1 flex justify-end px-1 lg:mx-6">
-        <GetTheAppLink compact />
-      </div>
-    );
-  }
+  const [dismissed, setDismissed] = useState(readDismissed);
+  if (dismissed) return null;
+
+  const dismiss = () => {
+    setDismissed(true);
+    try {
+      localStorage.setItem(DISMISSED, '1');
+    } catch {
+      // In private windows the choice can still survive navigation within this tab.
+      dismissedInMemory = true;
+    }
+  };
   return (
     <div
-      role="status"
       data-testid="get-the-app-banner"
-      className="bg-primary/15 mx-3 mb-1 flex flex-wrap items-center gap-x-3 gap-y-2 rounded-2xl px-3 py-2 text-sm lg:mx-6"
+      className="app-shortcut bg-primary/10 @container mr-1 flex w-[9.75rem] min-w-20 items-center rounded-full max-[349px]:w-20"
     >
-      <Download aria-hidden size={18} className="text-primary shrink-0" />
-      <p className="text-foreground min-w-0 flex-1">{t('web.getAppNote')}</p>
-      <GetTheAppLink />
+      <a
+        {...releases}
+        aria-label={t('web.getApp')}
+        title={t('web.getAppNote')}
+        className="hover:bg-primary/10 inline-flex h-10 min-w-10 flex-1 items-center justify-center gap-1.5 rounded-full px-1 text-sm font-semibold whitespace-nowrap"
+      >
+        <Download
+          aria-hidden
+          size={16}
+          className="text-primary shrink-0 @min-[8rem]:hidden @min-[9.5rem]:block"
+        />
+        <span className="hidden truncate @min-[8rem]:block">{t('web.getApp')}</span>
+      </a>
       <button
         type="button"
         aria-label={t('web.getAppDismiss')}
-        onClick={dismissBanner}
-        className="hover:bg-background grid size-8 shrink-0 place-items-center rounded-full"
+        onClick={dismiss}
+        className="hover:bg-primary/10 grid size-10 shrink-0 place-items-center rounded-full"
       >
         <X aria-hidden size={16} />
       </button>
     </div>
   );
 };
+
+/** Fits Home's existing toolbar, including when only the download icon and × fit. */
+export const GetTheAppBanner: FC = () => (useOnTheWeb() ? <HomeShortcut /> : null);

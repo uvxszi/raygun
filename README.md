@@ -1,6 +1,24 @@
-# Raygun
+# ![Raygun](docs/images/raygun.svg)
 
-Raygun is a media app for music, podcasts, audiobooks, films and series, comics and books. It plays and reads local files and content from sources provided by extensions, Stremio addons and other supported add-on formats. It is built with Tauri v2: a Rust core with a React and TypeScript interface.
+<p align="center">
+  <a href="https://github.com/uvxszi/raygun/releases/latest"><strong>Download Raygun</strong></a>
+  &nbsp; · &nbsp;
+  <a href="https://uvxszi.github.io/raygun/"><strong>Open the web player</strong></a>
+  &nbsp; · &nbsp;
+  <a href="docs/PLATFORMS.md">Choose an installer</a>
+</p>
+
+Raygun brings music, podcasts, audiobooks, films, series, comics and books into one library. Open files on your device or add sources through extensions and Stremio addons. Pick up where you left off from Home, or link your devices to share playlists and progress.
+
+[![Raygun Home in a desktop browser with Quick access, recently played songs, favorites and the playback queue](docs/images/desktop-home.png)](https://uvxszi.github.io/raygun/)
+
+<p align="center">
+  <img src="docs/images/phone-home.png" width="32%" alt="Home with bottom tabs and the mini player" />
+  <img src="docs/images/phone-player.png" width="32%" alt="Full player with album artwork and playback controls" />
+  <img src="docs/images/phone-playlist.png" width="32%" alt="Playlist with cover art and a sortable track list" />
+</p>
+
+_The screenshots show the web player at desktop and phone sizes with a fictional music library and original cover art._
 
 ## Features
 
@@ -47,10 +65,15 @@ Raygun is a media app for music, podcasts, audiobooks, films and series, comics 
 
 ## Platforms
 
-- **Android** 7.0 or later (API 24; targets API 37). Android is the primary platform.
-- **Windows** 10 and 11 (x64), as an installer, an MSI or a portable executable. Requires Microsoft Edge WebView2.
+| Platform                                | Get started                                                                                                         |
+| --------------------------------------- | ------------------------------------------------------------------------------------------------------------------- |
+| [Web](https://uvxszi.github.io/raygun/) | Try it in your browser. Your library stays in that browser. [See which features require a linked app](docs/WEB.md). |
+| Android                                 | Install the universal APK on Android 7.0 or later.                                                                  |
+| Windows                                 | Choose an installer or portable build for x64, x86 or ARM64. Requires WebView2.                                     |
+| Linux                                   | Choose an AppImage, Debian, RPM, Flatpak or Arch package.                                                           |
+| macOS                                   | Choose a disk image for Apple silicon or Intel.                                                                     |
 
-The code is kept cross-platform, but Linux, macOS and iOS builds are not produced or tested yet.
+See [platforms and packages](docs/PLATFORMS.md) for available architectures and installation details.
 
 ## Extensions and repositories
 
@@ -63,7 +86,9 @@ Raygun is a client: it runs the add-ons people install. The sources it ships and
 
 ## Building from source
 
-Requirements:
+Raygun uses Tauri v2 with a Rust core and a React and TypeScript interface.
+
+### Requirements
 
 - Node.js 24 or later and pnpm 12
 - Rust 1.95 or later

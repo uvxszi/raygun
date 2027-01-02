@@ -131,7 +131,7 @@ export const RecentlyPlayedRow: FC<{ id: string }> = ({ id }) => {
           type="button"
           disabled={clear.isPending}
           onClick={() => setConfirm(true)}
-          className="text-muted hover:text-foreground px-1 text-sm font-semibold"
+          className="text-muted hover:text-foreground max-w-28 px-1 text-sm font-semibold wrap-anywhere pointer-coarse:min-h-11"
         >
           {t('home.clearHistory')}
         </button>

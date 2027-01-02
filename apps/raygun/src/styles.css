@@ -848,6 +848,36 @@ body,
   height: 100%;
 }
 
+/* Keep all five Home actions tappable when interface scaling leaves very little room. */
+[data-browser-home] {
+  container: web-home / inline-size;
+}
+@container web-home (max-width: 18rem) {
+  [data-browser-home] > header {
+    --icon-unit: min(1rem / 16, 0.36vw);
+    padding-inline: 2vw;
+    gap: 1vw;
+  }
+  [data-browser-home] > header h1 {
+    font-size: min(1.5rem, 7.4vw);
+  }
+  [data-browser-home] .toolbar-actions > :is(a, button),
+  [data-browser-home] .toolbar-actions > div > button,
+  [data-browser-home] .toolbar-actions img {
+    max-width: 12.5vw;
+    max-height: 12.5vw;
+  }
+  [data-browser-home] .app-shortcut {
+    min-width: 25vw;
+    width: 25vw;
+    margin-inline-end: 1vw;
+  }
+  [data-browser-home] .app-shortcut > a {
+    min-width: 12.5vw;
+    max-height: 12.5vw;
+  }
+}
+
 /* Sizes come from the screen (M46.48): the root font size, which every rem size and gap follows,
    grows with the shorter side Raygun has, from 14 px on the smallest phones to 17 px on tablets and
    desktops; Interface size scales it on phones (settings/useApplySize). */

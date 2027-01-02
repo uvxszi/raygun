@@ -9,6 +9,8 @@ import {
   Package,
   Puzzle,
   RefreshCw,
+  ScanBarcode,
+  Star,
   Search,
   Settings2,
   Square,
@@ -47,13 +49,15 @@ import { Tabs } from '../shell/Tabs';
 import { BrowseAll } from '../music/BrowseAll';
 import { useOfflineItem } from '../network/useNetworkMode';
 import { useIncognitoItem } from '../privacy/useIncognito';
-import { ScanBarcodeButton } from '../barcode/BarcodeSheet';
+import { BarcodeSheet, ScanBarcodeButton } from '../barcode/BarcodeSheet';
 import { useRememberSearch } from '../search/useRecentSearches';
 import { SearchPanel } from '../search/SearchPanel';
 import { failingLast, useSourceHealth } from '../search/sourceHealth';
 import { useSettings, useUpdateSetting } from '../settings/useSettings';
+import { usePlatform } from '../lib/usePlatform';
+import { useQuickAccessStore } from '../shell/quickAccessStore';
 import { QuickAccessButton } from '../shell/QuickAccessButton';
-import { useIsDesktop } from '../shell/useIsDesktop';
+import { useDesktopLayout } from '../shell/useIsDesktop';
 import { useDragScroll } from '../shell/useDragScroll';
 import { SourceMenu } from '../search/SourceMenu';
 import { buildMenu, copyText } from '../music/mediaMenu';
@@ -615,7 +619,9 @@ export const BrowsePage: FC = () => {
   // does), else the first shown tab.
   const firstTab = browseStartTab(settings?.browseStartTab, shownTabs);
   // On desktop the app bar holds the search field (M46.9).
-  const desktop = useIsDesktop();
+  const desktop = useDesktopLayout();
+  const compactWeb = usePlatform() === 'web' && !desktop;
+  const [scanOpen, setScanOpen] = useState(false);
   const updateSetting = useUpdateSetting();
   const failingAtEnd = settings?.failingSourcesLast ?? true;
   const incognitoItem = useIncognitoItem();
@@ -695,6 +701,17 @@ export const BrowsePage: FC = () => {
   const menu = (
     <OverflowMenu
       items={[
+        // In a narrow browser leave the search field the width of the toolbar.
+        ...(compactWeb
+          ? [
+              { label: t('barcode.scan'), icon: ScanBarcode, onSelect: () => setScanOpen(true) },
+              {
+                label: t('quickAccess.open'),
+                icon: Star,
+                onSelect: () => useQuickAccessStore.getState().setOpen(true),
+              },
+            ]
+          : []),
         // Installed reloads the extensions; the catalogue's lists fetch the indexes again.
         ...(tab === 'extensions'
           ? [{ label: catalogRefresh.label, icon: RefreshCw, onSelect: catalogRefresh.run }]
@@ -732,6 +749,7 @@ export const BrowsePage: FC = () => {
   return (
     <section data-testid="browse-page" className="flex flex-col gap-3">
       <h1 className="sr-only">{t('browse.title')}</h1>
+      {scanOpen && <BarcodeSheet onClose={() => setScanOpen(false)} />}
       {desktop ? (
         // The app bar holds the search field on desktop; the tabs take its row.
         <div className="flex items-center gap-2">
@@ -758,15 +776,19 @@ export const BrowsePage: FC = () => {
               icon={Search}
               iconSize={20}
               autoComplete="off"
-              placeholder={t(`search.placeholderFor.${type}`)}
+              placeholder={
+                compactWeb && type === 'all'
+                  ? t('search.title')
+                  : t(`search.placeholderFor.${type}`)
+              }
               aria-label={t('search.title')}
               className="bg-surface flex-1 gap-3 rounded-full py-1.5 pr-2 pl-5"
-              inputClassName="py-1.5"
+              inputClassName="py-1.5 text-ellipsis"
               trailing={q && tab === 'search' ? <SearchingMark /> : null}
             />
-            <ScanBarcodeButton />
+            {!compactWeb && <ScanBarcodeButton />}
             {menu}
-            <QuickAccessButton />
+            {!compactWeb && <QuickAccessButton />}
           </header>
           {tabs}
         </>

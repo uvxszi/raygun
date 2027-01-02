@@ -47,10 +47,38 @@ describe('Raygun on the web', () => {
       'href',
       'https://github.com/uvxszi/raygun/releases/latest',
     );
+    // A narrow browser has bottom tabs and opens quick access from the header.
+    expect(screen.getByTestId('bottom-tabs')).toBeVisible();
+    await userEvent.click(screen.getByTestId('quick-access-button'));
     // Quick access lists the playlist the core holds.
     expect(
       await screen.findAllByText('Road trip', undefined, { timeout: 10_000 }),
     ).not.toHaveLength(0);
+  }, 30_000);
+
+  it('moves navigation and search together as the browser resizes', async () => {
+    let wide = true;
+    const media = new EventTarget();
+    vi.stubGlobal('matchMedia', (query: string) =>
+      Object.assign(media, {
+        matches: wide && query === '(min-width: 1024px)',
+      }),
+    );
+    try {
+      await renderApp('/browse?tab=search&q=coast');
+      const bar = await screen.findByTestId('app-bar', undefined, { timeout: 10_000 });
+      expect(within(bar).getByRole('searchbox')).toHaveValue('coast');
+      expect(screen.queryByTestId('bottom-tabs')).not.toBeInTheDocument();
+      wide = false;
+      act(() => {
+        media.dispatchEvent(new Event('change'));
+      });
+      expect(screen.queryByTestId('app-bar')).not.toBeInTheDocument();
+      expect(screen.getByTestId('bottom-tabs')).toBeVisible();
+      expect(within(screen.getByTestId('browse-page')).getByRole('searchbox')).toHaveValue('coast');
+    } finally {
+      vi.unstubAllGlobals();
+    }
   }, 30_000);
 
   it('links devices by scanning or pasting a code, never by showing one', async () => {
